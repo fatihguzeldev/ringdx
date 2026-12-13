@@ -25,12 +25,15 @@ pub struct SamplePositions {
 }
 
 impl SamplePositions {
+    pub(crate) fn len_for(samples: u32, pixels: u32) -> Option<usize> {
+        match (samples, pixels) {
+            (1 | 2 | 4 | 8 | 16, 1) | (1 | 2 | 4, 4) => Some((samples * pixels) as usize),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new(samples: u32, pixels: u32, positions: &[[i8; 2]]) -> Option<Self> {
-        if !matches!(samples, 1 | 2 | 4 | 8 | 16)
-            || !matches!(pixels, 1 | 4)
-            || positions.len() > 16
-            || positions.len() != (samples * pixels) as usize
-        {
+        if positions.len() != Self::len_for(samples, pixels)? {
             return None;
         }
         let mut words = [0; 4];

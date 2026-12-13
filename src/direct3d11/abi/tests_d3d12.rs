@@ -553,6 +553,9 @@ fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches()
 struct RasterPackets(Vec<(bool, Option<u32>)>);
 
 impl Renderer for RasterPackets {
+    fn supports_color_sample_positions(&self) -> bool {
+        true
+    }
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -568,6 +571,8 @@ impl Renderer for RasterPackets {
         assert_eq!(packet.range, 0..3);
         assert_eq!(packet.viewport.width, 12.);
         assert_eq!(packet.scissor.unwrap().left, 3);
+        let locations = packet.raster_regions.sample_positions().map(|p| p.packed());
+        assert_eq!(locations, self.0.is_empty().then_some([0x78, 0, 0, 0]));
         assert_eq!(packet.streams[0].as_ref().unwrap().byte_offset, 32);
         assert_eq!(packet.pipeline.inputs()[0].attributes[1].offset, 16);
         if let Some(indices) = packet.indices {
@@ -597,7 +602,7 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
         let out = h.base + 64;
         let qiid = h.store(96, &Interface::CommandQueue12.iid());
         let aiid = h.store(112, &Interface::CommandAllocator12.iid());
-        let liid = h.store(128, &Interface::GraphicsCommandList12.iid());
+        let liid = h.store(128, &Interface::GraphicsCommandList12_1.iid());
         let riid = h.store(144, &Interface::Resource12.iid());
         let root_iid = h.store(160, &Interface::RootSignature12.iid());
         let pso_iid = h.store(176, &Interface::PipelineState12.iid());
@@ -791,7 +796,11 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
             call!(list, 30, &[root]);
             if kind == 1 {
                 call!(list, 36, &[0, 4, values, 0]);
+                let pattern = h.store(4094, &[0xf8, 7]);
+                call!(list, 63, &[1, 1, pattern]);
+                h.store(4094, &[8, 8]); // invalid after call; recording already owns its copy
                 call!(list, 12, &[3, 1, 0, 0]);
+                call!(list, 63, &[0, 0, 0]);
                 call!(list, 34, &[0, 42, 0]);
             } else {
                 call!(list, 38, &[0, address + 256]);
@@ -802,6 +811,25 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
         let lists = h.store(1600, &list.to_le_bytes());
         call!(queue, 10, &[1, lists]);
         assert_eq!(gpu.0, [(false, Some(12)), (true, Some(42)), (true, None)]);
+        let invalid = h.base + 4094;
+        for args in [
+            [1, 1, invalid],
+            [4, 8, 0],
+            [u32::MAX as u64, 4, 0],
+            [0, 0, invalid],
+        ] {
+            let bad = create!(12, &[0, 0, alloc, 0, liid, out]);
+            call!(bad, 63, &args);
+            assert_eq!(
+                ready(process.invoke(&mut h, &mut gpu, bad, 9, &[])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+        let bad = create!(12, &[0, 0, alloc, 0, liid, out]);
+        assert_eq!(
+            ready(process.invoke(&mut h, &mut gpu, bad, 63, &[1, 1, 0])),
+            Err(POINTER)
+        );
     }
 }
 

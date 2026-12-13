@@ -280,6 +280,21 @@ pub(super) fn record(
             list.set_blend_factor(factor);
         }
         24 => list.set_stencil_reference(a.u32(0)),
+        63 => {
+            let (samples, pixels, ptr) = (a.u32(0), a.u32(1), a[2]);
+            if (samples, pixels, ptr) == (0, 0, 0) {
+                list.set_sample_positions(0, 0, &[]);
+                return Ok(());
+            }
+            let count = crate::graphics::modern::SamplePositions::len_for(samples, pixels)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            let mut bytes = [0; 32];
+            memory::span(h, ptr, count * 2)?;
+            h.read(ptr, &mut bytes[..count * 2])?;
+            let table: [[i8; 2]; 16] =
+                std::array::from_fn(|i| [bytes[2 * i] as i8, bytes[2 * i + 1] as i8]);
+            list.set_sample_positions(samples, pixels, &table[..count]);
+        }
         45 => {
             let start = a.u32(0);
             let count = a.u32(1);

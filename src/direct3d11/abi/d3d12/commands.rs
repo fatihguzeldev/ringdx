@@ -203,7 +203,7 @@ impl Process {
                 }
             }
             19 => self.resolve_subresource12(h, list, a)?,
-            20..=24 | 43..=45 => {
+            20..=24 | 43..=45 | 63 => {
                 if let Err(error) = graphics::record(h, &child.device, list, state, slot, a) {
                     if error == super::super::POINTER {
                         return Err(error);

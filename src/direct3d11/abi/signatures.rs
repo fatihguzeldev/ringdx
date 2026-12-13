@@ -789,6 +789,18 @@ impl Interface {
                     ]
                 }
             }
+            Self::GraphicsCommandList12_1 => {
+                const {
+                    &[
+                        v(8).with_wide_argument(2).with_wide_argument(4), // 60 AtomicCopyBufferUINT
+                        v(8).with_wide_argument(2).with_wide_argument(4), // 61 AtomicCopyBufferUINT64
+                        with_float(with_float(v(3), 1), 2),               // 62 OMSetDepthBounds
+                        v(4),                                             // 63 SetSamplePositions
+                        v(10), // 64 ResolveSubresourceRegion
+                        v(2),  // 65 SetViewInstanceMask
+                    ]
+                }
+            }
             Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {

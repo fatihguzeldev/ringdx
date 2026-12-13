@@ -58,6 +58,7 @@ impl Graph {
             let at = r.offset;
             let bad = || invalid(at);
             let id = blocks.len();
+            body.entry_block = id == 0;
             let target = |i: u64| {
                 usize::try_from(i)
                     .ok()

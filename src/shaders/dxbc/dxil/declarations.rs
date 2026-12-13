@@ -2,6 +2,7 @@ use super::{Result, ShaderError, Value, metadata::Metadata};
 use crate::shaders::dxbc::{Input, SystemValue, container::Parts};
 
 pub(super) struct Signatures {
+    pub threads: u32,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
 }
@@ -74,12 +75,19 @@ pub(super) fn declarations(
     }
     let input = parts.input_signature()?;
     let output = parts.output_signature()?;
+    let mut threads = 0;
     if stage == 5 {
         if !input.is_empty() || !output.is_empty() || signature != 0 {
             return Err(invalid());
         }
         words.push(0x0400_009b);
-        words.extend(md.threads(properties)?);
+        let size = md.threads(properties)?;
+        threads = size
+            .into_iter()
+            .try_fold(1u32, u32::checked_mul)
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(invalid)?;
+        words.extend(size);
     } else {
         let [ins, outs, 0] = *md.node(signature)? else {
             return Err(invalid());
@@ -216,5 +224,9 @@ pub(super) fn declarations(
             }
         }
     }
-    Ok(Signatures { input, output })
+    Ok(Signatures {
+        input,
+        output,
+        threads,
+    })
 }

@@ -268,6 +268,24 @@ async fn verify_dxil_control_flow(
         expected.extend([r as u32, (r >> 32) as u32]);
         (a, b) = (b, a.wrapping_add(b.wrapping_mul(u64::from(x))));
     }
+    for base in [0, 32u32] {
+        let wave = std::array::from_fn::<_, 32, _>(|i| input[i % 8] + base + i as u32);
+        let sum = wave.iter().sum::<u32>();
+        let min = wave.iter().min().unwrap();
+        let count = wave.iter().filter(|&&x| x > 15).count() as u32;
+        let ballot = wave
+            .iter()
+            .enumerate()
+            .fold(0u32, |mask, (i, x)| mask | ((x & 1) << i));
+        let vote = if wave.iter().any(|&x| x < 20) { 107 } else { 9 };
+        for i in [0, 8, 16, 24] {
+            let prefix = wave[..i].iter().sum::<u32>();
+            expected.push(
+                (sum + prefix * 3 + wave[31 - i] + wave[0] * 5 + 32 + min * 11 + count * 7 + vote)
+                    ^ ballot,
+            );
+        }
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -313,6 +331,7 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/wide.cs.dxil"),
         include_bytes!("../support/dxil/wide_div.cs.dxil"),
         include_bytes!("../support/dxil/wide_loop.cs.dxil"),
+        include_bytes!("../support/dxil/wave.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

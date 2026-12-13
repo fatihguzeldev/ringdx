@@ -4,6 +4,7 @@
 mod buffers;
 mod flow;
 mod math;
+mod wave;
 mod wide;
 use super::{
     Result, ShaderError, Value,
@@ -20,6 +21,8 @@ struct Body {
     temps: u32,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
+    entry_block: bool,
+    wave_scratch: bool,
     reads_status: bool,
     at: usize,
 }
@@ -458,6 +461,7 @@ impl Body {
                     float: false,
                 }
             }
+            (110..=121 | 135 | 136, _, _) => self.wave(op, name, args)?,
             _ => return Err(ShaderError::unsupported(at, "DXIL intrinsic or overload")),
         };
         Ok(Some(result))
@@ -649,6 +653,8 @@ pub(super) fn program(
         temps: 0,
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
+        entry_block: true,
+        wave_scratch: false,
         reads_status: records
             .iter()
             .any(|r| r.block == 12 && r.code == 26 && r.args.get(1) == Some(&4)),
@@ -672,6 +678,9 @@ pub(super) fn program(
         }
     } else {
         flow::lower(&mut body, &mut values, ops, count)?;
+    }
+    if body.wave_scratch {
+        words.extend([0x0400_009f, 0x0011_f000, 0, body.sig.threads * 4]);
     }
     for (i, mask) in body.thread_mask.into_iter().enumerate() {
         if mask != 0 {

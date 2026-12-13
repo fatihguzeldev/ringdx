@@ -335,10 +335,23 @@ impl FontSet {
         Ok(Self::new(rows))
     }
     pub fn collection(&self) -> Result<FontCollection> {
-        FontCollection::from_set(
-            self.clone(),
-            self.0.rows.iter().map(|r| r.font.clone()).collect(),
-        )
+        self.collection_model(FamilyModel::WeightStretchStyle)
+    }
+    pub fn collection_model(&self, model: FamilyModel) -> Result<FontCollection> {
+        let mut records = Vec::new();
+        records
+            .try_reserve_exact(self.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for row in &self.0.rows {
+            let mut font = row.font.clone();
+            if model == FamilyModel::Typographic
+                && let Some(names) = row.property(2)?
+            {
+                font.family_names = names;
+            }
+            records.push(font);
+        }
+        FontCollection::from_set(self.clone(), records, model)
     }
 }
 
@@ -386,4 +399,40 @@ fn immutable_sets_keep_override_names_and_order_across_snapshot_and_filtering() 
             .unwrap(),
         "SHARED"
     );
+}
+
+#[test]
+fn typographic_families_share_physical_rows_with_weight_stretch_style_collections() {
+    let face = FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+    let mut builder = FontSetBuilder::default();
+    let prop = |id, value: &str| FontProperty {
+        id,
+        value: value.into(),
+        locale: "en".into(),
+    };
+    for (family, typo) in [("Regular", "Alpha"), ("Other", "Beta"), ("Narrow", "Alpha")] {
+        builder
+            .add_face(face.clone(), vec![prop(1, family), prop(2, typo)])
+            .unwrap();
+    }
+    let set = builder.snapshot().unwrap();
+    let by_width = set.collection().unwrap();
+    let by_design = by_width.regroup(FamilyModel::Typographic).unwrap();
+    assert!(by_design.same_object(&by_width.regroup(FamilyModel::Typographic).unwrap()));
+    assert_eq!(by_width.families().len(), 3);
+    assert_eq!(by_design.families().len(), 2);
+    let family = by_design
+        .family_set(by_design.find_family_name("alpha").unwrap())
+        .unwrap();
+    assert_eq!(family.len(), 2);
+    assert_eq!(
+        family
+            .property(1, 1)
+            .unwrap()
+            .unwrap()
+            .string(0, false)
+            .unwrap(),
+        "Narrow"
+    );
+    assert_eq!(by_width.find_family_name("alpha"), None);
 }

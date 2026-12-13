@@ -28,6 +28,22 @@ impl FontFace {
         }
         .with_axes(self.axis_coordinates())
     }
+    pub fn family_names(&self, model: FamilyModel) -> Result<LocalizedStrings> {
+        if model == FamilyModel::Typographic
+            && let Some(names) = self.names(StringId::TYPOGRAPHIC_FAMILY_NAME)?
+        {
+            return Ok(names);
+        }
+        Ok(self.font()?.family_names)
+    }
+    pub fn face_names(&self, model: FamilyModel) -> Result<LocalizedStrings> {
+        if model == FamilyModel::Typographic
+            && let Some(names) = self.names(StringId::TYPOGRAPHIC_SUBFAMILY_NAME)?
+        {
+            return Ok(names);
+        }
+        self.font()?.face_names()
+    }
     pub fn font(&self) -> Result<Font> {
         for id in [
             StringId::WWS_FAMILY_NAME,

@@ -137,8 +137,16 @@ impl Font {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FamilyModel {
+    Typographic,
+    #[default]
+    WeightStretchStyle,
+}
+
 #[derive(Clone, Debug)]
 pub struct FontFamily {
+    rows: Vec<usize>,
     names: LocalizedStrings,
     fonts: Vec<Font>,
 }
@@ -172,6 +180,8 @@ impl FontFamily {
 
 #[derive(Debug, Default)]
 struct Snapshot {
+    model: FamilyModel,
+    alternate: std::cell::OnceCell<Result<FontCollection>>,
     families: Vec<FontFamily>,
     by_face: HashMap<u64, (usize, usize)>,
     by_name: HashMap<String, usize>,
@@ -186,7 +196,13 @@ struct Snapshot {
 pub struct FontCollection(Rc<Snapshot>);
 impl FontCollection {
     pub fn new(records: Vec<Font>) -> Result<Self> {
-        let mut s = Snapshot::default();
+        Self::build(records, FamilyModel::WeightStretchStyle)
+    }
+    pub(super) fn build(records: Vec<Font>, model: FamilyModel) -> Result<Self> {
+        let mut s = Snapshot {
+            model,
+            ..Default::default()
+        };
         for font in records {
             let attrs = font.attributes;
             if !(1..=999).contains(&attrs.weight) || !(1..=9).contains(&attrs.stretch) {
@@ -202,6 +218,7 @@ impl FontCollection {
                 .copied()
                 .unwrap_or_else(|| {
                     s.families.push(FontFamily {
+                        rows: Vec::new(),
                         names: font.family_names.clone(),
                         fonts: Vec::new(),
                     });
@@ -224,6 +241,7 @@ impl FontCollection {
             s.by_face
                 .entry(font.face.identity())
                 .or_insert((family, s.families[family].fonts.len()));
+            s.families[family].rows.push(s.order.len());
             s.order.push((family, s.families[family].fonts.len()));
             s.system.push(font.face.clone());
             s.families[family].fonts.push(font);
@@ -246,8 +264,28 @@ impl FontCollection {
             })
             .clone()
     }
-    pub(super) fn from_set(set: super::FontSet, records: Vec<Font>) -> Result<Self> {
-        let collection = Self::new(records)?;
+    pub fn model(&self) -> FamilyModel {
+        self.0.model
+    }
+    pub fn regroup(&self, model: FamilyModel) -> Result<Self> {
+        if model == self.model() {
+            return Ok(self.clone());
+        }
+        self.0
+            .alternate
+            .get_or_init(|| self.font_set().collection_model(model))
+            .clone()
+    }
+    pub fn family_set(&self, index: usize) -> Result<super::FontSet> {
+        let family = self.0.families.get(index).ok_or(Error::INVALID_ARGUMENT)?;
+        self.font_set().select(&family.rows)
+    }
+    pub(super) fn from_set(
+        set: super::FontSet,
+        records: Vec<Font>,
+        model: FamilyModel,
+    ) -> Result<Self> {
+        let collection = Self::build(records, model)?;
         let _ = collection.0.set.set(set);
         Ok(collection)
     }

@@ -7,7 +7,7 @@ mod set;
 pub use set::{FontAxisRange, FontProperty, FontSet, FontSetBuilder};
 mod names;
 pub use collection::{
-    Font, FontAttributes, FontCollection, FontFamily, FontStyle, LocalizedStrings,
+    FamilyModel, Font, FontAttributes, FontCollection, FontFamily, FontStyle, LocalizedStrings,
 };
 mod factory;
 pub use factory::{

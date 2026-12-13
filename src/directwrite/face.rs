@@ -32,7 +32,7 @@ struct File {
     revision: u64,
     source: Source,
     faces: RefCell<HashMap<u32, Weak<Face>>>,
-    instances: RefCell<HashMap<(u32, Vec<i16>), Weak<Face>>>,
+    instances: RefCell<HashMap<(u32, Vec<u32>), Weak<Face>>>,
 }
 
 enum Source {
@@ -308,29 +308,6 @@ impl FontFace {
         self.instantiate(&values)
     }
     fn instantiate(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
-        let shaper = self
-            .shaper()
-            .instance_builder()
-            .variations(settings.iter().map(|(t, v)| (Tag::new(t), *v)))
-            .build();
-        let normalized = shaper.normalized_coords();
-        if normalized == self.shaper().normalized_coords() {
-            return Ok(self.clone());
-        }
-        if normalized.is_empty() {
-            return self.file().face(self.index());
-        }
-        let key = (
-            self.index(),
-            normalized.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        );
-        let mut instances = self.file().0.instances.borrow_mut();
-        if let Some(known) = instances.get(&key).and_then(Weak::upgrade) {
-            return Ok(Self(known));
-        }
-        let metrics = self
-            .font_ref()
-            .metrics(Size::unscaled(), LocationRef::new(normalized));
         let mut coordinates = Vec::new();
         for axis in self.axis_metadata() {
             if ![axis.min, axis.max, axis.default]
@@ -347,6 +324,38 @@ impl FontFace {
                 .map_or(axis.default, |(_, v)| *v);
             coordinates.push((axis.tag, value.clamp(axis.min, axis.max)));
         }
+        // Design values remain observable through GetFontAxisValues even
+        // when they round to the same normalized 2.14 shaping coordinates.
+        if self.axis_coordinates().eq(coordinates.iter().copied()) {
+            return Ok(self.clone());
+        }
+        if coordinates
+            .iter()
+            .zip(self.axis_metadata())
+            .all(|((_, v), axis)| *v == axis.default)
+        {
+            return self.file().face(self.index());
+        }
+        let key = (
+            self.index(),
+            coordinates
+                .iter()
+                .map(|(_, v)| v.to_bits())
+                .collect::<Vec<_>>(),
+        );
+        let mut instances = self.file().0.instances.borrow_mut();
+        if let Some(known) = instances.get(&key).and_then(Weak::upgrade) {
+            return Ok(Self(known));
+        }
+        let shaper = self
+            .shaper()
+            .instance_builder()
+            .variations(coordinates.iter().map(|(t, v)| (Tag::new(t), *v)))
+            .build();
+        let metrics = self.font_ref().metrics(
+            Size::unscaled(),
+            LocationRef::new(shaper.normalized_coords()),
+        );
         let face = Rc::new(Face {
             identity: next_id(),
             file: self.file().clone(),
@@ -464,6 +473,24 @@ fn variation_instances_share_bytes_but_keep_metrics_and_outline_keys_separate() 
         .into_iter()
         .find(|a| a.tag == *b"wght")
         .unwrap();
+    let medium = regular.with_axes(&[(axis.tag, 650.)]).unwrap();
+    let near = medium.with_axes(&[(axis.tag, 650.001)]).unwrap();
+    assert_eq!(
+        medium.shaper().normalized_coords(),
+        near.shaper().normalized_coords()
+    );
+    assert!(!medium.same_instance(&near));
+    assert!(
+        near.font_axis_values()
+            .unwrap()
+            .contains(&(axis.tag, 650.001))
+    );
+    assert!(
+        regular
+            .with_axes(&[(axis.tag, 650.001)])
+            .unwrap()
+            .same_object(&near)
+    );
     let bold = regular.with_axes(&[(axis.tag, axis.max)]).unwrap();
     assert_ne!(regular.identity(), bold.identity());
     assert!(bold.same_object(&regular.with_axes(&[(axis.tag, axis.max + 500.)]).unwrap()));

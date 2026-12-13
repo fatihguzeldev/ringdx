@@ -45,7 +45,7 @@ impl FontFace {
     pub fn same_instance(&self, other: &Self) -> bool {
         self.file().same_object(other.file())
             && self.index() == other.index()
-            && self.shaper().normalized_coords() == other.shaper().normalized_coords()
+            && self.axis_coordinates().eq(other.axis_coordinates())
     }
     pub fn font_axis_values(&self) -> Result<Vec<([u8; 4], f32)>> {
         let resource = self.resource()?;

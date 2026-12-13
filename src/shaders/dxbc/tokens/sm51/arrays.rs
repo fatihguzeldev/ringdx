@@ -2,6 +2,22 @@
 //! an array of (first element, element count), the second is their payload.
 //! No generated instructions depend on the number of descriptors.
 use super::*;
+use crate::shaders::dxbc::BindingModel;
+
+impl Registers {
+    pub(crate) fn binding_model(&self) -> BindingModel {
+        let mask = self
+            .1
+            .iter()
+            .filter(|a| a.payload && a.kind != StorageKind::Raw)
+            .fold(0, |mask, a| mask | (1u128 << (a.slot + 1)));
+        if mask == 0 {
+            BindingModel::Linked
+        } else {
+            BindingModel::Indexed(mask)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BufferArray {

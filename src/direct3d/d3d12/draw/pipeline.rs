@@ -174,9 +174,11 @@ impl Device {
             topology,
             layout,
             None,
+            [Linked; 5],
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn named_graphics_pipeline(
         &self,
         shaders: ShaderSet<'_>,
@@ -184,9 +186,20 @@ impl Device {
         elements: &[Element],
         output: OutputState,
     ) -> Result<GraphicsPipeline> {
+        self.linked_graphics_pipeline(shaders, topology, elements, output, [Linked; 5])
+    }
+
+    pub(crate) fn linked_graphics_pipeline(
+        &self,
+        shaders: ShaderSet<'_>,
+        topology: InputTopology,
+        elements: &[Element],
+        output: OutputState,
+        models: [dxbc::BindingModel; 5],
+    ) -> Result<GraphicsPipeline> {
         self.check_live()?;
         let vertex =
-            dxbc::Shader::parse_with_bindings(shaders.vertex, ShaderStage::Vertex, Linked)?;
+            dxbc::Shader::parse_with_bindings(shaders.vertex, ShaderStage::Vertex, models[0])?;
         let mut layout = Layout::default();
         for element in elements {
             let Some(input) = vertex.inputs().iter().find(|i| {
@@ -206,7 +219,7 @@ impl Device {
                 element.instance_step,
             )?;
         }
-        self.compile_graphics(vertex, shaders, topology, layout, Some(output))
+        self.compile_graphics(vertex, shaders, topology, layout, Some(output), models)
     }
     fn compile_graphics(
         &self,
@@ -215,6 +228,7 @@ impl Device {
         mut topology: InputTopology,
         layout: Layout,
         output: Option<OutputState>,
+        models: [dxbc::BindingModel; 5],
     ) -> Result<GraphicsPipeline> {
         let inputs = vertex
             .inputs()
@@ -238,15 +252,17 @@ impl Device {
         }
         let vertex = Rc::new(vertex);
         let pixel = (!shaders.pixel.is_empty())
-            .then(|| dxbc::Shader::parse_with_bindings(shaders.pixel, ShaderStage::Pixel, Linked))
+            .then(|| {
+                dxbc::Shader::parse_with_bindings(shaders.pixel, ShaderStage::Pixel, models[1])
+            })
             .transpose()?
             .map(Rc::new);
         let hull = (!shaders.hull.is_empty())
-            .then(|| dxbc::HullShader::parse_with_bindings(shaders.hull, Linked))
+            .then(|| dxbc::HullShader::parse_with_bindings(shaders.hull, models[3]))
             .transpose()?
             .map(Rc::new);
         let domain = (!shaders.domain.is_empty())
-            .then(|| dxbc::DomainShader::parse_with_bindings(shaders.domain, Linked))
+            .then(|| dxbc::DomainShader::parse_with_bindings(shaders.domain, models[4]))
             .transpose()?
             .map(Rc::new);
         if let Some(hull) = &hull {
@@ -259,7 +275,7 @@ impl Device {
         let stage = if !shaders.geometry.is_empty() {
             let geometry = Rc::new(dxbc::GeometryShader::parse_with_bindings(
                 shaders.geometry,
-                Linked,
+                models[2],
             )?);
             if hull.is_none() {
                 match (topology, geometry.input_primitive()) {

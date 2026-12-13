@@ -155,6 +155,13 @@ impl Process {
         let (gs, gs_bindings) = root.shader(&mut link, ResourceStage::Geometry, &gs)?;
         let (hs, hs_bindings) = root.shader(&mut link, ResourceStage::Hull, &hs)?;
         let (ds, ds_bindings) = root.shader(&mut link, ResourceStage::Domain, &ds)?;
+        let bindings = [
+            vs_bindings,
+            ps_bindings,
+            gs_bindings,
+            hs_bindings,
+            ds_bindings,
+        ];
         let pso = super::super::shaders::with_stream_output(
             h,
             field(11),
@@ -166,7 +173,7 @@ impl Process {
                 if outputs.is_empty() && !strides.is_empty() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                Ok(device.named_graphics_pipeline(
+                Ok(device.linked_graphics_pipeline(
                     api::ShaderSet {
                         vertex: &vs,
                         pixel: &ps,
@@ -180,20 +187,11 @@ impl Process {
                     topology,
                     &elements,
                     output,
+                    bindings.each_ref().map(|b| b.binding_model()),
                 )?)
             },
         )?;
-        let pipeline = api::root::Pipeline::graphics(
-            root,
-            pso,
-            [
-                vs_bindings,
-                ps_bindings,
-                gs_bindings,
-                hs_bindings,
-                ds_bindings,
-            ],
-        )?;
+        let pipeline = api::root::Pipeline::graphics(root, pso, bindings)?;
         self.publish12(
             h,
             a[1],

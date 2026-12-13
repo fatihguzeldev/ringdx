@@ -308,7 +308,9 @@ fn resident_dispatch_stream_preserves_shader_inputs_and_workgroup_barriers() {
         dxbc::compute_workgroup_exchange_shader(),
         dxbc::compute_structured_atomic_shader(),
     ] {
-        let shader = ComputeShader::dispatch_stream(&bytes, 16).unwrap();
+        let shader =
+            ComputeShader::dispatch_stream(&bytes, 16, crate::shaders::dxbc::BindingModel::Linked)
+                .unwrap();
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

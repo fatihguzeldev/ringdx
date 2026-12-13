@@ -431,16 +431,28 @@ impl ComputeShader {
         Self::parse_compute(bytes, None, BindingModel::Registers)
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_linked(bytes: &[u8]) -> Result<Self, ShaderError> {
         Self::parse_compute(bytes, None, BindingModel::Linked)
     }
 
     /// Add two read-only views for the argument records and their GPU-written count.
-    pub(crate) fn dispatch_stream(bytes: &[u8], stride: u32) -> Result<Self, ShaderError> {
+    pub(crate) fn dispatch_stream(
+        bytes: &[u8],
+        stride: u32,
+        model: BindingModel,
+    ) -> Result<Self, ShaderError> {
         if stride < 12 || !stride.is_multiple_of(4) {
             return Err(ShaderError::invalid(0, "invalid dispatch stride"));
         }
-        Self::parse_compute(bytes, Some(stride), BindingModel::Linked)
+        Self::parse_compute(bytes, Some(stride), model)
+    }
+
+    pub(crate) fn parse_with_bindings(
+        bytes: &[u8],
+        model: BindingModel,
+    ) -> Result<Self, ShaderError> {
+        Self::parse_compute(bytes, None, model)
     }
 
     fn parse_compute(
@@ -971,6 +983,9 @@ pub struct SamplerUse {
 pub(crate) enum BindingModel {
     Registers,
     Linked,
+    // The linker owns these internal slots. Guest register declarations
+    // alone cannot opt into the indexed buffer metadata convention.
+    Indexed(u128),
 }
 
 impl SamplerUse {

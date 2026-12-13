@@ -178,7 +178,7 @@ impl Pipeline {
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
         let (code, registers) =
             root.shader(&mut dxbc::RegisterLink::default(), Stage::Compute, code)?;
-        let compute = device.compile_compute(&code)?;
+        let compute = device.compile_compute(&code, registers.binding_model())?;
         let shader = &compute.shader;
         let mut inputs = Vec::new();
         let link = Link {

@@ -197,7 +197,7 @@ fn indexed_typed_views_preserve_packed_formats_and_reject_incompatible_payloads(
         })
         .unwrap();
     let table = device
-        .compile_compute(&code)
+        .compile_compute(&code, registers.binding_model())
         .unwrap()
         .create_table()
         .unwrap();
@@ -327,7 +327,7 @@ fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
         })
         .unwrap();
     let table = device
-        .compile_compute(&code)
+        .compile_compute(&code, regs.binding_model())
         .unwrap()
         .create_table()
         .unwrap();

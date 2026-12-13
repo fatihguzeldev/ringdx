@@ -41,7 +41,7 @@ impl Samplers {
         let bank = slot / SamplerUse::SLOTS;
         let entries = if bank == 0 {
             &mut self.first
-        } else if model == BindingModel::Linked && slot < SamplerUse::LINKED_SLOTS {
+        } else if model != BindingModel::Registers && slot < SamplerUse::LINKED_SLOTS {
             if self.more.len() < bank {
                 self.more.resize_with(bank, Bank::default);
             }

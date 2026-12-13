@@ -9,7 +9,10 @@ use crate::{
         CountedIndirect, Renderer,
         modern::{Dispatch, DispatchGroups, StorageTexture, StorageView},
     },
-    shaders::{ShaderError, ShaderFault, dxbc::ComputeShader},
+    shaders::{
+        ShaderError, ShaderFault,
+        dxbc::{BindingModel, ComputeShader},
+    },
 };
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -31,6 +34,7 @@ pub struct ComputePipeline {
 
 struct CountedDispatch {
     code: Box<[u8]>,
+    model: BindingModel,
     variants: RefCell<VecDeque<(u32, Rc<ComputeShader>)>>,
 }
 
@@ -43,7 +47,9 @@ impl CountedDispatch {
         if let Some((_, shader)) = variants.iter().find(|(cached, _)| *cached == stride) {
             return Ok(shader.clone());
         }
-        let shader = Rc::new(ComputeShader::dispatch_stream(&self.code, stride)?);
+        let shader = Rc::new(ComputeShader::dispatch_stream(
+            &self.code, stride, self.model,
+        )?);
         if variants.len() == VARIANTS {
             variants.pop_front();
         }
@@ -54,18 +60,23 @@ impl CountedDispatch {
 
 impl Device {
     pub fn create_compute_pipeline(&self, code: &[u8]) -> Result<ComputePipeline> {
-        let (code, _) = super::root::shader(code)?;
-        self.compile_compute(&code)
+        let (code, registers) = super::root::shader(code)?;
+        self.compile_compute(&code, registers.binding_model())
     }
 
-    pub(super) fn compile_compute(&self, code: &[u8]) -> Result<ComputePipeline> {
+    pub(super) fn compile_compute(
+        &self,
+        code: &[u8],
+        model: BindingModel,
+    ) -> Result<ComputePipeline> {
         self.check_live()?;
-        let shader = ComputeShader::parse_linked(code)?;
+        let shader = ComputeShader::parse_with_bindings(code, model)?;
         Ok(ComputePipeline {
             device: self.owner(),
             shader: Rc::new(shader),
             counted: Rc::new(CountedDispatch {
                 code: code.into(),
+                model,
                 variants: RefCell::default(),
             }),
         })

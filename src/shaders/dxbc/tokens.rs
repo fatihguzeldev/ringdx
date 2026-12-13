@@ -851,6 +851,7 @@ pub(super) struct Program {
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
+    pub indexed_buffers: u128,
     pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u64,
@@ -1869,6 +1870,9 @@ impl Program {
         mut program: Self,
     ) -> Result<Self, ShaderError> {
         use HullPhaseKind::{Fork, Join};
+        if let BindingModel::Indexed(slots) = model {
+            program.indexed_buffers = slots;
+        }
         let version = program.version;
         let lowered = if version.0 == 5 {
             uniform_resources::lower(words, offset)?
@@ -4331,7 +4335,7 @@ impl Program {
                         dimensions: read_dimensions[slot],
                         array_samples: false,
                         addressed_cube: addressed_cubes[slot],
-                        mapped_components: model == BindingModel::Linked,
+                        mapped_components: model != BindingModel::Registers,
                     })
             })
             .collect();

@@ -18,14 +18,13 @@ impl Projection {
         if det == 0. {
             return Ok(None);
         }
-        let pad = if edges == [Edge::Aliased; 3] { 0. } else { 0.5 };
         let bounds = intersection(
             self.clip,
             [
-                ax.min(bx).min(cx) - pad,
-                ay.min(by).min(cy) - pad,
-                ax.max(bx).max(cx) + pad,
-                ay.max(by).max(cy) + pad,
+                ax.min(bx).min(cx),
+                ay.min(by).min(cy),
+                ax.max(bx).max(cx),
+                ay.max(by).max(cy),
             ],
         );
         if empty(bounds) {

@@ -88,7 +88,7 @@ fn reflected_mesh_bounds_ignore_clip_and_follow_pixel_units_and_dpi() {
     target.set_transform(Matrix([-1., 0., 0., 1., 14., 0.]));
     assert_eq!(
         target.gradient_mesh_world_bounds(&mesh),
-        Ok([1., 0., 7., 9.])
+        Ok([1., -0.5, 7.25, 9.])
     );
     target.draw_gradient_mesh(&mesh);
     target.pop_axis_aligned_clip();
@@ -102,7 +102,7 @@ fn reflected_mesh_bounds_ignore_clip_and_follow_pixel_units_and_dpi() {
     target.set_unit_mode(UnitMode::Dips);
     assert_eq!(
         target.gradient_mesh_world_bounds(&mesh),
-        Ok([-9., 0., 0., 12.])
+        Ok([-9., -0.5, 0.25, 12.])
     );
 }
 

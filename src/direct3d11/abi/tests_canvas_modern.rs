@@ -348,14 +348,14 @@ fn gradient_mesh_copies_the_tensor_record_and_validates_ranges_before_output() {
         drawing(&mut h, &mut p, &mut gpu, ctx, 101, &[mesh, output]).unwrap();
         assert_eq!(
             memory::read::<16>(&h, output).unwrap(),
-            [1f32, 1., 13., 10.].map(f32::to_le_bytes).as_flattened()
+            [0.5f32, 0.5, 13., 10.].map(f32::to_le_bytes).as_flattened()
         );
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
         drawing(&mut h, &mut p, &mut gpu, ctx, 103, &[mesh]).unwrap();
         call!(mesh, 2, &[]).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
-        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0.len(), 6);
         assert_eq!(gpu.0[0].params, [16., 12., -1., 33.]);
     }
 }

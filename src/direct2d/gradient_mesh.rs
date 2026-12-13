@@ -3,6 +3,7 @@
 use super::{Color, Device, Error, Matrix, Point, Rect, RenderTarget, Result};
 use std::{cell::RefCell, rc::Rc};
 
+mod fringe;
 mod tessellate;
 use tessellate::Grid;
 
@@ -138,9 +139,8 @@ impl RenderTarget {
             f32::NEG_INFINITY,
             f32::NEG_INFINITY,
         ];
-        for grid in mesh.grids(world)?.iter() {
-            for vertex in &grid.vertices {
-                let [x, y] = world.point(vertex.point);
+        for (grid, patch) in mesh.grids(world)?.iter().zip(&mesh.1.patches) {
+            let mut add = |[x, y]: Point| {
                 if !x.is_finite() || !y.is_finite() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -150,7 +150,17 @@ impl RenderTarget {
                     bounds[2].max(x),
                     bounds[3].max(y),
                 ];
+                Ok(())
+            };
+            for vertex in &grid.vertices {
+                add(world.point(vertex.point))?;
             }
+            grid.fringe(world, patch.edges, |vs| {
+                for v in vs {
+                    add(v.point)?;
+                }
+                Ok(())
+            })?;
         }
         Ok(std::array::from_fn(|i| bounds[i] * scale[i % 2]))
     }
@@ -164,17 +174,26 @@ impl GradientMesh {
         let mut quads = Vec::new();
         for (grid, patch) in self.grids(world)?.iter().zip(&self.1.patches) {
             let n = grid.side - 1;
-            let mut emit = |ids: [usize; 3], edges| -> Result<()> {
-                let vs = ids.map(|i| grid.vertices[i]);
-                if let Some(quad) = projection.triangle(
-                    vs.map(|v| world.point(v.point)),
-                    vs.map(|v| v.color),
-                    edges,
-                )? {
+            let mut pack = |vs: [tessellate::Vertex; 3], edges| -> Result<()> {
+                if let Some(quad) =
+                    projection.triangle(vs.map(|v| v.point), vs.map(|v| v.color), edges)?
+                {
                     quads.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
                     quads.push(quad);
                 }
                 Ok(())
+            };
+            let mut emit = |ids: [usize; 3], edges| {
+                pack(
+                    ids.map(|i| {
+                        let v = grid.vertices[i];
+                        tessellate::Vertex {
+                            point: world.point(v.point),
+                            ..v
+                        }
+                    }),
+                    edges,
+                )
             };
             let [top, left, bottom, right] = patch.edges;
             for y in 0..n {
@@ -196,6 +215,7 @@ impl GradientMesh {
                     )?;
                 }
             }
+            grid.fringe(world, patch.edges, |vs| pack(vs, [Edge::Aliased; 3]))?;
         }
         Ok(quads)
     }

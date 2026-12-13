@@ -114,10 +114,13 @@ pub(super) fn build(patches: &[Patch], scale: f64) -> Result<Vec<Grid>> {
     }
     drop(edges);
     let mut remaining = MAX_CELLS;
-    for i in 0..patches.len() {
+    for (i, patch) in patches.iter().enumerate() {
         let n = counts[root(&mut parents, i)];
         counts[i] = n;
-        remaining = remaining.checked_sub(n * n).ok_or(Error::OUT_OF_MEMORY)?;
+        let boundary = patch.edges.iter().filter(|&&e| e != Edge::Aliased).count();
+        remaining = remaining
+            .checked_sub(n * (n + boundary))
+            .ok_or(Error::OUT_OF_MEMORY)?;
     }
     let mut grids = Vec::new();
     grids

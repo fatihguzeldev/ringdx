@@ -110,11 +110,9 @@ fn edge(a: vec2f, b: vec2f, p: vec2f, mode: u32) -> vec2f {
     let ap = p-select(b,a,forward);
     let cross = ab.x*ap.y - ab.y*ap.x;
     let d = select(-cross, cross, forward);
-    if mode == 0u {
-        return vec2f(d, select(0.,1., d>0 || (d==0 && forward)));
-    }
-    let coverage = clamp(0.5+d/length(ab),0.,1.);
-    return vec2f(d, select(coverage, ceil(coverage), mode==2u));
+    if d<0 || (d==0 && !forward) { return vec2f(d,0.); }
+    if mode==1u { return vec2f(d, min(0.5+d/length(ab),1.)); }
+    return vec2f(d,1.);
 }
 
 fn triangle(q: Quad, p: vec2f) -> vec4f {
@@ -127,7 +125,6 @@ fn triangle(q: Quad, p: vec2f) -> vec4f {
     let ca=edge(c,a,p,(modes >> 4u) & 3u);
     let coverage=area(p,q.clip)*ab.y*bc.y*ca.y;
     if coverage<=0 { discard; }
-    // Clamp samples in the antialiased fringe to the boundary colors.
     let w=max(vec3f(bc.x,ca.x,ab.x),vec3f(0));
     let color=(q.offset_radii*w.x + q.color*w.y + q.source*w.z)/(w.x+w.y+w.z);
     let alpha=clamp(color.a,0.,1.);

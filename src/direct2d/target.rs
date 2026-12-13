@@ -1,6 +1,7 @@
 mod commands;
 pub use commands::{Command, CommandList, CommandSink, StreamError};
 mod layer;
+mod opacity;
 use super::{
     brush::{Ink, premultiply},
     resources::Writer,
@@ -607,23 +608,32 @@ impl RenderTarget {
         {
             return;
         }
-        if let Err(e) = self
-            .device()
-            .validate(bitmap.device())
-            .and_then(|()| self.validate_source(bitmap))
-        {
-            return self.fail(e);
+        match self.bitmap_ink(bitmap, destination, source, opacity, mode) {
+            Ok(Some((dst, ink))) => {
+                self.emit(dst, [0.; 2], self.transform(), ink, self.state.blend)
+            }
+            Ok(None) => {}
+            Err(error) => self.fail(error),
         }
+    }
+    fn bitmap_ink(
+        &mut self,
+        bitmap: &Bitmap,
+        destination: Rect,
+        source: Option<Rect>,
+        opacity: f32,
+        mode: Interpolation,
+    ) -> Result<Option<(Rect, Ink)>> {
+        self.device().validate(bitmap.device())?;
+        self.validate_source(bitmap)?;
         let [w, h] = self.bitmap_size(bitmap);
         let bounds = [0., 0., w, h];
         let raw = source.unwrap_or(bounds);
         let src = intersection(raw, bounds);
         if empty(src) || empty(destination) {
-            return;
+            return Ok(None);
         }
-        if let Err(e) = self.retain_bitmap(bitmap) {
-            return self.fail(e);
-        }
+        self.retain_bitmap(bitmap)?;
         let dst = std::array::from_fn(|i| {
             let j = i % 2;
             destination[j]
@@ -640,7 +650,7 @@ impl RenderTarget {
             coords,
             color: [opacity.clamp(0., 1.); 4],
         };
-        self.emit(dst, [0.; 2], self.transform(), ink, self.state.blend);
+        Ok(Some((dst, ink)))
     }
 }
 

@@ -738,6 +738,28 @@ impl Process {
                     ctx.fill_geometry_with_opacity(&geometry, &brush, &self.brush(host, a[2])?);
                 }
             }
+            25 | 91 => {
+                let source = self.canvas_value(host, a[0], I::D2dBitmap)?;
+                let mask = match source.drawable_bitmap() {
+                    Ok(bitmap) => bitmap,
+                    Err(error) => {
+                        ctx.fail(error);
+                        return Ok(0);
+                    }
+                };
+                if slot == 25 && a.u32(2) > 2 {
+                    ctx.fail(d2::Error::INVALID_ARGUMENT);
+                    return Ok(0);
+                }
+                let index = if slot == 25 { 3 } else { 2 };
+                let rect = |address| (address != 0).then(|| floats(host, address)).transpose();
+                ctx.fill_opacity_mask(
+                    mask,
+                    &self.brush(host, a[1])?,
+                    rect(a[index])?,
+                    rect(a[index + 1])?,
+                );
+            }
             26 | 85 => {
                 if slot == 85 && a[5] != 0 {
                     return Err(NOT_IMPLEMENTED);

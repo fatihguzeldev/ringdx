@@ -442,6 +442,82 @@ impl Probe {
                 )));
             }
         }
+
+        // Exercise an A8 upload with padding, an alpha-only target, and
+        // both solid and sampled fills under the same opacity mask.
+        let mask = d
+            .create_bitmap(
+                [4, 2],
+                PixelFormat::A8Unorm,
+                alpha,
+                [96.; 2],
+                Some((&[0, 64, 128, 255, 77, 0, 0, 0, 0], 5)),
+            )
+            .map_err(js)?;
+        let red = d.create_solid_color_brush([1., 0., 0., 0.5]);
+        let green = d
+            .create_bitmap(
+                [4, 4],
+                format,
+                alpha,
+                [96.; 2],
+                Some((&[0, 255, 0, 255].repeat(16), 16)),
+            )
+            .map_err(js)?;
+        let paint = d.create_bitmap_brush(Some(&green), [0; 2], 0).map_err(js)?;
+        let rect = factory
+            .create_rectangle_geometry([2., 6., 6., 9.])
+            .map_err(js)?;
+        target.set_antialias_mode(d2::Antialias::Aliased);
+        target.set_target(Some(&mask));
+        target.begin_draw();
+        target.fill_rectangle([0., 1., 4., 2.], &red);
+        target.set_target(Some(&output));
+        target.clear([0.; 4]);
+        target.draw_bitmap(
+            &mask,
+            [0., 0., 4., 2.],
+            None,
+            1.,
+            d2::Interpolation::Nearest,
+        );
+        target.fill_opacity_mask(
+            &mask,
+            &d.create_solid_color_brush([1., 0., 0., 1.]),
+            Some([0., 2., 4., 3.]),
+            Some([0., 0., 4., 1.]),
+        );
+        target.fill_opacity_mask(
+            &mask,
+            &paint,
+            Some([0., 3., 4., 4.]),
+            Some([0., 0., 4., 1.]),
+        );
+        target.fill_geometry_with_opacity(&rect, &paint, &red);
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+            let x = i % 16;
+            let a = [0, 64, 128, 255].get(x).copied().unwrap_or(0);
+            let expected = match i / 16 {
+                0 => [0, 0, 0, a],
+                1 if x < 4 => [0, 0, 0, 128],
+                2 => [a, 0, 0, a],
+                3 => [0, a, 0, a],
+                6..=8 if (2..6).contains(&x) => [0, 128, 0, 128],
+                _ => [0; 4],
+            };
+            if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                return Err(js(format!(
+                    "opacity mask pixel {i} expected {expected:?}, got {rgba:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

@@ -32,6 +32,7 @@ pub enum Command {
     ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
     Realization(GeometryRealization, Brush),
     Bitmap(Bitmap, Rect, Option<Rect>, f32, Interpolation),
+    OpacityMask(Bitmap, Brush, Option<Rect>, Option<Rect>),
     Glyphs(Point, Rc<GlyphRun>, Brush),
 }
 
@@ -59,6 +60,11 @@ impl Command {
             }
             Self::Effect(e, ..) => device.validate(e.device())?,
             Self::Bitmap(b, ..) => device.validate(b.device())?,
+            Self::OpacityMask(b, brush, ..) => {
+                device.validate(b.device())?;
+                device.validate(brush.device())?;
+                *brush = brush.snapshot();
+            }
             _ => {}
         }
         Ok(())
@@ -382,6 +388,9 @@ impl RenderTarget {
                     self.draw_color_glyph_run(*p, g, b, *palette)
                 }
                 Command::Realization(g, b) => self.draw_geometry_realization(g, b),
+                Command::OpacityMask(mask, brush, dst, src) => {
+                    self.fill_opacity_mask(mask, brush, *dst, *src)
+                }
                 Command::Bitmap(b, r, src, opacity, mode) => {
                     self.draw_bitmap(b, *r, *src, *opacity, *mode)
                 }

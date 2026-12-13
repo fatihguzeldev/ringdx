@@ -2869,3 +2869,59 @@ fn bitmap_brush_versions_share_the_bitmap_and_validate_each_interpolation_enum()
         );
     }
 }
+
+#[test]
+fn opacity_masks_use_one_byte_pitch_clip_source_and_defer_antialias_errors() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let props = h.store(
+            352,
+            [65u32, 2, 0, 0, 0, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        let data = h.store(400, &[0, 127, 255, 99, 255, 0, 0]);
+        call!(ctx, 57, &[3 | 2u64 << 32, data, 4, props, out]).unwrap();
+        let mask = memory::pointer(&h, out).unwrap();
+        call!(mask, 6, &[out]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap().as_slice(),
+            [65u32, 2].map(u32::to_le_bytes).as_flattened()
+        );
+        let color = h.store(
+            512,
+            [1f32, 0., 0., 0.5].map(f32::to_le_bytes).as_flattened(),
+        );
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 91, &[mask, brush, 0, 0]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[0, 0]),
+            Err(crate::direct2d::Error::WRONG_STATE.into())
+        );
+        call!(ctx, 32, &[1]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        let dst = h.store(576, [0f32, 3., 8., 7.].map(f32::to_le_bytes).as_flattened());
+        let src = h.store(
+            608,
+            [-1f32, 0., 3., 2.].map(f32::to_le_bytes).as_flattened(),
+        );
+        call!(ctx, 25, &[mask, brush, 0, dst, src]).unwrap();
+        call!(ctx, 91, &[mask, brush, 0, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].bounds, [2., 3., 8., 7.]);
+        assert_eq!(gpu.0[0].source, [0., 0., 3., 2.]);
+        assert_eq!(gpu.0[1].bounds, [0., 0., 3., 2.]);
+        assert_eq!(gpu.0[1].color, [0.5, 0., 0., 0.5]);
+        assert_eq!(gpu.0[1].params[2], 258.);
+    }
+}

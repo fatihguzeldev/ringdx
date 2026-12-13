@@ -149,6 +149,7 @@ fn shade(in: Vertex) -> vec4f {
         } else {
             var texel=textureSampleLevel(pixels,bilinear,pos/dim,0);
             if mode==6u { texel.a=1; }
+            if (paint & 256u)!=0u { texel=vec4f(texel.a); }
             color *= select(texel,vec4f(texel.r),mode==3u);
         }
     }

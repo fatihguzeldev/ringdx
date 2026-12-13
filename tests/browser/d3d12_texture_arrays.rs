@@ -6,7 +6,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const BYTES: u32 = 96 + 10 * 24;
+    const STATUS: u32 = 96 + 10 * 24;
+    const BYTES: u32 = STATUS + 24;
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
     // green endpoint distinguishes the second cube from the first.
@@ -72,10 +73,17 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(256 + 572, &[3, 1, 28]);
     h.host.words(256 + 616, &[1]);
     let graphics = create!(PipelineState12, 10, 256);
-    let gather = modern_shader_bytes::indexed_gather_pixel_shader(false, true);
-    h.host.memory[1376..1376 + gather.len()].copy_from_slice(&gather);
-    h.host.memory[288..296].copy_from_slice(&(gather.len() as u64).to_le_bytes());
-    let gather = create!(PipelineState12, 10, 256);
+    let mut extra = [0; 2];
+    for (pso, pixel) in extra.iter_mut().zip([
+        modern_shader_bytes::indexed_gather_pixel_shader(false, true),
+        modern_shader_bytes::indexed_feedback_pixel_shader(),
+    ]) {
+        let address = h.map_shader(&pixel);
+        h.host.memory[280..296]
+            .copy_from_slice(bytemuck::cast_slice(&[address, pixel.len() as u64]));
+        *pso = create!(PipelineState12, 10, 256);
+    }
+    let [gather, feedback] = extra;
     let mut shapes = [
         (2, 2, 1, 1, 0),
         (4, 6, 4, 1, 0),
@@ -88,8 +96,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     ];
     for (shape, _, _, _, pso) in &mut shapes {
         let (_, pixel) = modern_shader_bytes::graphics_indexed_textures(*shape);
-        h.host.memory[1376..1376 + pixel.len()].copy_from_slice(&pixel);
-        h.host.memory[288..296].copy_from_slice(&(pixel.len() as u64).to_le_bytes());
+        let address = h.map_shader(&pixel);
+        h.host.memory[280..296]
+            .copy_from_slice(bytemuck::cast_slice(&[address, pixel.len() as u64]));
         *pso = create!(PipelineState12, 10, 256);
     }
     h.host.memory[256..960].fill(0);
@@ -157,6 +166,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         }
         // A reserved plane behind dense descriptors must still resolve
         // through its mapped tile when the SRVs share one backing array.
+        if tiled && i == 111 {
+            // Deliberately unmapped, beside a mapped reserved view at 127.
+            h.host.words(460, &[2]);
+            let sparse = create!(Resource12, 30, 416, 0xc0, 0);
+            h.host.words(460, &[0]);
+            call!(dev, 18, &[sparse, 560, cpu + step * 111]);
+            continue;
+        }
         let image = if tiled && i == 127 {
             h.host
                 .words(744, &[65536, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x84, 0]);
@@ -202,6 +219,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         .words(416, &[1, 0, 0, 0, 24, 0, 1, 0x10001, 0, 1, 0, 1, 1, 0]);
     let colors = create!(Resource12, 27, 384, 0, 416, 4, 0);
     let gathered = create!(Resource12, 27, 384, 0, 416, 4, 0);
+    let status = create!(Resource12, 27, 384, 0, 416, 4, 0);
     h.host
         .words(416, &[1, 0, 0, 0, BYTES, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
     let output = create!(Resource12, 27, 384, 0, 416, 8, 0);
@@ -238,15 +256,18 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(list, 21, &[1, 704]);
     call!(list, 22, &[1, 728]);
     call!(list, 12, &[3, 1, 0, 0]);
-    call!(dev, 20, &[gathered, 672, rtv]);
-    call!(list, 25, &[gather]);
-    call!(list, 32, &[2, sampler_gpu]);
-    call!(list, 46, &[1, 664, 1, 0]);
-    call!(list, 12, &[3, 1, 0, 0]);
+    for (target, pso) in [(gathered, gather), (status, feedback)] {
+        call!(dev, 20, &[target, 672, rtv]);
+        call!(list, 25, &[pso]);
+        call!(list, 32, &[2, sampler_gpu]);
+        call!(list, 46, &[1, 664, 1, 0]);
+        call!(list, 12, &[3, 1, 0, 0]);
+    }
     for (resource, initial, offset, size) in [
         (output, 8, 0, 96),
         (colors, 4, 96, 24),
         (gathered, 4, 120, 24),
+        (status, 4, u64::from(STATUS), 24),
     ] {
         h.host.memory[520..528].copy_from_slice(&resource.to_le_bytes());
         h.host.words(528, &[u32::MAX, initial, 0x800]);
@@ -427,6 +448,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 18, &[late[1], 560, end]);
     h.host.words(672, &state(1, 0.));
     call!(dev, 22, &[672, sampler_cpu + stride * 16]);
+    h.host.words(720, &[8f32.to_bits()]);
+    call!(dev, 22, &[672, sampler_cpu + stride * 17]);
     h.host.words(716, &[1f32.to_bits(); 2]);
     call!(dev, 22, &[672, sampler_cpu + stride * 2046]);
     let mut biased = state(4, 0.75);
@@ -558,6 +581,24 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             if pixel != [load, green, slices, alpha] {
                 return Err(js(format!("Indexed {kind} lane {lane} returned {pixel:?}")));
             }
+        }
+    }
+    // Lane 4 reaches the second mip solely through the instruction clamp.
+    // The null SRV on lane 3 never touches a missing tile.
+    for (lane, (pixel, red)) in h.bytes()[STATUS as usize..]
+        .chunks_exact(4)
+        .zip([112, 128, 191, 0, 220, 129])
+        .enumerate()
+    {
+        let expected = if tiled && lane == 0 {
+            [0; 4]
+        } else {
+            [red, 255, 255, 255]
+        };
+        if pixel != expected {
+            return Err(js(format!(
+                "Indexed texture status lane {lane} returned {pixel:?}"
+            )));
         }
     }
     // Indices 5–7 select the same texture using three sampler slots.

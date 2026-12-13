@@ -31,7 +31,10 @@ fn reserved_supported(caps: &Capabilities, layout: Layout, flags: u32, samples: 
     } else {
         layout.format
     };
-    pixel_format(format).is_some_and(|pixel| caps.supports_tiled(pixel, samples))
+    pixel_format(format).is_some_and(|pixel| {
+        caps.supports_tiled(pixel, samples)
+            && (layout.dimension != 4 || (samples == 1 && caps.support(pixel).texture_3d))
+    })
 }
 
 impl Device {
@@ -201,6 +204,7 @@ fn tiled_format_support_requires_a_tier_a_renderer_grant_and_a_real_tile_shape()
         fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
             TextureSupport {
                 texture_2d: true,
+                texture_3d: true,
                 sample_count_four: true,
                 sample_count_eight: true,
                 ..Default::default()
@@ -245,6 +249,7 @@ fn tiled_format_support_requires_a_tier_a_renderer_grant_and_a_real_tile_shape()
     assert!(!reserved_supported(&caps, layout, 0, 8));
     assert!(!reserved_supported(&caps, volume, 0, 1));
     caps.qualification.tiled_resources_tier = 3;
+    assert!(!reserved_supported(&caps, volume, 0, 4));
     assert!(reserved_supported(&caps, volume, 0, 1));
     assert_eq!(tiled_flag(&caps, PixelFormat::Abgr8888), 0x200);
     assert_eq!(tiled_flag(&caps, PixelFormat::R8Unorm), 0);

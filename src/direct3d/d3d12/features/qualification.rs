@@ -153,8 +153,8 @@ impl Capabilities {
                     let t = supported(code);
                     t.texture_2d && t.texture_cube && t.shader_sample && t.mip
                 });
-        // The explicit queue implements 2D mappings, null tiles and feedback.
-        // The renderer's volume tier alone does not qualify 3D queue operations.
+        // Test 2D and volume grants separately. A missing volume projection
+        // must not remove support for 2D null tiles and mapping feedback.
         let min_max_filter = renderer.supports_min_max_filtering();
         let tiled = binding
             && stages
@@ -164,6 +164,15 @@ impl Capabilities {
             && TEXTURE_FORMATS.iter().enumerate().all(|(i, &(_, fmt))| {
                 !caps.formats[i].texture_2d
                     || crate::graphics::tiled::tile_shape(fmt, 1, false).is_none()
+                    || caps.tiled[i]
+            });
+        let volumes = tiled
+            && renderer.tiled_resources_tier() >= 3
+            && limits.texture_3d >= 2048
+            && supported(28).texture_3d
+            && TEXTURE_FORMATS.iter().enumerate().all(|(i, &(_, fmt))| {
+                !caps.formats[i].texture_3d
+                    || crate::graphics::tiled::tile_shape(fmt, 1, true).is_none()
                     || caps.tiled[i]
             });
         caps.qualification = Qualification {
@@ -199,7 +208,13 @@ impl Capabilities {
             resource_binding_tier: u32::from(binding),
             shader_model: if binding && stages { 0x51 } else { 0 },
             uav_all_stages: binding && renderer.supports_d3d11_1_unordered_access(),
-            tiled_resources_tier: if tiled { 2 } else { 0 },
+            tiled_resources_tier: if volumes {
+                3
+            } else if tiled {
+                2
+            } else {
+                0
+            },
         };
         caps
     }

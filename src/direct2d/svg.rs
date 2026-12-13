@@ -1,6 +1,7 @@
 //! SVG documents hold inert markup. The drawing pass resolves fragment names
 //! inside this document only, and emits the same commands as ordinary geometry.
 use super::*;
+mod attributes;
 mod geometry;
 mod glyph;
 pub use glyph::SvgGlyphStyle;
@@ -37,10 +38,10 @@ impl Element {
     fn property(&self, name: &str) -> Option<&str> {
         self.attr("style")
             .and_then(|s| {
-                s.rsplit(';')
-                    .filter_map(|p| p.split_once(':'))
-                    .find(|(key, _)| key.trim() == name)
-                    .map(|(_, v)| v.trim())
+                attributes::declarations(s)
+                    .rev()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, v)| v)
             })
             .or_else(|| self.attr(name))
     }

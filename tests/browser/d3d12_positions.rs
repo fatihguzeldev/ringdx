@@ -7,6 +7,15 @@ async fn verify_sample_positions(
     if !ringdx::graphics::Renderer::supports_color_sample_positions(renderer) {
         return Ok(());
     }
+    for samples in [1, 2, 4, 8, 16] {
+        if device
+            .multisample_quality_levels(28, samples, 0)
+            .map_err(js)?
+            == 0
+        {
+            return Err(js(format!("D3D12 packed RGBA8 missing {samples}x support")));
+        }
+    }
     let before = renderer.statistics().readbacks;
     let data = draw_sample_positions(renderer, device)
         .await
@@ -20,8 +29,10 @@ async fn verify_sample_positions(
     }
     check_sample_pixel(&data, 1024, [64, 0, 0, 255])?;
     check_sample_pixel(&data, 1536, [128, 0, 0, 255])?;
-    if data.len() > 2048 {
-        check_sample_pixel(&data, 2048, [191, 0, 0, 255])?;
+    check_sample_pixel(&data, 2048, [191, 0, 0, 255])?;
+    for (offset, red) in [(2560, 128), (3072, 16)] {
+        check_sample_pixel(&data, offset, [red, 0, 255 - red, 255])?;
+        check_sample_pixel(&data, offset + 1024, [255, 0, 0, 255])?;
     }
     if renderer.statistics().readbacks != before + 1 {
         return Err(js(
@@ -51,8 +62,7 @@ async fn draw_sample_positions(
         programmable::Assembly,
     };
     let format = PixelFormat::Abgr8888;
-    let eight = device.texture_support(format).sample_count_eight;
-    let bytes = if eight { 2052 } else { 1540 };
+    let bytes = 4100;
     let result = device.create_buffer(HeapType::Readback, bytes, S::COPY_DEST)?;
     let vertices = device.create_buffer(HeapType::Upload, 27 * 16, S::GENERIC_READ)?;
     for col in 0..4 {
@@ -138,9 +148,6 @@ async fn draw_sample_positions(
     // restores the center, even in the same command list and pipeline.
     list.set_graphics_pipeline(&centroid);
     for (offset, samples) in [(1024, 1), (1536, 1), (2048, 8)] {
-        if samples == 8 && !eight {
-            continue;
-        }
         match offset {
             1024 => list.set_sample_positions(1, 1, &[[-4, 0]]),
             1536 => list.set_sample_positions(0, 0, &[]),
@@ -170,6 +177,42 @@ async fn draw_sample_positions(
             color
         };
         list.copy_buffer_texture(&result, &surface, copy(offset, 1));
+    }
+    // Write only the last physical sample. The resolve checks the divisor
+    // and depth/coverage mask width, the shader reads the same slot directly.
+    for (samples, offset) in [(2, 2560), (16, 3072)] {
+        let ms = device.create_texture_2d([4, 4], format, samples, 1, S::RENDER_TARGET)?;
+        list.clear_render_target(&ms, [0., 0., 1., 1.]);
+        list.set_render_target(&ms);
+        let mut locations: [[i8; 2]; 16] = std::array::from_fn(|i| [4, i as i8 - 8]);
+        locations[samples as usize - 1] = [-4, 1];
+        list.set_sample_positions(samples, 1, &locations[..samples as usize]);
+        list.set_graphics_pipeline(&red);
+        list.draw_instanced(0..24, 0..1);
+        let resolved = device.create_render_target(4, 4, format, S::RESOLVE_DEST)?;
+        list.transition_texture(&ms, S::RENDER_TARGET, S::RESOLVE_SOURCE, Transition::Full);
+        list.resolve_subresource(&resolved, &ms);
+        list.transition_texture(&resolved, S::RESOLVE_DEST, S::COPY_SOURCE, Transition::Full);
+        list.copy_buffer_texture(&result, &resolved, copy(offset, 1));
+        list.transition_texture(
+            &ms,
+            S::RESOLVE_SOURCE,
+            S::PIXEL_SHADER_RESOURCE,
+            Transition::Full,
+        );
+        let load = pipeline(modern_shader_bytes::multisample_texture_load_shader(
+            if samples == 16 { 0 } else { samples },
+            samples - 1,
+        ))?
+        .create_table()?;
+        load.pixel().write_texture_srv(4, Some(&ms))?;
+        let target = device.create_render_target(1, 1, format, S::RENDER_TARGET)?;
+        list.set_sample_positions(0, 0, &[]);
+        list.set_render_target(&target);
+        list.set_graphics_table(&load);
+        list.draw_instanced(24..27, 0..1);
+        list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+        list.copy_buffer_texture(&result, &target, copy(offset + 1024, 1));
     }
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;

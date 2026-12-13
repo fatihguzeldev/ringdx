@@ -6,7 +6,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
-    const RESULT_BYTES: u32 = 4096 + 32;
+    const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
+    const RESULT_BYTES: u32 = 4608 + 7 * 256 + 32;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let arguments = [1u32, 1, 2, 1, 2, 1, 1];
@@ -89,6 +90,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         AMPLIFY.len() as u64,
     ]));
     let amplified = create!(PipelineState12, 47, 96);
+    let bounded = h.map_shader(BOUNDED);
+    h.host.memory[272..288].copy_from_slice(bytemuck::cast_slice(&[bounded, BOUNDED.len() as u64]));
+    let bounded = create!(PipelineState12, 47, 96);
     h.host.memory[96..].fill(0);
     let queue = create!(CommandQueue12, 8, 128);
     h.host.words(128, &[0, 2, 0]);
@@ -150,13 +154,18 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (3584, 1, 1),
         (4096, 2, 1),
         (1536, 2, 8),
+        (4608, 2, 8),
     ] {
         if rows == 8 {
-            call!(list, 25, &[amplified]);
+            call!(
+                list,
+                25,
+                &[if offset == 1536 { amplified } else { bounded }]
+            );
         }
         h.host.words(448, &[0, 0, 0, 8, rows, 1]);
         call!(list, 48, &[rtv, 304, 0, 0]);
-        if rows == 8 {
+        if offset == 1536 {
             call!(list, 52, &[legacy, 3, 0]);
             call!(list, 52, &[extended, 10, 0]);
             call!(list, 52, &[visibility, 1, 0]);
@@ -170,9 +179,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
                 call!(list, 54, &[extended, 10, 0, 1, result, 360])
             }
             4096 => call!(list, 59, &[signature, 1, args, 16, 0, 0]),
+            4608 => call!(list, 59, &[signature, 1, args, 16, args, 0]),
             _ => call!(list, 79, &[groups, 1, 1]),
         };
-        if rows == 8 {
+        if offset == 1536 {
             call!(list, 53, &[legacy, 3, 0]);
             call!(list, 53, &[extended, 10, 0]);
             // A second empty slot must not inherit the preceding query.
@@ -259,19 +269,21 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let third = [96, 32, 255, 255];
     let black = [0, 0, 0, 255];
     let expected = [first, first, second, second, third, third, black, black];
-    let bottom = 1536 + 7 * 256;
-    if h.bytes()[1536..1568] != expected.as_flattened()[..]
-        || h.bytes()[bottom..bottom + 16] != expected.as_flattened()[..16]
-        || !h.bytes()[bottom + 16..bottom + 24]
-            .chunks_exact(4)
-            .all(|pixel| pixel == second || pixel == third)
-        || h.bytes()[bottom + 24..bottom + 32] != expected.as_flattened()[16..24]
-    {
-        return Err(js(format!(
-            "Amplification shader top {:?}, bottom {:?}",
-            &h.bytes()[1536..1568],
-            &h.bytes()[bottom..bottom + 32]
-        )));
+    for top in [1536, 4608] {
+        let bottom = top + 7 * 256;
+        if h.bytes()[top..top + 32] != expected.as_flattened()[..]
+            || h.bytes()[bottom..bottom + 16] != expected.as_flattened()[..16]
+            || !h.bytes()[bottom + 16..bottom + 24]
+                .chunks_exact(4)
+                .all(|pixel| pixel == second || pixel == third)
+            || h.bytes()[bottom + 24..bottom + 32] != expected.as_flattened()[16..24]
+        {
+            return Err(js(format!(
+                "Amplification shader at {top} top {:?}, bottom {:?}",
+                &h.bytes()[top..top + 32],
+                &h.bytes()[bottom..bottom + 32]
+            )));
+        }
     }
     call!(result, 9, &[0, 0]);
     Ok(())

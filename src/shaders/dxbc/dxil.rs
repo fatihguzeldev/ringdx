@@ -402,6 +402,12 @@ mod tests {
         assert_eq!(ms.payload_bytes, 8);
         assert_eq!(parent.stride, 32);
         assert_eq!(parent.capacity([2, 1, 1]), Some(2));
+        assert_eq!(parent.indirect_capacity(), None);
+        let bounded =
+            Amplification::parse(fixture!("payload_bounded.as"), ms.payload_bytes).unwrap();
+        assert_eq!(bounded.indirect_capacity(), Some(2));
+        assert_eq!(bounded.capacity([65, 1, 1]), Some(2));
+        validate(bounded.compute.source());
         assert!(Amplification::parse(fixture!("payload.as"), 4).is_err());
         validate(parent.compute.source());
         validate(ms.compute.source());

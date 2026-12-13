@@ -68,6 +68,7 @@ impl Value {
 }
 
 pub(super) struct Values {
+    types: Vec<(u32, u64)>,
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
 }
@@ -147,8 +148,24 @@ impl Values {
         if !entry || !version {
             return Err(invalid(at));
         }
-        Ok(Self { names, values })
+        Ok(Self {
+            types,
+            names,
+            values,
+        })
     }
+    pub fn scalar_float(&self, ty: u64, at: usize) -> Result<bool> {
+        match self
+            .types
+            .get(usize::try_from(ty).map_err(|_| invalid(at))?)
+        {
+            Some((3, _)) => Ok(true),
+            Some((7, 32)) => Ok(false),
+            Some(_) => Err(ShaderError::unsupported(at, "DXIL scalar type")),
+            None => Err(invalid(at)),
+        }
+    }
+
     pub fn relative(&self, delta: u64, at: usize) -> Result<Value> {
         usize::try_from(delta)
             .ok()

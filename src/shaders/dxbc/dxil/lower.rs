@@ -352,6 +352,53 @@ impl Body {
                 };
                 self.scalar(op, &args, float).map(Some)
             }
+            (3, &[src, ty, kind]) => {
+                let src = get(src)?;
+                let float = values.scalar_float(ty, at)?;
+                let op = match (kind, src.float(at)?, float) {
+                    (3, true, false) => 28,
+                    (4, true, false) => 27,
+                    (5, false, true) => 86,
+                    (6, false, true) => 43,
+                    (11, _, _) => 54,
+                    _ => return Err(ShaderError::unsupported(at, "DXIL scalar cast")),
+                };
+                self.scalar(op, &[src], float).map(Some)
+            }
+            (28, &[lhs, rhs, predicate, ..]) => {
+                let mut pair = [get(lhs)?, get(rhs)?];
+                let float = pair[0].float(at)?;
+                if float != pair[1].float(at)? {
+                    return Err(invalid(at));
+                }
+                // LLVM ordered floating comparisons and signed/unsigned ICmp.
+                // Swapping operands preserves NaN behavior where negation would not.
+                let op = match (float, predicate) {
+                    (true, 1) => 24,
+                    (true, 2 | 4) => 49,
+                    (true, 3 | 5) => 29,
+                    (true, 14) => 57,
+                    (false, 32) => 32,
+                    (false, 33) => 39,
+                    (false, 34 | 36) => 79,
+                    (false, 35 | 37) => 80,
+                    (false, 38 | 40) => 34,
+                    (false, 39 | 41) => 33,
+                    _ => return Err(ShaderError::unsupported(at, "DXIL comparison predicate")),
+                };
+                if matches!(predicate, 2 | 5 | 34 | 37 | 38 | 41) {
+                    pair.swap(0, 1);
+                }
+                self.scalar(op, &pair, false).map(Some)
+            }
+            (29, &[yes, no, condition]) => {
+                let args = [get(condition)?, get(yes)?, get(no)?];
+                let float = args[1].float(at)?;
+                if args[0].float(at)? || args[2].float(at)? != float {
+                    return Err(invalid(at));
+                }
+                self.scalar(55, &args, float).map(Some)
+            }
             (26, &[src, lane]) if lane < 4 => {
                 let Value::Vector {
                     index,

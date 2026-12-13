@@ -123,7 +123,11 @@ mod tests {
             locations.location(crate::shaders::dxbc::BindingFile::Uav, 0),
             (7, 3)
         );
-        for bytes in [fixture!("append.cs"), fixture!("transform.cs")] {
+        for bytes in [
+            fixture!("append.cs"),
+            fixture!("transform.cs"),
+            fixture!("choose.cs"),
+        ] {
             let (tokens, _) = registers(bytes).unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();
             validate(shader.source());

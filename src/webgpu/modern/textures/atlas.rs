@@ -938,8 +938,8 @@ impl<'a> Plan<'a> {
     }
 }
 
-// Each distinct range costs just two rows. The fourth word of each
-// local header is free after layer selection.
+// Each distinct range shares its bounds and comparison precision. The
+// fourth word of each local header is free after layer selection.
 fn border_rows(
     view: &TextureView,
     headers: usize,
@@ -954,16 +954,19 @@ fn border_rows(
         } else {
             layer
         };
-        let format = view.levels[plane].format().sampling_format(true);
-        let offset = match ranges.entry(format) {
+        let image = view.levels[plane].format();
+        let format = image.sampling_format(true);
+        let bits = super::comparison_precision(view.aspect, image).unwrap_or(0);
+        let offset = match ranges.entry((format, bits)) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let offset = rows.len() as u32;
-                rows.try_reserve(2).map_err(|_| RenderError::OutOfMemory)?;
+                rows.try_reserve(3).map_err(|_| RenderError::OutOfMemory)?;
                 rows.extend(
                     [f32::MIN, f32::MAX]
                         .map(|value| super::border::color(format, [value; 4]).map(f32::to_bits)),
                 );
+                rows.push([bits, 0, 0, 0]);
                 *entry.insert(offset)
             }
         };

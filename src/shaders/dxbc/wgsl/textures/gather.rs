@@ -121,11 +121,6 @@ pub(super) fn emit(
     let (_, settings, state) = super::sampler_parameters(sampler, gather.indexed);
     let border = sampler_texture_settings(result, texture, sampler, helpers, gather.indexed);
     let comparison = inst.operation.comparison_sample();
-    let comparison_control = if comparison {
-        format!("DxSamplerComparison({settings}.x, reference, {border}_unorm, channel)")
-    } else {
-        "DX_ORDINARY_SAMPLE".to_owned()
-    };
     let condition = if comparison {
         format!("{border}_bound && {settings}.x != 0u")
     } else {
@@ -143,11 +138,6 @@ pub(super) fn emit(
         (2, "uv", "layer", format!("{settings}.y"), "")
     };
     let shift = 3 * gather.component;
-    let constant = if comparison {
-        format!("dx_compare_sample(vec4<f32>(0.0), {comparison_control})")
-    } else {
-        format!("vec4<{scalar}>({scalar}(channel - 4u))")
-    };
     let (view_param, minimum) = view_parameters(texture);
     let fallback_alpha = fallback_alpha(texture);
     atlas::texture_variants(result, binding, |output, virtualized| {
@@ -162,12 +152,19 @@ pub(super) fn emit(
             "textureNumLevels"
         };
         let tex = atlas::view(texture, virtualized, "view_layer");
-        let color = super::sampler_border(
-            &border,
-            gather.indexed,
-            virtualized && texture.indexed,
-            &tex,
-        );
+        let local = virtualized && texture.indexed;
+        let color = super::sampler_border(&border, gather.indexed, local, &tex);
+        let comparison_control = if comparison {
+            let bits = super::comparison_bits(&border, local, &tex);
+            format!("DxSamplerComparison({settings}.x, reference, {bits}, channel)")
+        } else {
+            "DX_ORDINARY_SAMPLE".to_owned()
+        };
+        let constant = if comparison {
+            format!("dx_compare_sample(vec4<f32>(0.0), {comparison_control})")
+        } else {
+            format!("vec4<{scalar}>({scalar}(channel - 4u))")
+        };
         writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32, mapping: u32{state}{view_param}) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{

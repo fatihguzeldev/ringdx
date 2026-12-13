@@ -24,6 +24,12 @@ fn dx_atlas_border(tex: DxAtlasTexture, per_view: bool, raw: vec4<f32>, uniform_
     return clamp(raw, bitcast<vec4<f32>>(dx_atlas_row(row)), bitcast<vec4<f32>>(dx_atlas_row(row + 1u)));
 }
 
+fn dx_atlas_unorm(tex: DxAtlasTexture, per_view: bool, uniform_bits: u32) -> u32 {
+    if !per_view { return uniform_bits; }
+    let row = dx_atlas_row(tex.slot * 2u + 1u).w;
+    return dx_atlas_row(row + 2u).x;
+}
+
 fn dx_atlas_levels(tex: DxAtlasTexture) -> u32 {
     return dx_atlas_row(tex.slot * 2u + 1u).x;
 }

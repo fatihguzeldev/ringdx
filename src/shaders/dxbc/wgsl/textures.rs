@@ -371,6 +371,14 @@ fn sampler_border(border: &str, indexed: bool, local: bool, tex: &str) -> String
     }
 }
 
+fn comparison_bits(border: &str, local: bool, tex: &str) -> String {
+    if local {
+        format!("dx_atlas_unorm({tex}, {border}_local, {border}_unorm)")
+    } else {
+        format!("{border}_unorm")
+    }
+}
+
 fn sampler_parameters(sampler: u32, indexed: bool) -> (String, String, &'static str) {
     if indexed {
         (
@@ -576,9 +584,8 @@ fn emit_sample(
                 );
             }
             let filter = if comparison {
-                format!(
-                    "DxSamplerComparison({settings}.x, reference, {border}_unorm, mapping & 7u)"
-                )
+                let bits = comparison_bits(&border, virtualized && texture.indexed, &tex);
+                format!("DxSamplerComparison({settings}.x, reference, {bits}, mapping & 7u)")
             } else {
                 "DX_ORDINARY_SAMPLE".to_owned()
             };

@@ -309,14 +309,21 @@ mod tests {
 
         let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
         use crate::shaders::dxbc::{BindingRange, RegisterLink};
-        for shape in [2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1] {
-            let pixel = if shape == 0 {
-                fixtures::indexed_gather_pixel_shader(false, true)
-            } else if shape == 1 {
-                fixtures::indexed_feedback_pixel_shader()
-            } else {
-                fixtures::graphics_indexed_textures(shape).1
-            };
+        let indexed =
+            (2..=10).map(|shape| (fixtures::graphics_indexed_textures(shape).1, false, false));
+        for (pixel, feedback, comparison) in indexed.chain([
+            (
+                fixtures::indexed_gather_pixel_shader(false, true),
+                false,
+                false,
+            ),
+            (
+                fixtures::indexed_gather_pixel_shader(true, false),
+                false,
+                true,
+            ),
+            (fixtures::indexed_feedback_pixel_shader(), true, false),
+        ]) {
             let (tokens, bindings) = RegisterLink::layered()
                 .shader(&pixel, &|_, _, _| BindingRange::Root {
                     visibility: 0,
@@ -327,9 +334,13 @@ mod tests {
                 Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, bindings.binding_model())
                     .unwrap();
             let linked = Pipeline::link(&vertex, &pixel).unwrap();
-            if shape == 1 {
+            if feedback {
                 assert!(pixel.uses_tiled_feedback());
                 assert!(linked.samplers()[0].indexed && linked.textures()[0].indexed);
+            }
+            if comparison {
+                assert!(linked.sample_pairs()[0].comparison);
+                assert!(linked.source().contains("dx_atlas_unorm(dx_atlas_view("));
             }
             validate(linked.source(), false);
         }

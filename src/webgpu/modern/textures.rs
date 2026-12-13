@@ -154,6 +154,7 @@ impl SamplerSettings {
         let mut texture_slots = 0u16;
         let mut border_slots = 0u16;
         let mut indexed_slots = 0u128;
+        let mut comparison = false;
         let mut extended = false;
         let clamped = pairs.clone().fold(0u16, |mask, pair| {
             if bindings
@@ -168,6 +169,7 @@ impl SamplerSettings {
             }
         });
         for sampler in samplers {
+            comparison |= sampler.comparison;
             let bit = native_bit(sampler.slot);
             overflow |= bit == 0;
             if sampler.indexed {
@@ -234,7 +236,7 @@ impl SamplerSettings {
                 let bit = 1u128 << texture.slot;
                 indexed_views |= bit;
                 if atlas
-                    && (border_slots != 0 || indexed_slots != 0 || overflow)
+                    && (border_slots != 0 || indexed_slots != 0 || overflow || comparison)
                     && let Some(Some(view)) = bindings.textures.get(texture.slot as usize)
                     && atlas::mixed_borders(texture, view)
                 {
@@ -270,8 +272,8 @@ impl SamplerSettings {
                             });
                     let indexed =
                         indexed_slots.checked_shr(pair.sampler_slot).unwrap_or(0) & 1 != 0;
-                    let local_border =
-                        (border || indexed) && mixed_views & (1u128 << pair.texture_slot) != 0;
+                    let local_border = (border || indexed || pair.comparison)
+                        && mixed_views & (1u128 << pair.texture_slot) != 0;
                     let color = if border {
                         format.map_or([0; 4], |format| {
                             let input = state.map_or([0.; 4], SamplerBinding::border_color);
@@ -292,7 +294,7 @@ impl SamplerSettings {
                         indexed_format: format.filter(|_| indexed && !local_border),
                         local_border,
                         color,
-                        unorm: if pair.comparison {
+                        unorm: if pair.comparison && !local_border {
                             view.and_then(comparison_bits).unwrap_or(0)
                         } else {
                             0
@@ -856,20 +858,23 @@ fn valid_sampler(sampler: Option<SamplerBinding>, binding: SamplerUse) -> bool {
 }
 
 fn supports_comparison(view: &TextureView) -> bool {
-    // R16_UNORM and R32_FLOAT can share ordinary sampler settings with
-    // vector views, but comparison sampling requires scalar views throughout.
+    // A comparison requires scalar views. Each selected color view
+    // quantizes the reference to its own precision before the comparison.
     comparison_bits(view).is_some()
         && (view.aspect != TextureAspect::Color
             || view
                 .levels
                 .iter()
                 .take(view.depth_or_array_layers as usize)
-                .all(|image| image.format() == view.levels[0].format()))
+                .all(|image| comparison_precision(view.aspect, image.format()).is_some()))
 }
 
 fn comparison_bits(view: &TextureView) -> Option<u32> {
-    let format = view.levels.first()?.format();
-    match (view.aspect, format) {
+    comparison_precision(view.aspect, view.levels.first()?.format())
+}
+
+fn comparison_precision(aspect: TextureAspect, format: PixelFormat) -> Option<u32> {
+    match (aspect, format) {
         (TextureAspect::Depth, PixelFormat::Z16)
         | (TextureAspect::Color, PixelFormat::Typed(crate::graphics::TypedFormat::R16Unorm)) => {
             Some(16)

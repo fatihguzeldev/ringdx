@@ -77,6 +77,10 @@ pub(super) enum Canvas {
         d3d: super::Device,
         device: d2::Device,
     },
+    Sprites {
+        factory: Rc<Canvas>,
+        batch: d2::sprites::SpriteBatch,
+    },
     Ink {
         factory: Rc<Canvas>,
         ink: d2::ink::Ink,
@@ -198,6 +202,7 @@ impl Canvas {
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::Sprites { .. } => I::D2dSpriteBatch,
             Self::Ink { .. } => I::D2dInk,
             Self::InkStyle { .. } => I::D2dInkStyle,
             Self::Realization { .. } => I::D2dGeometryRealization,
@@ -430,7 +435,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 | 27 | 28 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27..=29 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),
@@ -564,6 +569,7 @@ impl Process {
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
+            | Canvas::Sprites { .. }
             | Canvas::Ink { .. }
             | Canvas::InkStyle { .. }
             | Canvas::Realization { .. }

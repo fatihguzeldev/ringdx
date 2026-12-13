@@ -8,6 +8,7 @@ use d2::{
 mod bitmap_brush;
 mod ink;
 mod readback;
+mod sprites;
 mod state;
 mod surface;
 
@@ -130,6 +131,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::Sprites { factory, .. }
             | Self::Ink { factory, .. }
             | Self::InkStyle { factory, .. }
             | Self::Layer { factory, .. }
@@ -319,6 +321,7 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::Sprites { batch, .. } => sprites::call(host, batch, slot, a),
             Canvas::Ink { ink, .. } => self.ink_call(host, ink, slot, a),
             Canvas::InkStyle { style, .. } => ink::style_call(host, style, slot, a),
             Canvas::State { block, params, .. } => self.block_call(host, block, params, slot, a[0]),
@@ -339,7 +342,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12) => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -1049,6 +1052,17 @@ impl Process {
                     },
                 );
             }
+            106 => {
+                return self.canvas_output(
+                    host,
+                    a[0],
+                    Canvas::Sprites {
+                        factory: target.device.factory()?.clone(),
+                        batch: ctx.device().create_sprite_batch(),
+                    },
+                );
+            }
+            107 => return self.draw_sprites(host, ctx, a),
             95 | 96 | 102 => return self.context_ink(host, target, slot, a),
             92 | 93 => {
                 let out = if slot == 92 { a[2] } else { a[4] };

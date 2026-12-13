@@ -182,7 +182,11 @@ impl Interface {
             Self::D2dGeometrySink => {
                 const { &[v(2).with_wide_argument(1), v(2), v(2), v(3), v(2)] }
             }
-            Self::D2dFactory2 | Self::D2dFactory3 => const { &[h(3)] },
+            Self::D2dFactory2 | Self::D2dFactory3 | Self::D2dFactory4 | Self::D2dDevice3 => {
+                const { &[h(3)] }
+            }
+            Self::D2dDeviceContext3 => const { &[h(2), v(7)] },
+            Self::D2dSpriteBatch => const { &[h(10), h(11), h(7), u(1), v(1)] },
             Self::D2dDevice2 => const { &[h(3), v(2), h(2)] },
             Self::D2dDeviceContext2 => {
                 const {

@@ -15,9 +15,9 @@ fn drawing(
         panic!()
     };
     let revision = if reference.interface().derives(Interface::D2dDevice) {
-        Interface::D2dDevice2
+        Interface::D2dDevice3
     } else {
-        Interface::D2dDeviceContext2
+        Interface::D2dDeviceContext3
     };
     let args = memory::Arguments::new(args);
     args.count(revision.signature(slot).unwrap().args as usize - 1)?;
@@ -176,5 +176,113 @@ fn ink_ranges_preserve_geometry_on_failure_and_stream_the_drawn_contours() {
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 1);
         assert_eq!(gpu.0[0].bounds, bounds);
+    }
+}
+
+#[test]
+fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let props = h.base + 192;
+        let first = [1f32, 2., 5., 6.];
+        let second = [4f32, 0., 9., 5.];
+        let rects = h.store(264, first.map(f32::to_le_bytes).as_flattened());
+        h.store(292, second.map(f32::to_le_bytes).as_flattened());
+        let red = h.store(320, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        let result = h.store(352, &[0xab; 128]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        drawing(&mut h, &mut p, &mut gpu, ctx, 106, &[out]).unwrap();
+        let batch = memory::pointer(&h, out).unwrap();
+        let add = frame(
+            &mut h,
+            512,
+            &[batch, 2, rects, 0, red, 0, 28, 0, 0, 0],
+            None,
+        );
+        let done = ready(p.invoke_frame(&mut h, &mut gpu, 4, add)).unwrap();
+        assert_eq!(done.value, ReturnValue::HResult(0));
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 40 } else { 0 }
+        );
+        assert_eq!(call!(batch, 7, &[]), Ok(2));
+        assert_eq!(
+            call!(batch, 4, &[2, rects, 0, 0, 0, u32::MAX as u64, 0, 0, 0]),
+            Err(POINTER)
+        );
+        assert_eq!(call!(batch, 7, &[]), Ok(2));
+        let invalid = h.base + 1016;
+        assert_eq!(
+            call!(batch, 6, &[0, 2, result, 0, 0, invalid]),
+            Err(POINTER)
+        );
+        assert_eq!(memory::read::<32>(&h, result).unwrap(), [0xab; 32]);
+        assert_eq!(
+            call!(batch, 6, &[0, 2, result, result + 8, 0, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(batch, 6, &[0, 2, result, result + 32, result + 64, 0]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, result + 16).unwrap(),
+            second.map(f32::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            memory::read::<16>(&h, result + 32).unwrap(),
+            crate::direct2d::sprites::FULL_SOURCE
+                .map(u32::to_le_bytes)
+                .as_flattened()
+        );
+        assert_eq!(
+            memory::read::<16>(&h, result + 80).unwrap(),
+            memory::read::<16>(&h, red).unwrap()
+        );
+        call!(ctx, 57, &[4 | 4u64 << 32, 0, 0, props, out]).unwrap();
+        let source = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        drawing(
+            &mut h,
+            &mut p,
+            &mut gpu,
+            ctx,
+            107,
+            &[batch, 0, 2, source, 1, 1],
+        )
+        .unwrap();
+        let green = h.store(320, [0f32, 1., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        call!(batch, 5, &[1, 1, 0, 0, green, 0, 0, 0, 16, 0]).unwrap();
+        drawing(
+            &mut h,
+            &mut p,
+            &mut gpu,
+            ctx,
+            107,
+            &[batch, 1, 1, source, 1, 0],
+        )
+        .unwrap();
+        call!(batch, 8, &[]).unwrap();
+        assert_eq!(call!(batch, 7, &[]), Ok(0));
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 3);
+        assert_eq!(gpu.0[0].bounds, first);
+        assert_eq!(gpu.0[1].bounds, second);
+        assert_eq!(gpu.0[1].color, [1., 0., 0., 1.]);
+        assert_eq!(gpu.0[2].color, [0., 1., 0., 1.]);
+        call!(ctx, 48, &[]).unwrap();
+        drawing(
+            &mut h,
+            &mut p,
+            &mut gpu,
+            ctx,
+            107,
+            &[batch, 0, 0, source, 0, 2],
+        )
+        .unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }

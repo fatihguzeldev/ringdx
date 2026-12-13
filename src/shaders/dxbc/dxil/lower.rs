@@ -836,9 +836,13 @@ impl Body {
                 let args = [get(lhs)?, get(rhs)?];
                 let result = self.binary(op, args)?;
                 if self.sig.stage == 14 {
-                    match op {
-                        0 => self.track_group_offset(args, result),
-                        10 => self.track_cap(&args, result),
+                    match (op, args[1]) {
+                        (0, _) => self.track_group_offset(args, result),
+                        // Unsigned remainder is strictly less than a nonzero divisor.
+                        (5, Value::Constant(divisor, false)) if divisor != 0 => {
+                            self.track_bound(result, None, divisor - 1);
+                        }
+                        (10, _) => self.track_cap(&args, result),
                         _ => {}
                     }
                 }
@@ -848,9 +852,14 @@ impl Body {
             (28, &[lhs, rhs, predicate, ..]) => {
                 self.compare(predicate, [get(lhs)?, get(rhs)?]).map(Some)
             }
-            (29, &[yes, no, condition]) => self
-                .select([get(condition)?, get(yes)?, get(no)?])
-                .map(Some),
+            (29, &[yes, no, condition]) => {
+                let choices = [get(yes)?, get(no)?];
+                let result = self.select([get(condition)?, choices[0], choices[1]])?;
+                if self.sig.stage == 14 {
+                    self.track_join(result, choices.into_iter().map(Some));
+                }
+                Ok(Some(result))
+            }
             (26, &[src, lane]) if lane <= 4 => {
                 let Value::Vector {
                     status,

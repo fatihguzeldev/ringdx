@@ -114,6 +114,12 @@ impl Graph {
                             return Err(bad());
                         }
                     }
+                    if body.sig.stage == 14 {
+                        body.track_join(
+                            dst,
+                            input.values().map(|&i| values.values.get(i).copied()),
+                        );
+                    }
                     phi_end = body.temps;
                     phis[id].push(Phi { dst, input });
                     values.values.push(dst);

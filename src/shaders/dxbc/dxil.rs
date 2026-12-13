@@ -439,6 +439,21 @@ mod tests {
     }
 
     #[test]
+    fn conditional_mesh_fanout_bounds_both_sides_of_a_branch() {
+        let parent = Amplification::parse(fixture!("payload_select.as"), 8).unwrap();
+        assert_eq!(parent.indirect_capacity(), Some(4));
+        assert_eq!(parent.capacity([65, 1, 1]), 4);
+        validate(parent.compute.source());
+
+        // The Y selection is capped by five. One X alternative comes from
+        // GPU storage, so a fixed indirect bound would drop live children.
+        let mixed = Amplification::parse(fixture!("payload_mixed.as"), 8).unwrap();
+        assert_eq!(mixed.indirect_capacity(), None);
+        assert_eq!(mixed.capacity([2, 2, 1]), 65535 * 5);
+        validate(mixed.compute.source());
+    }
+
+    #[test]
     fn mesh_fanout_from_a_gpu_buffer_keeps_parent_writes() {
         let parent = Amplification::parse(fixture!("fanout.as"), 8).unwrap();
         assert_eq!(parent.indirect_capacity(), None);

@@ -157,6 +157,22 @@ impl Body {
         }
     }
 
+    // A conditional result needs a proof for every incoming value. Missing
+    // loop-carried inputs and uncapped GPU reads leave the result unknown.
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_join(
+        &mut self,
+        result: Value,
+        mut alternatives: impl Iterator<Item = Option<Value>>,
+    ) {
+        let limit = alternatives.try_fold(0, |limit, value| {
+            let bound = self.bound(value?)?;
+            bound.axis.is_none().then_some(limit.max(bound.offset))
+        });
+        if let Some(limit) = limit {
+            self.track_bound(result, None, limit);
+        }
+    }
+
     pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
         &mut self,
         args: [Value; 2],

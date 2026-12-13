@@ -38,6 +38,12 @@ fn uint(n: u32) -> Value {
     Value::Constant(n, false)
 }
 
+// The signature budget counts scalar attributes. Captured vertices also
+// retain register padding which is private to the renderer.
+fn within_limits(output: u64, payload: u64, shared: u64) -> bool {
+    output <= 32 * 1024 && output + payload <= 47 * 1024 && shared + payload <= 28 * 1024
+}
+
 impl MeshShader {
     pub(crate) fn validate_pixel(bytes: &[u8]) -> Result<()> {
         if !bytes.is_empty() {
@@ -112,9 +118,20 @@ impl MeshShader {
             },
             stride: 16 * (1 + slots.iter().map(|s| s.location).max().ok_or_else(bad)?),
         };
+        let components: u64 = slots.iter().map(|s| u64::from(s.mask.count_ones())).sum();
+        let shared: u64 = values
+            .shared
+            .iter()
+            .map(|&(_, words)| u64::from(words) * 4)
+            .sum();
         if !(1..=256).contains(&layout.vertices)
             || !(1..=256).contains(&layout.primitives)
-            || layout.vertices.next_multiple_of(32) * layout.stride > 32768
+            || layout.stride > 32 * 16
+            || !within_limits(
+                components * 4 * u64::from(layout.vertices.next_multiple_of(32)),
+                u64::from(payload_bytes),
+                shared,
+            )
         {
             return Err(bad());
         }
@@ -351,4 +368,14 @@ impl Body {
         self.code.push(0x0100_0015);
         Ok(())
     }
+}
+
+#[test]
+fn mesh_combined_byte_limits_include_parent_data() {
+    const K: u64 = 1024;
+    assert!(within_limits(31 * K, 16 * K, 12 * K));
+    assert!(within_limits(32 * K, 15 * K, 13 * K));
+    assert!(!within_limits(32 * K, 15 * K + 4, 0));
+    assert!(!within_limits(32 * K + 4, 0, 0));
+    assert!(!within_limits(0, 16 * K, 12 * K + 4));
 }

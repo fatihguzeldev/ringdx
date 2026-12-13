@@ -89,9 +89,11 @@ pub(super) fn storage_load(
             let (physical, offset) = if buffer.kind == StorageKind::Raw {
                 // Clamp before component routing so a .z selector cannot
                 // read past the final word into a neighboring descriptor.
-                let word = format!("({row}.w >> 2u)");
-                let remaining = format!("{row}.y - min({word}, {row}.y)");
-                (format!("(({row}.x + {word}) << 2u)"), remaining)
+                // Keep the projected address in words across the 4 GiB
+                // boundary. Only the guest's relative offset uses bytes.
+                let word = format!("min({row}.w >> 2u, {row}.y)");
+                let remaining = format!("{row}.y - {word}");
+                (format!("{row}.x + {word}"), remaining)
             } else {
                 // Homogeneous and structured rows use element indices. A
                 // mixed typed row instead names a byte in the physical SRV.
@@ -772,10 +774,15 @@ fn emit_access_layout(
     match kind {
         StorageKind::Raw | StorageKind::Feedback { .. } => write!(
             result,
-            "    let word = address >> 2u;
+            "    let word = {};
     if word >= bounds.y {{ return vec2<u32>(0u); }}
     return vec2<u32>({base}word, bounds.y - word);
-}}\n"
+}}\n",
+            if kind == StorageKind::Raw && !writable {
+                "address"
+            } else {
+                "address >> 2u"
+            }
         )
         .unwrap(),
         StorageKind::Typed { .. } => {
@@ -947,14 +954,14 @@ fn emit_access_layout(
         // view. The physical byte bounds also guard all indexed accesses.
         // Raw loads have no byte-offset operand. Use that argument for
         // the number of words left in the selected descriptor.
-        let ordinary_offset = if kind == StorageKind::Raw {
-            "4u"
+        let (ordinary_address, ordinary_offset) = if kind == StorageKind::Raw {
+            ("address >> 2u", "4u")
         } else {
-            "offset"
+            ("address", "offset")
         };
         writeln!(
             result,
-            "    return cs_read{binding}(address, {ordinary_offset}, mask, 0u);
+            "    return cs_read{binding}({ordinary_address}, {ordinary_offset}, mask, 0u);
 }}
 fn cs_read{binding}(address: u32, offset: u32, mask: u32, descriptor: u32) -> {BITS} {{
     let view = select({bounds}.w, descriptor, descriptor != 0u);"

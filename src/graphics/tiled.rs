@@ -76,12 +76,21 @@ pub(crate) struct TileImage {
 
 impl TileLayout {
     pub fn buffer(length: u32) -> Option<Self> {
+        Self::buffer_elements(length, 1)
+    }
+
+    pub(crate) fn word_buffer(words: u32) -> Option<Self> {
+        Self::buffer_elements(words, 4)
+    }
+
+    fn buffer_elements(length: u32, element_bytes: u32) -> Option<Self> {
         if length == 0 {
             return None;
         }
-        let tile_count = length.div_ceil(TILE_BYTES);
+        let per_tile = TILE_BYTES / element_bytes;
+        let tile_count = length.div_ceil(per_tile);
         Some(Self {
-            shape: [TILE_BYTES, 1, 1],
+            shape: [per_tile, 1, 1],
             levels: Box::new([Level {
                 extent: [length, 1, 1],
                 size: [tile_count, 1, 1],
@@ -97,7 +106,7 @@ impl TileLayout {
                 first_tile: 0,
             },
             block_extent: 1,
-            element_bytes: 1,
+            element_bytes,
             volume: false,
         })
     }

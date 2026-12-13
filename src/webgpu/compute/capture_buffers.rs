@@ -283,6 +283,18 @@ impl Renderer {
                 if paging == Paging::Disabled {
                     return Err(RenderError::Unsupported);
                 }
+                let size = if let Some(words) = view.buffer.indexed_words() {
+                    if view.offset != 0
+                        || view.size != view.buffer.size()
+                        || view.typed_format.is_some()
+                    {
+                        return Err(RenderError::InvalidCall);
+                    }
+                    range[1] = words;
+                    u64::from(words) * 4
+                } else {
+                    size
+                };
                 sparse_views
                     .try_reserve(1)
                     .map_err(|_| RenderError::OutOfMemory)?;

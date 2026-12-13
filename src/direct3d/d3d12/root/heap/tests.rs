@@ -782,7 +782,7 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
     const SIZE: u32 = 256 << 20;
     let device = device(&Gpu::default());
     let heap = Heap::new(false, 129, None).unwrap();
-    let buffers: Vec<_> = (0..16)
+    let buffers: Vec<_> = (0..64)
         .map(|_| {
             device
                 .create_reserved_buffer(SIZE, ResourceState::COMMON, false)
@@ -791,7 +791,7 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
         .collect();
     let set = |slot: u32, first: u32, count: u32| {
         let view = Descriptor::buffer(
-            Some(&buffers[slot.min(15) as usize]),
+            Some(&buffers[slot.min(63) as usize]),
             Some(Default::default()),
             first.into(),
             count,
@@ -802,7 +802,7 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
         .unwrap();
         heap.write(slot, Rc::new(view)).unwrap();
     };
-    for i in 0..15 {
+    for i in 0..63 {
         set(i, 0, SIZE / 4);
     }
     set(128, SIZE / 4 - 2, 1);
@@ -822,7 +822,7 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
             .create_table()
             .unwrap();
         let bind = || heap.bind_array(&table, 0, regs.buffer_array(0).unwrap(), 129);
-        set(15, 0, SIZE / 4 - 1);
+        set(63, 0, SIZE / 4 - 1);
         bind().unwrap();
         let bindings = table.snapshot().unwrap();
         bindings
@@ -832,7 +832,8 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
             )
             .unwrap();
         let payload = bindings.reads[1].as_ref().unwrap();
-        assert_eq!(payload.size, u32::MAX - 3);
+        assert_eq!(payload.size, 262_144 * 4);
+        assert_eq!(payload.buffer.indexed_words(), Some(u32::MAX));
         assert!(payload.buffer.tiled_resource().is_some());
         let metadata = bindings.reads[0]
             .as_ref()
@@ -842,11 +843,11 @@ fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
             .unwrap();
         assert_eq!(
             &metadata[128 * 8..],
-            [u32::MAX / 4 - 1, 1].map(u32::to_le_bytes).as_flattened()
+            [u32::MAX - 1, 1].map(u32::to_le_bytes).as_flattened()
         );
 
         // One more word would wrap the exclusive end back to zero.
-        set(15, 0, SIZE / 4);
+        set(63, 0, SIZE / 4);
         assert_eq!(bind(), Err(Error::UNSUPPORTED));
     }
 }

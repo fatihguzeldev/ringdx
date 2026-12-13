@@ -223,7 +223,10 @@ impl ShaderTable {
         starts
             .try_reserve_exact(sources.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let mut bytes = 0u32;
+        // Paged raw and structured views address whole words. Keep the
+        // same checked 32-bit bounds as the shader, including its end.
+        let unit = if tiled && format.is_none() { 4 } else { 1 };
+        let mut length = 0u32;
         for (source, range) in &mut sources {
             if !self.0.device.same_device(source.device()) {
                 return Err(Error::INVALID_ARGUMENT);
@@ -242,15 +245,15 @@ impl ShaderTable {
                     .filter(|end| *end <= source.size())
                     .ok_or(Error::UNSUPPORTED)?;
             }
-            starts.push([range.start / stride, bytes / stride]);
-            bytes = bytes
-                .checked_add(range.end - range.start)
+            starts.push([range.start / stride, length / (stride / unit)]);
+            length = length
+                .checked_add((range.end - range.start) / unit)
                 .ok_or(Error::UNSUPPORTED)?;
         }
         let payload = if tiled {
-            sparse::payload(&self.0.device, &sources, &mut starts, stride, bytes)?
+            sparse::payload(&self.0.device, &sources, &mut starts, stride, unit, length)?
         } else {
-            BufferMemory::zeroed(bytes)
+            BufferMemory::zeroed(length)
         };
         let mut aliases = Vec::new();
         let mut copies = Vec::new();
@@ -263,8 +266,8 @@ impl ShaderTable {
             let size = range.end - range.start;
             let start = source.offset(range.start, size)?;
             *range = start..start + size;
-            let destination_offset = first * stride;
             if let Some(to) = payload.tiled_resource() {
+                let destination_offset = u64::from(*first) * u64::from(stride);
                 if let Some(from) = source.memory().tiled_resource() {
                     aliases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
                     aliases.push(sparse::Alias::new(
@@ -287,7 +290,7 @@ impl ShaderTable {
                     source: source.memory().clone(),
                     source_offset: start,
                     destination: payload.clone(),
-                    destination_offset,
+                    destination_offset: first * stride,
                     size,
                     predicates: vec![],
                 });

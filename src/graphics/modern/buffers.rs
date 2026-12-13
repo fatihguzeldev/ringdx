@@ -1,7 +1,7 @@
 use crate::graphics::{
     RenderError, Renderer,
     memory::BackingCharge,
-    tiled::{TileMemory, TilePool},
+    tiled::{TileClass, TileLayout, TileMemory, TilePool},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -70,6 +70,7 @@ struct Contents {
 enum BufferBinding {
     Feedback([u32; 2]),
     Resource(TileMemory),
+    IndexedPages(TileMemory, u32),
     Pool(TilePool),
     Page(Rc<Cell<u64>>, RefCell<super::multisample::DepthRegions>),
 }
@@ -85,6 +86,9 @@ impl std::fmt::Debug for BufferBinding {
                 .debug_tuple("TiledResource")
                 .field(memory.layout())
                 .finish(),
+            Self::IndexedPages(_, words) => {
+                formatter.debug_tuple("IndexedPages").field(words).finish()
+            }
             Self::Pool(pool) => formatter
                 .debug_tuple("TilePool")
                 .field(&pool.size())
@@ -171,6 +175,25 @@ impl BufferMemory {
         buffer
     }
 
+    // Large read-only SRV payloads bind a directory of one word per tile.
+    // Its byte size remains distinct from the virtual extent in words.
+    pub(crate) fn indexed_pages(words: u32) -> Option<Self> {
+        let layout = TileLayout::word_buffer(words)?;
+        let mut buffer = Self::allocate(layout.total_tiles() * 4, None, false, false);
+        let pages = TileMemory::reserved(layout, TileClass::Buffer);
+        Rc::get_mut(&mut buffer.0)?.binding =
+            Some(Box::new(BufferBinding::IndexedPages(pages, words)));
+        Some(buffer)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn indexed_words(&self) -> Option<u32> {
+        match self.0.binding.as_deref()? {
+            BufferBinding::IndexedPages(_, words) => Some(*words),
+            _ => None,
+        }
+    }
+
     pub(crate) fn with_tile_pool(pool: TilePool) -> Self {
         let mut buffer = Self::allocate(0, None, false, false);
         Rc::get_mut(&mut buffer.0).unwrap().binding = Some(Box::new(BufferBinding::Pool(pool)));
@@ -194,7 +217,9 @@ impl BufferMemory {
 
     pub(crate) fn tiled_resource(&self) -> Option<&TileMemory> {
         match self.0.binding.as_deref()? {
-            BufferBinding::Resource(memory) => Some(memory),
+            BufferBinding::Resource(memory) | BufferBinding::IndexedPages(memory, _) => {
+                Some(memory)
+            }
             BufferBinding::Pool(_) | BufferBinding::Page(..) | BufferBinding::Feedback(_) => None,
         }
     }
@@ -202,9 +227,10 @@ impl BufferMemory {
     pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
         match self.0.binding.as_deref()? {
             BufferBinding::Pool(pool) => Some(pool),
-            BufferBinding::Resource(_) | BufferBinding::Page(..) | BufferBinding::Feedback(_) => {
-                None
-            }
+            BufferBinding::Resource(_)
+            | BufferBinding::IndexedPages(..)
+            | BufferBinding::Page(..)
+            | BufferBinding::Feedback(_) => None,
         }
     }
 

@@ -674,6 +674,7 @@ impl Renderer {
         let view = |buffer: BufferMemory| {
             Some(StorageView {
                 counter: None,
+                components: Default::default(),
                 typed_format: None,
                 size: buffer.size(),
                 buffer,

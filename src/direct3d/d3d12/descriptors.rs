@@ -366,7 +366,7 @@ impl ShaderTable {
     pub(super) fn bind_buffer_descriptor(
         &self,
         slot: u32,
-        write: bool,
+        read_mapping: Option<ComponentMapping>,
         stride: u32,
         format: Option<TypedFormat>,
         view: Option<(&Buffer, Range<u32>)>,
@@ -374,7 +374,7 @@ impl ShaderTable {
     ) -> Result<()> {
         let reflected = self.buffer(
             slot,
-            if write {
+            if read_mapping.is_none() {
                 StorageAccess::ReadWrite
             } else {
                 StorageAccess::ReadOnly
@@ -387,7 +387,13 @@ impl ShaderTable {
         if stride != expected {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.write_storage(reflected, format, view, counter)
+        self.write_storage(
+            reflected,
+            format,
+            read_mapping.unwrap_or_default(),
+            view,
+            counter,
+        )
     }
 
     fn update(
@@ -423,6 +429,7 @@ impl ShaderTable {
         self.write_storage(
             self.buffer(slot, StorageAccess::ReadOnly)?,
             None,
+            ComponentMapping::default(),
             view,
             None,
         )
@@ -433,6 +440,7 @@ impl ShaderTable {
         table.write_storage(
             table.buffer(slot, StorageAccess::ReadWrite)?,
             None,
+            ComponentMapping::default(),
             view,
             None,
         )
@@ -444,9 +452,20 @@ impl ShaderTable {
         format: TypedFormat,
         view: Option<(&Buffer, Range<u32>)>,
     ) -> Result<()> {
+        self.write_typed_srv_with_mapping(slot, format, view, ComponentMapping::default())
+    }
+
+    pub fn write_typed_srv_with_mapping(
+        &self,
+        slot: u32,
+        format: TypedFormat,
+        view: Option<(&Buffer, Range<u32>)>,
+        components: ComponentMapping,
+    ) -> Result<()> {
         self.write_storage(
             self.buffer(slot, StorageAccess::ReadOnly)?,
             Some(format),
+            components,
             view,
             None,
         )
@@ -462,6 +481,7 @@ impl ShaderTable {
         table.write_storage(
             table.buffer(slot, StorageAccess::ReadWrite)?,
             Some(format),
+            ComponentMapping::default(),
             view,
             None,
         )
@@ -477,6 +497,7 @@ impl ShaderTable {
         table.write_storage(
             table.buffer(slot, StorageAccess::ReadWrite)?,
             None,
+            ComponentMapping::default(),
             Some(view),
             Some(counter),
         )
@@ -486,6 +507,7 @@ impl ShaderTable {
         &self,
         reflected: StorageUse,
         format: Option<TypedFormat>,
+        components: ComponentMapping,
         view: Option<(&Buffer, Range<u32>)>,
         counter: Option<(&Buffer, u32)>,
     ) -> Result<()> {
@@ -551,6 +573,7 @@ impl ShaderTable {
                     size,
                     counter,
                     typed_format: format,
+                    components,
                 }),
             )
         } else {

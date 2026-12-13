@@ -32,6 +32,7 @@ pub(super) struct View {
     range: [u32; 2],
     id: u64,
     format: Option<TypedFormat>,
+    components: crate::graphics::modern::ComponentMapping,
 }
 
 pub(super) fn snapshot(
@@ -47,6 +48,7 @@ pub(super) fn snapshot(
                 range: [view.offset, view.size],
                 id: view.buffer.id(),
                 format: view.typed_format,
+                components: view.components,
             })
         })
         .collect()
@@ -72,6 +74,7 @@ pub(super) fn matches(
                         previous.id == view.buffer.id()
                             && previous.range == [view.offset, view.size]
                             && previous.format == view.typed_format
+                            && previous.components == view.components
                             && previous.owner.is_live()
                     }
                     (None, None) => true,

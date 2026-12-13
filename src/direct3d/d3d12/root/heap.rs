@@ -7,7 +7,10 @@ use super::super::{
     texture::{SampleRange, WeakTexture},
 };
 use super::{File, Region};
-use crate::graphics::{TypedFormat, modern::SamplerBinding};
+use crate::graphics::{
+    TypedFormat,
+    modern::{ComponentMapping, SamplerBinding},
+};
 pub(in crate::direct3d::d3d12) use clear::Clear;
 pub(crate) use clear::UavResource;
 use std::{
@@ -27,7 +30,7 @@ pub(crate) struct Descriptor(View);
 enum View {
     Constant(Option<(WeakBuffer, Range<u32>)>),
     Buffer {
-        write: bool,
+        read_mapping: Option<ComponentMapping>,
         resource: Option<WeakBuffer>,
         counter: Option<(WeakBuffer, u32)>,
         range: Range<u32>,
@@ -62,13 +65,14 @@ impl Descriptor {
 
     pub(crate) fn buffer(
         resource: Option<&Buffer>,
-        write: bool,
+        read_mapping: Option<ComponentMapping>,
         first: u64,
         count: u32,
         stride: u32,
         format: u32,
         raw: bool,
     ) -> Result<Self> {
+        let write = read_mapping.is_none();
         let (bytes, typed) = match (format, stride, raw) {
             (0, 4..=2048, false) if stride.is_multiple_of(4) => (stride, None),
             (39, 0, true) => (4, None),
@@ -101,7 +105,7 @@ impl Descriptor {
             buffer.offset(offset, size)?;
         }
         Ok(Self(View::Buffer {
-            write,
+            read_mapping,
             resource: resource.map(Buffer::weak_view),
             counter: None,
             range: offset..end,
@@ -112,7 +116,7 @@ impl Descriptor {
 
     pub(crate) fn with_counter(mut self, word: &Buffer, at: u64) -> Result<Self> {
         let View::Buffer {
-            write: true,
+            read_mapping: None,
             resource: Some(resource),
             counter,
             stride: 4..,
@@ -169,7 +173,10 @@ impl Descriptor {
         match self.0 {
             View::Constant(_) => File::Cbv,
             View::Sampler(_) => File::Sampler,
-            View::Texture { write: true, .. } | View::Buffer { write: true, .. } => File::Uav,
+            View::Texture { write: true, .. }
+            | View::Buffer {
+                read_mapping: None, ..
+            } => File::Uav,
             _ => File::Srv,
         }
     }
@@ -197,7 +204,7 @@ impl Descriptor {
                 }
             }
             View::Buffer {
-                write,
+                read_mapping,
                 resource,
                 range,
                 stride,
@@ -211,7 +218,7 @@ impl Descriptor {
                 let buffer = resource.as_ref().map(WeakBuffer::upgrade).transpose()?;
                 table.bind_buffer_descriptor(
                     slot,
-                    *write,
+                    *read_mapping,
                     *stride,
                     *format,
                     buffer.as_ref().map(|b| (b, range.clone())),

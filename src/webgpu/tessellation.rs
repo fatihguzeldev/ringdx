@@ -522,6 +522,7 @@ impl Renderer {
                 buffer: buffer.clone(),
                 offset: 0,
                 counter: None,
+                components: Default::default(),
                 typed_format: None,
             })
         };

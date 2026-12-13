@@ -201,6 +201,7 @@ impl ComputeBindings {
             reads[slot as usize] = Some(StorageView {
                 buffer: memory.clone(),
                 counter: None,
+                components: Default::default(),
                 typed_format: None,
                 offset,
                 size,

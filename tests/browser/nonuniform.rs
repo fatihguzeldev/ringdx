@@ -28,7 +28,45 @@ async fn nonuniform(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(
             )));
         }
     }
+    let result = mapped_buffer_load(renderer, device).await.map_err(js)?;
+    if result.as_ref() != [43, 0, 1, 17] {
+        return Err(js(format!("D3D12 typed SRV mapping returned {result:?}")));
+    }
     Ok(())
+}
+
+async fn mapped_buffer_load(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> d3d12::Result<std::rc::Rc<[u8]>> {
+    use ringdx::graphics::{TypedFormat::Rgba8Uint, modern::ComponentMapping};
+    let table = device
+        .create_compute_pipeline(&modern_shader_bytes::compute_typed_buffer_shader())?
+        .create_table()?;
+    let input = device.create_buffer(HeapType::Upload, 8, S::GENERIC_READ)?;
+    input.write(4, &[17, 29, 43, 61])?;
+    let output = device.create_buffer(HeapType::Default, 8, S::UNORDERED_ACCESS)?;
+    let result = device.create_buffer(HeapType::Readback, 4, S::COPY_DEST)?;
+    // The shader reads and stores element one, with the source SRV selecting B, 0, 1, R.
+    let mapping = ComponentMapping::new(0x1000 | 2 | (4 << 3) | (5 << 6)).unwrap();
+    table.write_typed_srv_with_mapping(4, Rgba8Uint, Some((&input, 0..8)), mapping)?;
+    table.write_typed_uav(0, Rgba8Uint, Some((&output, 0..8)))?;
+    let allocator = device.create_command_allocator(QueueType::Compute)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.transition_buffer(
+        &output,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 0, &output, 4, 4);
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Compute, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    result.readback(renderer, 0, 4).await
 }
 
 async fn nonuniform_dispatch(

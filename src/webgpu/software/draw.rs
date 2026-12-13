@@ -3128,6 +3128,7 @@ impl Renderer {
                 let view = |buffer: &BufferMemory, bytes| {
                     Some(StorageView {
                         counter: None,
+                        components: Default::default(),
                         typed_format: None,
                         buffer: buffer.clone(),
                         offset: 0,

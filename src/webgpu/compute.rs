@@ -1491,7 +1491,7 @@ pub(super) fn storage_range_at_alignment(
     }
     let (offset, size) = aligned_storage_copy_range(view, alignment);
     let base = u64::from(view.offset) - offset;
-    let bounds = if let Some((stride, layout)) = texel {
+    let mut bounds = if let Some((stride, layout)) = texel {
         // Typed bounds count bytes. The last word packs stride, byte start, scalar width and codec.
         [
             (base / 4) as u32,
@@ -1505,6 +1505,12 @@ pub(super) fn storage_range_at_alignment(
     } else {
         [(base / 4) as u32, view.size / 4, 0, 0]
     };
+    // Preserve the low 16 bits for the original typed view layout. Null
+    // descriptors have zero bounds, so zero denotes identity channel routing.
+    if access == StorageAccess::ReadOnly {
+        let identity = crate::graphics::modern::ComponentMapping::default().bits();
+        bounds[3] |= u32::from(view.components.bits() ^ identity) << 16;
+    }
     Ok((offset, size, bounds))
 }
 

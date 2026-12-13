@@ -265,6 +265,7 @@ impl View {
         Ok(StorageView {
             buffer: self.storage.memory.clone(),
             counter: self.counter.as_ref().map(|(_, memory)| memory.clone()),
+            components: Default::default(),
             typed_format: self.format(),
             offset: self.elements.start * stride,
             size: (self.elements.end - self.elements.start) * stride,

@@ -811,26 +811,56 @@ fn emit_access_layout(
             };
             format!(
                 "let lane_bytes = ({bounds}.w >> 7u) & 7u;
-        let encoding = {bounds}.w >> 10u;
+        let encoding = ({bounds}.w >> 10u) & 63u;
         let byte_index = span.x + dx_buffer_lane(lane, encoding) * lane_bytes;
         let word = {word};
         if lane_bytes == 4u {{
-            value[lane] = word;
+            value[output] = word;
         }} else {{
             let bits = select(vec2u((byte_index & 3u) * 8u, lane_bytes * 8u), dx_buffer_packed_bits(lane, encoding), lane_bytes == 0u);
-            value[lane] = {expand};
+            value[output] = {expand};
         }}"
             )
         }
-        _ => format!("value[lane] = {read};"),
+        _ => format!("value[output] = {read};"),
+    };
+    // The operand mask selects result lanes. Resolve the view selector before
+    // issuing a load: a read of just .x may access .z or a forced constant.
+    let (limit, select_channel) = if writable {
+        ("min(4u, span.y)", "let lane = output;".to_owned())
+    } else {
+        let one = if matches!(
+            kind,
+            StorageKind::Typed {
+                component: TextureComponent::Float,
+                ..
+            }
+        ) {
+            "0x3f800000u"
+        } else {
+            "1u"
+        };
+        (
+            "4u",
+            format!(
+                "let mapping = ({bounds}.w >> 16u) ^ 0x1688u;
+        let lane = (mapping >> (3u * output)) & 7u;
+        if lane >= span.y || lane >= 4u {{
+            value[output] = select(defaults[lane & 3u], select(0u, {one}, lane == 5u), lane >= 4u);
+            continue;
+        }}"
+            ),
+        )
     };
     writeln!(
         result,
         "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{
     let span = cs_range{binding}(address, offset);
-    var value = {zero};
-    for (var lane = 0u; lane < min(4u, span.y); lane++) {{
-        if ((1u << lane) & mask) == 0u {{ continue; }}
+    let defaults = {zero};
+    var value = defaults;
+    for (var output = 0u; output < {limit}; output++) {{
+        if ((1u << output) & mask) == 0u {{ continue; }}
+        {select_channel}
         {load}
     }}
     return value;

@@ -26,7 +26,7 @@ impl Descriptor {
         match (&self.0, resource) {
             (
                 View::Buffer {
-                    write: true,
+                    read_mapping: None,
                     resource: Some(view),
                     range,
                     stride,

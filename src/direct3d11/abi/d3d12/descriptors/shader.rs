@@ -90,15 +90,12 @@ impl Process {
         };
         let start = if write { 8 } else { 16 };
         if dimension == 1 {
-            if components != ComponentMapping::default() {
-                return Err(Error::UNSUPPORTED);
-            }
             if texture.is_some() || word(32) > 1 || write && counter == 0 && wide(&raw, 24) != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let descriptor = Descriptor::buffer(
                 buffer,
-                write,
+                (!write).then_some(components),
                 wide(&raw, start),
                 word(start + 8),
                 word(start + 12),

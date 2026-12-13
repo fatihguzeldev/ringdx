@@ -1,5 +1,6 @@
 //! Host-owned streams cross the guest boundary once per operation. A document
 //! owns the tree and identity tokens. Guest element views pin the document.
+mod pod;
 use super::*;
 use std::collections::HashMap;
 
@@ -295,6 +296,7 @@ impl Process {
                 doc.tree.borrow_mut().remove_attribute(i, &name)?;
                 Ok(0)
             }
+            30 | 31 => pod::property(host, doc, i, slot == 30, a),
             27..=29 => {
                 let name = fonts::name(host, a[0])?;
                 let name = if name == "xlink:href" { "href" } else { &name };

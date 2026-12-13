@@ -189,8 +189,7 @@ impl Scene<'_> {
                 .and_then(Brush::color)
                 .unwrap_or([0., 0., 0., 1.]));
         }
-        let c = value.parse::<svgtypes::Color>().map_err(|_| INVALID)?;
-        Ok([c.red, c.green, c.blue, c.alpha].map(|n| n as f32 / 255.))
+        pod::parse_color(value)
     }
     pub fn brush(
         &mut self,

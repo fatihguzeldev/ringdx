@@ -100,6 +100,45 @@ fn guest_streams_mutate_one_ordered_svg_tree_and_draw_from_immutable_snapshots()
         call!(doc, 2, &[]).unwrap();
         call!(detached, 4, &[out]).unwrap();
         assert_eq!(memory::pointer(&h, out).unwrap(), doc);
+        for (name, kind, data) in [
+            ("opacity", 0, &[0.75f32.to_bits()][..]),
+            ("color", 1, &[0.25f32, 0.5, 0.875, 0.6].map(f32::to_bits)),
+            ("fill-rule", 2, &[1]),
+            ("display", 3, &[0]),
+            ("overflow", 4, &[1]),
+            ("stroke-linecap", 5, &[2]),
+            ("stroke-linejoin", 6, &[3]),
+            ("visibility", 7, &[0]),
+            (
+                "transform",
+                8,
+                &[1f32, 0., 0., 1., 3., 6.].map(f32::to_bits),
+            ),
+            ("clipPathUnits", 9, &[1]),
+            ("spreadMethod", 10, &[2]),
+            ("preserveAspectRatio", 11, &[1, 5, 1]),
+            ("viewBox", 12, &[0f32, 0., 16., 12.].map(f32::to_bits)),
+            ("width", 13, &[80f32.to_bits(), 1]),
+        ] {
+            let key = wide(&mut h, 320, name);
+            let bytes = data
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>();
+            let ptr = h.store(400, &bytes);
+            let n = bytes.len() as u64;
+            assert_eq!(
+                call!(root, 30, &[key, kind, ptr, n - 1]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            call!(root, 30, &[key, kind, ptr, n]).unwrap();
+            call!(root, 31, &[key, kind, scratch, n]).unwrap();
+            assert_eq!(
+                memory::read_vec(&h, scratch, bytes.len()).unwrap(),
+                bytes,
+                "{name}"
+            );
+        }
         let title = wide(&mut h, 240, "title");
         let empty = wide(&mut h, 260, "");
         call!(root, 18, &[title, out]).unwrap();

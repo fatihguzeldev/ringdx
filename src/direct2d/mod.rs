@@ -110,6 +110,7 @@ mod tests;
 mod text;
 pub use layout::TextEffects;
 mod svg;
+pub(crate) use svg::pod as svg_pod;
 pub use svg::{SvgDocument, SvgGlyphStyle};
 mod realization;
 pub use realization::GeometryRealization;

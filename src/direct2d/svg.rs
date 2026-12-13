@@ -6,6 +6,7 @@ mod geometry;
 mod glyph;
 pub use glyph::SvgGlyphStyle;
 mod paint;
+pub(crate) mod pod;
 mod scene;
 mod tree;
 use scene::Scene;

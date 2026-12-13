@@ -32,11 +32,48 @@ pub(super) struct Access {
     pub start: usize,
     layer: u32,
     dst: [u32; 2],
+    query: Option<(u32, bool)>,
 }
 
 impl Access {
     // A null SRV always reads zero, even when a sampler uses border color.
     pub(super) fn finish(self, body: &mut Vec<u32>) {
+        if let Some((swizzle, reciprocal)) = self.query {
+            // The backing D2Array reports its physical layer count in z.
+            // A D2 query always returns zero there, before the user swizzle.
+            // Match dx_dimensions_bits for a null reciprocal query.
+            let value = self.layer + 2;
+            let zero = if reciprocal {
+                f32::INFINITY.to_bits()
+            } else {
+                0
+            };
+            body.extend([
+                0x0500_0036,
+                0x0010_0042,
+                value,
+                0x4001,
+                0,
+                0x0c00_0037,
+                0x0010_00f2,
+                value,
+                0x0010_000a,
+                self.layer,
+                0x0010_0e46,
+                value,
+                0x4002,
+                zero,
+                zero,
+                0,
+                0,
+                0x0500_0036,
+                self.dst[0],
+                self.dst[1],
+                0x0010_0000 | swizzle,
+                value,
+            ]);
+            return;
+        }
         body.extend([
             0x0900_0037,
             self.dst[0],
@@ -68,7 +105,8 @@ pub(super) fn prepare(
     let dst = &prefix[header..d];
     let mask = dst[0] & 0xf0;
     let opcode = prefix[0] & 0x00ff_ffff;
-    if !matches!(opcode, 45 | 69..=74)
+    let query = opcode & 2047 == 61;
+    if !(query || matches!(opcode, 45 | 69..=74))
         || mask == 0
         || dst.len() != 2
         || !matches!(dst[0] & !0xf0, 0x0010_0002 | 0x0010_2002)
@@ -100,10 +138,25 @@ pub(super) fn prepare(
         }
         body[begin] |= ((body.len() - begin) as u32) << 24;
     };
-    selector.fetch(&mut op, 0x10, false)?;
+    selector.fetch(&mut op, 0x10, query)?;
     let layer = selector.temps;
     let coord = layer + 1;
     let value = layer + 2;
+    let swizzle = selector.operand[0] & 0xfff;
+    if query {
+        let start = body.len();
+        body.push(prefix[0] & 0x80ff_ffff);
+        body.extend(extensions);
+        body.extend([0x0010_00f2, value]);
+        body.extend_from_slice(&prefix[d..]);
+        body.extend([0x0010_7e46, selector.slot + 1]);
+        return Ok(Access {
+            start,
+            layer,
+            dst: [dst[0], dst[1]],
+            query: Some((swizzle, opcode >> 11 == 1)),
+        });
+    }
     // Load uses an integer slice and a mip in w. Sample uses a float
     // slice and only xy contributes to its spatial gradients.
     let lanes = if opcode == 45 { 0xb0 } else { 0x30 };
@@ -137,13 +190,14 @@ pub(super) fn prepare(
         value,
         0x0010_0e46,
         coord,
-        0x0010_7000 | (selector.operand[0] & 0xfff),
+        0x0010_7000 | swizzle,
         selector.slot + 1,
     ]);
     Ok(Access {
         start,
         layer,
         dst: [dst[0], dst[1]],
+        query: None,
     })
 }
 

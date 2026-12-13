@@ -3459,7 +3459,7 @@ pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-// A full-screen triangle and six nonuniform Texture2D.Load selections.
+// Six nonuniform Texture2D.Load and GetDimensions selections.
 #[allow(dead_code)]
 pub fn graphics_open_textures() -> (Vec<u8>, Vec<u8>) {
     #[rustfmt::skip]
@@ -3486,8 +3486,11 @@ pub fn graphics_open_textures() -> (Vec<u8>, Vec<u8>) {
         999_998, 0, 0, 0, 999_999, 0, 0, 0, 9, 0, 0, 0,
         0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
         0x0600_0036, 0x0010_0012, 0, 0x0090_900a, 0x0010_000a, 0,
-        0x0e00_002d, 0x0010_20f2, 0, 0x4002, 0, 0, 0, 0,
+        0x0e00_002d, 0x0010_2012, 0, 0x4002, 0, 0, 0, 0,
         0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+        // resinfo o0.yzw, l(0), t7[r0.x + 17].ywzx (levels, zero, width)
+        0x0b00_003d, 0x0010_20e2, 0, 0x4001, 0,
+        0x8620_72d6, 0x20001, 7, 17, 0x0010_000a, 0,
         0x0100_003e,
     ];
     (

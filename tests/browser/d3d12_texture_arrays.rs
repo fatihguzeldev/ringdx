@@ -202,10 +202,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         ])
         .enumerate()
     {
-        let color = h.bytes()[96 + 4 * lane];
-        if color != red {
+        let color = &h.bytes()[96 + 4 * lane..100 + 4 * lane];
+        let present = if red == 0 { 0 } else { 255 };
+        let expected = [red, present, 0, present];
+        if color != expected {
             return Err(js(format!(
-                "Pixel SRV {index} returned {color}, expected {red}"
+                "Pixel SRV {index} load and dimensions returned {color:?}, expected {expected:?}"
             )));
         }
         let bits = u32::from_le_bytes(word.try_into().unwrap());

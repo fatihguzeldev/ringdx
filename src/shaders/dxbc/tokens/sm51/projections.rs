@@ -14,6 +14,7 @@ struct Declaration {
     high: u32,
     space: u32,
     token: u32,
+    fixed: u32,
 }
 
 impl Usage {
@@ -40,6 +41,7 @@ impl Usage {
                 high: packet[4],
                 space: packet[packet.len() - 1],
                 token: packet[0],
+                fixed: 0,
             },
         );
         Ok(())
@@ -52,7 +54,16 @@ impl Usage {
         index: u32,
         at: usize,
     ) -> Result<(), ShaderError> {
-        self.references.insert((file, id, index));
+        let declaration = self
+            .declarations
+            .get_mut(&(file, id))
+            .ok_or_else(|| ShaderError::invalid(at, "SM5.1 undeclared resource"))?;
+        // One more than the bank size already requires packing. This
+        // bounds only occupancy accounting. The linker still checks
+        // every instruction, including the rest of a saturated range.
+        if declaration.fixed <= file.limit() as u32 && self.references.insert((file, id, index)) {
+            declaration.fixed += 1;
+        }
         if self.references.len() > 256 + SamplerUse::LINKED_SLOTS {
             return Err(ShaderError::unsupported(at, "SM5.1 descriptor references"));
         }
@@ -72,6 +83,7 @@ impl Usage {
                 high,
                 space,
                 token,
+                fixed,
             },
         ) in &self.declarations
         {
@@ -105,16 +117,12 @@ impl Usage {
                 && !dynamic.native_srvs.contains(&id)
                 && (arrays::is_buffer(token) || textures::shape(token).is_some());
             if !dynamic.ids.contains(&(file, id)) {
-                let refs = self
-                    .references
-                    .range((file, id, 0)..=(file, id, u32::MAX))
-                    .count();
                 // A shader can exhaust the bank with fixed indices alone.
                 // Rank by referenced slots saved, not the declared extent.
-                if dynamic.pack_srvs && refs > 2 && packable {
-                    finite.push((refs as u32, id));
+                if dynamic.pack_srvs && fixed > 2 && packable {
+                    finite.push((fixed, id));
                 }
-                reserved[i] = reserved[i].saturating_add(refs.max(1) as u32);
+                reserved[i] = reserved[i].saturating_add(fixed.max(1));
             } else if matches!(binding, BindingRange::Root { .. })
                 && dynamic.pack_srv(token, id, low, end)
             {
@@ -204,4 +212,41 @@ impl Usage {
         }
         widths
     }
+}
+
+#[test]
+fn large_fixed_ranges_still_validate_every_operand_after_the_bank_fills() {
+    let count = 256 + SamplerUse::LINKED_SLOTS as u32 + 1;
+    let last = 17 + count - 1;
+    #[rustfmt::skip]
+    let mut words = vec![
+        0x0005_0051, 0,
+        0x0600_00a1, 0x0030_7000, 7, 17, last, 5,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ];
+    for index in 17..=last {
+        // bufinfo r0.x, t7[index]
+        words.extend([0x0600_0079, 0x0010_0012, 0, 0x0020_7e46, 7, index]);
+    }
+    let final_index = words.len() - 1;
+    words.push(0x0100_003e);
+    words[1] = words.len() as u32;
+    let lower = |words: &[u32]| {
+        lower_linked(
+            words,
+            0,
+            &mut StageLink {
+                shared: &mut RegisterLink::layered(),
+                lookup: &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(last),
+                },
+            },
+        )
+    };
+    let (_, regs) = lower(&words).unwrap();
+    assert_eq!(regs.buffer_array(0).unwrap().count, count);
+    words[final_index] = last + 1;
+    assert!(lower(&words).is_err());
 }

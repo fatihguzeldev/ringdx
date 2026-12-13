@@ -34,9 +34,7 @@ impl Switch {
                 return Err(invalid(at));
             }
             let to = target(pair[1])?;
-            if to != default {
-                targets.entry(to).or_default().push(label);
-            }
+            targets.entry(to).or_default().push(label);
         }
         Ok(Self {
             selector,

@@ -580,6 +580,32 @@ mod tests {
     }
 
     #[test]
+    fn switch_edges_to_the_join_require_one_identical_phi_input_per_label() {
+        use crate::shaders::dxbc::{ComputeShader, container::Parts, registers};
+        let bytes = fixture!("switch_phi.cs");
+        let (tokens, _) = registers(bytes).unwrap();
+        validate(ComputeShader::parse(&tokens).unwrap().source());
+        let parts = Parts::parse(bytes).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for change in 0..3 {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let phi = &mut records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == 16)
+                .unwrap()
+                .args;
+            let last = phi.len() - 2;
+            assert_eq!(phi[last..], phi[last - 2..last]);
+            match change {
+                0 => phi[last] = phi[1],
+                1 => phi.truncate(last),
+                _ => phi.extend_from_within(last..),
+            }
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
+    }
+
+    #[test]
     fn switches_reject_duplicate_cases_and_invalid_edges() {
         use crate::shaders::dxbc::container::Parts;
         let parts = Parts::parse(fixture!("switch.cs")).unwrap();

@@ -250,6 +250,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/choose.cs.dxil"),
     include_bytes!("../support/dxil/branch.cs.dxil"),
     include_bytes!("../support/dxil/switch.cs.dxil"),
+    include_bytes!("../support/dxil/switch_phi.cs.dxil"),
     include_bytes!("../support/dxil/switch_wave.cs.dxil"),
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
@@ -319,6 +320,14 @@ async fn verify_dxil_control_flow(
             11 => input[7 - i],
             19 => x ^ i as u32,
             _ => 100 + x,
+        });
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        expected.push(match x {
+            3 | 8 => 42,
+            7 | 12 => x + i as u32,
+            19 => input[7 - i],
+            _ => 9,
         });
     }
     let mut prefix = 0;

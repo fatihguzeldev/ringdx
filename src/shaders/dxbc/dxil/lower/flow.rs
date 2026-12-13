@@ -35,7 +35,7 @@ struct Block {
 
 struct Phi {
     dst: Value,
-    input: BTreeMap<usize, usize>,
+    input: BTreeMap<usize, (usize, usize)>,
 }
 
 struct Graph {
@@ -127,14 +127,33 @@ impl Graph {
                         }
                         .ok_or_else(bad)?;
                         let from = target(pair[1])?;
-                        if pair[0] == 1 || from > id || input.insert(from, index).is_some() {
+                        if pair[0] == 1 || from > id {
+                            return Err(bad());
+                        }
+                        // LLVM records one incoming value per edge, even when
+                        // several switch labels go straight to the same join.
+                        let (value, edges) = input.entry(from).or_insert((index, 0usize));
+                        if *value != index {
+                            return Err(bad());
+                        }
+                        *edges += 1;
+                    }
+                    for (&from, &(_, edges)) in &input {
+                        let expected = match blocks.get(from).map(|b| &b.exit) {
+                            Some(Exit::Switch(s)) => {
+                                s.targets.get(&id).map_or(0, Vec::len)
+                                    + usize::from(s.default == id)
+                            }
+                            _ => 1,
+                        };
+                        if edges != expected {
                             return Err(bad());
                         }
                     }
                     if body.sig.stage == 14 {
                         body.track_join(
                             dst,
-                            input.values().map(|&i| values.values.get(i).copied()),
+                            input.values().map(|&(i, _)| values.values.get(i).copied()),
                         );
                     }
                     phi_end = body.temps;
@@ -235,6 +254,7 @@ impl Graph {
             let src = phi
                 .input
                 .remove(&from)
+                .map(|(i, _)| i)
                 .filter(|&i| {
                     i < self.blocks[from].value_end
                         && visible(&self.blocks, &self.blocks[from].scope, i)

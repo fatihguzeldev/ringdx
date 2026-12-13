@@ -3,8 +3,13 @@ use crate::direct2d::geometry::{FillMode, Geometry, GeometrySink};
 use svgtypes::{PathParser, PathSegment as S};
 
 pub(super) fn length(text: &str, reference: f32) -> Result<f32> {
+    length_value(
+        text.parse::<svgtypes::Length>().map_err(|_| INVALID)?,
+        reference,
+    )
+}
+pub(super) fn length_value(length: svgtypes::Length, reference: f32) -> Result<f32> {
     use svgtypes::LengthUnit::*;
-    let length = text.parse::<svgtypes::Length>().map_err(|_| INVALID)?;
     let value = length.number as f32
         * match length.unit {
             Percent => reference / 100.,

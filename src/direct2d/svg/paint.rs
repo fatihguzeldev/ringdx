@@ -129,16 +129,11 @@ impl<'a> Style<'a> {
             lengths.extend(values.iter().map(|v| *v / self.stroke_width));
         } else if self.dash != "none" {
             for item in svgtypes::LengthListParser::from(self.dash) {
-                if lengths.len() >= 128 {
+                if lengths.len() >= value::MAX_DASHES {
                     return Err(INVALID);
                 }
                 let value = item.map_err(|_| INVALID)?;
-                let n = value.number as f32
-                    * if value.unit == svgtypes::LengthUnit::Percent {
-                        unit / 100.
-                    } else {
-                        1.
-                    };
+                let n = geometry::length_value(value, unit)?;
                 if n < 0. {
                     return Err(INVALID);
                 }

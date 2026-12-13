@@ -4,6 +4,7 @@ use super::*;
 use crate::direct2d::geometry::{FillMode, Geometry};
 use std::fmt::Write;
 
+pub(crate) const MAX_DASHES: usize = 128;
 pub(crate) const MAX_ITEMS: usize = 65_536;
 const COMMANDS: &[u8] = b"ZMmLlCcQqAaHhVvSsTt";
 const WIDTHS: [usize; 19] = [0, 2, 2, 2, 2, 6, 6, 4, 4, 7, 7, 1, 1, 1, 1, 4, 4, 2, 2];
@@ -240,8 +241,8 @@ impl Attribute {
                 if text != "none" {
                     for item in svgtypes::LengthListParser::from(text) {
                         let item = item.map_err(|_| INVALID)?;
-                        let n = item.number as f32;
-                        if !n.is_finite() || n < 0. || dashes.len() >= 128 {
+                        let n = geometry::length_value(item, 100.)?;
+                        if n < 0. || dashes.len() >= MAX_DASHES {
                             return Err(INVALID);
                         }
                         dashes.push((n, item.unit == svgtypes::LengthUnit::Percent));
@@ -275,7 +276,7 @@ impl Attribute {
                 }
             }
             Self::Dashes(dashes) => {
-                if dashes.len() > 128 {
+                if dashes.len() > MAX_DASHES {
                     return Err(INVALID);
                 }
                 if dashes.is_empty() {
@@ -345,7 +346,7 @@ mod tests {
         assert!(Attribute::parse("stroke-dasharray", "2 -1").is_err());
         let points = Attribute::parse("points", "1 2 3 4").unwrap();
         assert_eq!(points.text().unwrap(), "1,2 3,4");
-        let dashes = Attribute::parse("stroke-dasharray", "1 25%").unwrap();
-        assert_eq!(dashes.text().unwrap(), "1 25%");
+        let dashes = Attribute::parse("stroke-dasharray", "1 25% 1in 72pt").unwrap();
+        assert_eq!(dashes.text().unwrap(), "1 25% 96 96");
     }
 }

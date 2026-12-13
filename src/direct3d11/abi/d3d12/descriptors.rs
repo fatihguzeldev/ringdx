@@ -120,7 +120,7 @@ impl Process {
                 Ok(result)
             }
             15 if a.u32(0) <= DSV => Ok(STEP),
-            17..=19 | 22 => self.shader_descriptor12(h, &d, slot, a),
+            17..=19 | 22 | 71 => self.shader_descriptor12(h, &d, slot, a),
             23 | 24 => self.explicit.handles.copy(h, &d, slot, a),
             20 | 21 => {
                 let depth = slot == 21;

@@ -14,6 +14,26 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         let (handle, value) = match slot {
+            71 => {
+                let Object::Feedback(map) = self.explicit_object(h, a[1], Interface::Resource12)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if !map.device().same_device(d.dxgi_device()) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let paired = if a[0] == 0 {
+                    None
+                } else {
+                    let Object::Texture(texture) =
+                        self.explicit_object(h, a[0], Interface::Resource12)?
+                    else {
+                        return Err(Error::INVALID_ARGUMENT);
+                    };
+                    Some(texture)
+                };
+                (a[2], Descriptor::feedback(&map, paired.as_ref())?)
+            }
             17 => {
                 let descriptor = if a[0] == 0 {
                     Descriptor::constant(None)?
@@ -269,6 +289,7 @@ impl Process {
         let cpu = cpu.value.shader()?.read(source)?;
         let resource = self.explicit_object(h, a[2], Interface::Resource12)?;
         let target = match &resource {
+            Object::Feedback(m) => root::UavResource::Feedback(m),
             Object::Buffer(b) => root::UavResource::Buffer(b),
             Object::Texture(t) => root::UavResource::Texture(t),
             _ => return Err(Error::INVALID_ARGUMENT),

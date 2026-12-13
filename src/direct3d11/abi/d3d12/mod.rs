@@ -352,7 +352,7 @@ impl Process {
             11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 39 | 41 | 51 => self.create_commands(host, d, slot, args),
             13 => features::check(host, &d, args),
-            14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
+            14 | 15 | 17..=24 | 71 => self.descriptors12(host, d, slot, args),
             25 | 56 | 68 => heap::allocation(host, slot, args),
             26 => heap::custom(host, args),
             27 => self.committed_resource(host, &d, args, false),

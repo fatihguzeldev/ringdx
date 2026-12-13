@@ -26,6 +26,7 @@ impl ShaderTable {
         t: &Texture,
         range: SampleRange,
         planes: Rc<[Rc<Color>]>,
+        feedback_uavs: u64,
     ) -> Result<()> {
         let view = TextureView {
             first_mip: range.mip,
@@ -42,7 +43,7 @@ impl ShaderTable {
         self.update(
             Register::Resource,
             slot,
-            Some(Retained::Texture(planes)),
+            Some(Retained::Texture(planes, feedback_uavs)),
             |views| set(&mut views.textures, slot, Some(view)),
         )
     }
@@ -104,6 +105,6 @@ impl ShaderTable {
         }
         base.dimension = TextureDimension::D2Array;
         base.layers = layers.len() as u32;
-        self.bind_sampled(slot, first, base, planes.into())
+        self.bind_sampled(slot, first, base, planes.into(), declared.feedback_uavs)
     }
 }

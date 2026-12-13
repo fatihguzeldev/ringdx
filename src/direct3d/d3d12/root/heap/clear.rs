@@ -11,6 +11,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum UavResource<'a> {
+    Feedback(&'a feedback::Map),
     Buffer(&'a Buffer),
     Texture(&'a Texture),
 }
@@ -19,11 +20,20 @@ pub(crate) enum UavResource<'a> {
 enum Layout {
     Buffer(Range<u32>, u32, Option<TypedFormat>),
     Texture(SampleRange),
+    Feedback(Option<*const Color>),
 }
 
 impl Descriptor {
     fn layout(&self, resource: UavResource<'_>) -> Result<Layout> {
         match (&self.0, resource) {
+            (View::Feedback { map, paired }, UavResource::Feedback(m))
+                if map.as_ptr() == Rc::as_ptr(&m.0) =>
+            {
+                let texture = paired.as_ref().map(WeakTexture::upgrade).transpose()?;
+                Ok(Layout::Feedback(
+                    texture.as_ref().map(|t| Rc::as_ptr(&t.color)),
+                ))
+            }
             (
                 View::Buffer {
                     read_mapping: None,
@@ -51,6 +61,7 @@ impl Descriptor {
 }
 
 enum Target {
+    Feedback(feedback::Map),
     Buffer(Buffer, Range<u32>, u32),
     Texture(Rc<[Rc<Color>]>, Box<[Image]>),
 }
@@ -80,6 +91,14 @@ impl CommandList {
             return Err(Error::INVALID_ARGUMENT);
         }
         let (target, format, width, height) = match (resource, layout) {
+            (UavResource::Feedback(map), Layout::Feedback(_))
+                if map.device().same_device(self.device()) && !float =>
+            {
+                // Opaque clears ignore the supplied values and rectangles.
+                rects.clear();
+                values[0] = if map.description().min_mip() { 255 } else { 0 };
+                (Target::Feedback(map.clone()), None, 0, 0)
+            }
             (UavResource::Buffer(b), Layout::Buffer(bytes, stride, format))
                 if b.device().same_device(self.device()) =>
             {
@@ -155,6 +174,10 @@ impl Clear {
             return Err(Error::INVALID_CALL);
         }
         match &self.target {
+            Target::Feedback(m) => m
+                .states()
+                .iter()
+                .try_for_each(|s| states.access(s, ResourceState::UNORDERED_ACCESS)),
             Target::Buffer(b, ..) => states.access_buffer(b, ResourceState::UNORDERED_ACCESS),
             Target::Texture(planes, _) => planes.iter().try_for_each(|plane| {
                 states.access(&plane.tracking, ResourceState::UNORDERED_ACCESS)
@@ -168,6 +191,12 @@ impl Clear {
     ) -> Result<()> {
         let pattern = &self.pattern[..self.words];
         match &self.target {
+            Target::Feedback(m) => renderer.clear_modern_buffer_pattern(
+                m.memory(),
+                0..m.memory().size(),
+                pattern,
+                predicate,
+            )?,
             Target::Texture(_, images) => renderer.clear_modern_texture_pattern_rects(
                 images,
                 pattern,

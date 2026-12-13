@@ -2,7 +2,7 @@ mod arrays;
 mod textures;
 use super::{
     Buffer, Error, GraphicsPipeline, HeapType, ResourceState as S, Result, Texture, device::Owner,
-    state::GroupStates, texture::Color,
+    feedback, state::GroupStates, texture::Color,
 };
 use crate::{
     graphics::{
@@ -33,7 +33,8 @@ enum Register {
 enum Retained {
     Buffer(Buffer, Range<u32>),
     Gather(Rc<arrays::Gather>),
-    Texture(Rc<[Rc<Color>]>),
+    Texture(Rc<[Rc<Color>]>, u64),
+    Feedback(feedback::Map, Texture),
 }
 
 #[derive(Clone, Default)]
@@ -118,7 +119,30 @@ impl Bindings {
                     states.access_buffer_range(buffer, usage, range.clone())?
                 }
                 Retained::Gather(array) => array.validate(uavs, states, read)?,
-                Retained::Texture(planes) => {
+                Retained::Feedback(map, _) => {
+                    for state in map.states() {
+                        states.access(state, usage)?;
+                    }
+                }
+                Retained::Texture(planes, feedback) => {
+                    // Validate after the complete volatile table is captured. Graphics
+                    // stages share writes but carry independent SRV windows.
+                    let mut mask = *feedback;
+                    while mask != 0 {
+                        let uav = mask.trailing_zeros();
+                        mask &= mask - 1;
+                        if let Some(Retained::Feedback(_, paired)) =
+                            uavs.resources.get(&(Register::Unordered, uav))
+                        {
+                            let view = self.textures[slot as usize]
+                                .as_ref()
+                                .ok_or(Error::INVALID_ARGUMENT)?;
+                            let index = view.first_mip + paired.layout().mips * view.first_layer;
+                            if !Rc::ptr_eq(&paired.subresource(index)?.color, &planes[0]) {
+                                return Err(Error::INVALID_ARGUMENT);
+                            }
+                        }
+                    }
                     for plane in planes.iter() {
                         states.access(&plane.tracking, usage)?
                     }
@@ -582,6 +606,41 @@ impl ShaderTable {
         )
     }
 
+    pub(super) fn write_feedback(
+        &self,
+        slot: u32,
+        map: feedback::Map,
+        paired: Option<Texture>,
+    ) -> Result<()> {
+        let reflected = self.buffer(slot, StorageAccess::ReadWrite)?;
+        let StorageKind::Feedback { min_mip, array } = reflected.kind else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let desc = map.description();
+        if !self.0.device.same_device(map.device())
+            || min_mip != desc.min_mip()
+            || !array && desc.shape.layers != 1
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        // A null pair suppresses only shader writes. The descriptor still
+        // identifies its live map for explicit clears.
+        let view = paired.as_ref().map(|_| StorageView {
+            buffer: map.memory().clone(),
+            size: map.memory().size(),
+            offset: 0,
+            counter: None,
+            typed_format: None,
+            components: Default::default(),
+        });
+        self.update(
+            Register::Unordered,
+            slot,
+            paired.map(|t| Retained::Feedback(map, t)),
+            |views| set(&mut views.writes, slot, view),
+        )
+    }
+
     fn write_storage(
         &self,
         reflected: StorageUse,
@@ -788,7 +847,13 @@ impl ShaderTable {
             .ok_or(Error::INVALID_ARGUMENT)?;
         if let Some((t, range)) = texture {
             let range = self.validate_sampled(declared, t, range)?;
-            self.bind_sampled(slot, t, range, t.sample_planes(range)?)
+            self.bind_sampled(
+                slot,
+                t,
+                range,
+                t.sample_planes(range)?,
+                declared.feedback_uavs,
+            )
         } else {
             self.update(Register::Resource, slot, None, |views| {
                 set(&mut views.textures, slot, None)
@@ -873,7 +938,7 @@ impl ShaderTable {
                 images: planes.iter().map(|p| p.image.clone()).collect(),
                 dimension: range.dimension,
             };
-            (Some(Retained::Texture(planes)), Some(view))
+            (Some(Retained::Texture(planes, 0)), Some(view))
         } else {
             (None, None)
         };

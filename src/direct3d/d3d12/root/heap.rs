@@ -4,7 +4,7 @@ mod arrays;
 mod clear;
 mod textures;
 use super::super::{
-    Buffer, Error, HeapType, Result, ShaderTable, Texture,
+    Buffer, Error, HeapType, Result, ShaderTable, Texture, feedback,
     resources::WeakBuffer,
     texture::{SampleRange, WeakTexture},
 };
@@ -36,6 +36,10 @@ pub(crate) struct Descriptor(View);
 
 enum View {
     Constant(Option<(WeakBuffer, Range<u32>)>),
+    Feedback {
+        map: Weak<feedback::Storage>,
+        paired: Option<WeakTexture>,
+    },
     Buffer {
         read_mapping: Option<ComponentMapping>,
         resource: Option<WeakBuffer>,
@@ -139,6 +143,16 @@ impl Descriptor {
         Ok(self)
     }
 
+    pub(crate) fn feedback(map: &feedback::Map, paired: Option<&Texture>) -> Result<Self> {
+        if let Some(texture) = paired {
+            map.validate_pair(texture)?;
+        }
+        Ok(Self(View::Feedback {
+            map: Rc::downgrade(&map.0),
+            paired: paired.map(Texture::weak),
+        }))
+    }
+
     pub(crate) fn texture(resource: &Texture, write: bool) -> Result<Self> {
         let mut range = resource.full_range();
         if write {
@@ -196,7 +210,8 @@ impl Descriptor {
         match self.0 {
             View::Constant(_) => File::Cbv,
             View::Sampler(_) => File::Sampler,
-            View::Texture { write: true, .. }
+            View::Feedback { .. }
+            | View::Texture { write: true, .. }
             | View::NullTexture { write: true, .. }
             | View::Buffer {
                 read_mapping: None, ..
@@ -215,6 +230,11 @@ impl Descriptor {
                 )
             }
             View::Sampler(s) => table.write_sampler(slot, Some(*s)),
+            View::Feedback { map, paired } => {
+                let map = feedback::Map(map.upgrade().ok_or(Error::INVALID_ARGUMENT)?);
+                let paired = paired.as_ref().map(WeakTexture::upgrade).transpose()?;
+                table.write_feedback(slot, map, paired)
+            }
             View::Texture {
                 write,
                 resource,

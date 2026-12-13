@@ -538,7 +538,10 @@ fn verify_wrapped_draw(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d::d3d12::{HeapType, ResourceState as S},
-        direct3d11::{BufferBind, Error, InputElement, TextureResource, on12::ResourceFlags},
+        direct3d11::{
+            BufferBind, Error, InputElement, StreamOutputElement, StreamOutputTarget,
+            TextureResource, on12::ResourceFlags,
+        },
         graphics::{
             modern::{VertexFormat, Viewport},
             programmable::Assembly,
@@ -546,7 +549,7 @@ fn verify_wrapped_draw(
     };
     let ctx = device.immediate_context();
     let heap = native
-        .create_buffer_heap(HeapType::Default, 2 * 65536)
+        .create_buffer_heap(HeapType::Default, 3 * 65536)
         .map_err(js)?;
     let input = native
         .create_placed_buffer(&heap, 65536, 48, S::COMMON)
@@ -619,11 +622,63 @@ fn verify_wrapped_draw(
     ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
         .map_err(js)?;
     ctx.draw(renderer, 3, 0).map_err(js)?;
+    // Capture positions into a third page, then consume both that page
+    // and the filled-size cursor through DrawAuto without a CPU read.
+    let output = native
+        .create_placed_buffer(&heap, 2 * 65536, 48, S::COMMON)
+        .map_err(js)?;
+    let captured = device
+        .create_wrapped_buffer(
+            &output,
+            ResourceFlags {
+                bind: (BufferBind::STREAM_OUTPUT | BufferBind::VERTEX).0,
+                ..Default::default()
+            },
+            S::STREAM_OUT,
+            S::COMMON,
+        )
+        .map_err(js)?;
+    let capture = device
+        .create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::position_only_vertex_shader(),
+            &[StreamOutputElement {
+                semantic: Some("SV_Position"),
+                semantic_index: 0,
+                first_component: 0,
+                components: 4,
+                output_slot: 0,
+            }],
+            &[16],
+            false,
+        )
+        .map_err(js)?;
+    ctx.set_geometry_shader(Some(&capture)).map_err(js)?;
+    ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
+        buffer: &captured,
+        offset: 0,
+    })])
+    .map_err(js)?;
+    ctx.draw(renderer, 3, 0)
+        .map_err(|error| js(format!("Wrapped stream capture failed with {error:?}")))?;
     device
         .release_wrapped_resources(Some(&[TextureResource::Buffer(vertices)]))
         .map_err(js)?;
     if ctx.draw(renderer, 3, 0) != Err(Error::INVALID_CALL) {
         return Err(js("Retained D3D11 draw reused a released vertex buffer"));
+    }
+    ctx.set_stream_output_targets(&[]).map_err(js)?;
+    ctx.set_geometry_shader(None).map_err(js)?;
+    ctx.set_vertex_buffer(0, Some(&captured), 16, 0)
+        .map_err(js)?;
+    ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+        .map_err(js)?;
+    ctx.draw_auto(renderer)
+        .map_err(|error| js(format!("Wrapped DrawAuto failed with {error:?}")))?;
+    device
+        .release_wrapped_resources(Some(&[TextureResource::Buffer(captured)]))
+        .map_err(js)?;
+    if ctx.draw_auto(renderer) != Err(Error::INVALID_CALL) {
+        return Err(js("DrawAuto consumed a released stream cursor"));
     }
     ctx.clear_state().map_err(js)
 }

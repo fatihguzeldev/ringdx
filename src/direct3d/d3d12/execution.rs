@@ -209,9 +209,10 @@ impl Command {
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
-            Self::Alias(before, after) => {
-                states.transfer(Some(before.tracking()), Some(after.tracking()))
-            }
+            Self::Alias(before, after) => states.transfer(
+                before.as_ref().map(|r| r.tracking()),
+                after.as_ref().map(|r| r.tracking()),
+            ),
             Self::Barrier(resource, before, after, transition) => {
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }

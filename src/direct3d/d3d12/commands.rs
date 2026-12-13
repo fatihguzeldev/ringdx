@@ -112,7 +112,7 @@ pub(super) enum Command {
     Dispatch([u32; 3]),
     UavBarrier(Option<Buffer>),
     ClearUav(super::root::heap::Clear),
-    Alias(Buffer, Buffer),
+    Alias(Option<Resource>, Option<Resource>),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),
     Copy {
@@ -276,17 +276,52 @@ impl CommandList {
     }
 
     pub fn aliasing_barrier(&mut self, before: &Buffer, after: &Buffer) {
-        self.record(
-            if self.kind() != QueueType::Bundle
-                && self.device().same_device(before.device())
-                && !before.same_object(after)
-                && before.overlaps(after)
-            {
-                Ok(Command::Alias(before.clone(), after.clone()))
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            },
+        self.alias_barrier(
+            Some(Resource::Buffer(before.clone())),
+            Some(Resource::Buffer(after.clone())),
         );
+    }
+
+    pub fn texture_aliasing_barrier(&mut self, before: Option<&Texture>, after: Option<&Texture>) {
+        let color = |texture: &Texture| Resource::Color(texture.color.clone());
+        self.alias_barrier(before.map(color), after.map(color));
+    }
+
+    pub(crate) fn resource_aliasing_barrier(
+        &mut self,
+        before: Option<super::interop::Resource>,
+        after: Option<super::interop::Resource>,
+    ) {
+        use super::interop::Resource as Imported;
+        let record = |resource| match resource {
+            Imported::Texture(t) => Resource::Color(t.color),
+            Imported::Buffer(b) => Resource::Buffer(b),
+        };
+        self.alias_barrier(before.map(record), after.map(record));
+    }
+
+    fn alias_barrier(&mut self, before: Option<Resource>, after: Option<Resource>) {
+        let valid = [before.as_ref(), after.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|r| self.device().same_device(r.device()) && r.tracking().placement.is_some());
+        let overlaps = match (&before, &after) {
+            (Some(Resource::Buffer(a)), Some(Resource::Buffer(b))) => {
+                !a.same_object(b) && a.overlaps(b)
+            }
+            (Some(a), Some(b)) => a
+                .tracking()
+                .placement
+                .as_ref()
+                .zip(b.tracking().placement.as_ref())
+                .is_some_and(|(a, b)| !Rc::ptr_eq(a, b) && a.overlaps(b)),
+            _ => true,
+        };
+        self.record(if self.kind() != QueueType::Bundle && valid && overlaps {
+            Ok(Command::Alias(before, after))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        });
     }
 
     pub fn transition_buffer(

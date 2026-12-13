@@ -557,6 +557,48 @@ fn unsupported_storage_aliases_fail_before_issuing_a_group_prefix() {
 }
 
 #[test]
+fn placed_texture_barriers_order_the_complete_group_before_issuing_clears() {
+    let (mut gpu, device, allocator) = setup();
+    let heap = super::super::TextureHeap::new(&device, 65536, 65536, 0x84).unwrap();
+    let place = || {
+        heap.place_2d(
+            &device,
+            0,
+            [4, 4],
+            PixelFormat::Abgr8888,
+            1,
+            S::RENDER_TARGET,
+        )
+        .unwrap()
+    };
+    let first = place();
+    let second = place();
+    let mut a = device.create_command_list(1, &allocator).unwrap();
+    a.clear_render_target(&first, [0.; 4]);
+    a.close().unwrap();
+    let mut run = |barrier| {
+        let mut b = device.create_command_list(1, &allocator).unwrap();
+        if let Some((before, after)) = barrier {
+            b.texture_aliasing_barrier(before, after);
+        }
+        b.clear_render_target(&second, [1.; 4]);
+        b.close()?;
+        Group::accept(&device, QueueType::Direct, 1, &[&a, &b])?.execute(&mut gpu)
+    };
+    assert_eq!(run(None), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(
+        run(Some((Some(&first), Some(&first)))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    for before in [Some(&first), None] {
+        for after in [Some(&second), None] {
+            run(Some((before, after))).unwrap();
+        }
+    }
+    assert_eq!(gpu.clears, [[0.; 4], [1.; 4]].repeat(4));
+}
+
+#[test]
 fn overlapping_placements_transfer_atomically_and_preserve_disjoint_uses() {
     let (mut gpu, device, allocator) = setup();
     let heap = device

@@ -38,6 +38,10 @@ impl Heap {
 }
 
 impl Placement {
+    pub(in crate::direct3d::d3d12) fn overlaps(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.heap, &other.heap) && self.start < other.end && other.start < self.end
+    }
+
     fn available(&self, intervals: &Intervals) -> bool {
         // Active intervals are disjoint. Only the last interval starting
         // before our end can overlap an ordinary activation.

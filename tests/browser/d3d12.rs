@@ -22,6 +22,11 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     nonuniform(renderer, &device).await?;
     verify_preraster(renderer, &device).await?;
     let before = renderer.statistics().readbacks;
+    let inherited = placed_inheritance(renderer, &device).await.map_err(js)?;
+    if inherited != [255, 0, 255, 255].repeat(32) || renderer.statistics().readbacks != before + 1 {
+        return Err(js(format!("D3D12 placed texture inherited {inherited:?}")));
+    }
+    let before = renderer.statistics().readbacks;
     let words = structured_counts(renderer, &device).await.map_err(js)?;
     if words != [9, 42, 42, 0, 3, 77, 26, 125, 125, u32::MAX]
         || renderer.statistics().readbacks != before + 1
@@ -532,6 +537,28 @@ async fn queries(
         .chunks_exact(8)
         .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
         .collect())
+}
+
+async fn placed_inheritance(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> d3d12::Result<Vec<u8>> {
+    use ringdx::graphics::PixelFormat;
+    let heap = d3d12::TextureHeap::new(device, 65536, 65536, 0x84)?;
+    let place = |state| heap.place_2d(device, 0, [8, 4], PixelFormat::Abgr8888, 1, state);
+    let target = place(S::RENDER_TARGET)?;
+    let inherited = place(S::COMMON)?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(1, &allocator)?;
+    list.clear_render_target(&target, [1., 0., 1., 1.]);
+    list.texture_aliasing_barrier(Some(&target), Some(&inherited));
+    list.transition_texture(&inherited, S::COMMON, S::COPY_SOURCE, Transition::Full);
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    drop((list, target, heap));
+    device.submit(renderer)?;
+    inherited.read_pixels(renderer).await
 }
 
 async fn sample_edge(

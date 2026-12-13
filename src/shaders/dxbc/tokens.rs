@@ -879,11 +879,18 @@ impl Program {
         flags
     }
 
+    // Prefer a plain word for control broadcasts. A workgroupUniformLoad
+    // of an atomic word is not accepted as a scalar on every WebGPU backend.
+    // Keep the in-place fallback for programs using the entire TGSM budget.
+    pub(super) fn separate_control_word(&self) -> bool {
+        !self.uniform_controls.is_empty() && self.shared_words < MAX_SHARED_WORDS
+    }
+
     pub(super) fn fence_scratch_words(&self) -> u32 {
         if self.schedule_fences && !self.fence_scratch_in_shared() {
             2
         } else {
-            u32::from(self.shared_words == 0 && !self.uniform_controls.is_empty())
+            u32::from(self.separate_control_word())
         }
     }
 

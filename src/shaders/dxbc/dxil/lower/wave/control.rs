@@ -152,6 +152,9 @@ impl Body {
         self.code.push(0x0100_18be);
         let any = self.temp()?;
         self.instruction(165, &[0x0010_0012, any, 0x4001, 0, 0x0011_f006, 0], &[])?;
+        // All lanes must observe the vote before the next exchange can
+        // reuse word zero. This also proves the loop test uniform.
+        self.code.push(0x0100_18be);
         self.buffer_masks.resize(any as usize + 1, 1);
         self.instruction(3, &[], &[Value::Predicate(any)])?;
         self.code.push(0x0100_0016);

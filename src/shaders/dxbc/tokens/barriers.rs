@@ -146,8 +146,26 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 };
                 // Read-only bindings cannot overlap drawable writes. A fetch can
                 // therefore be uniform if every lane uses the same address and inputs.
-                let mutable =
-                    resource.is_some_and(|register| !matches!(register, Register::Resource(_)));
+                // A fixed TGSM address between two converged shared-memory
+                // barriers has one value for the whole group. The enclosing
+                // control and both rendezvous are still checked below.
+                let sync = |step: Option<&Step>| {
+                    matches!(
+                        step,
+                        Some(Step::Barrier {
+                            shared: true,
+                            rendezvous: true,
+                            ..
+                        })
+                    )
+                };
+                let broadcast = matches!(inst.operation, Op::LoadRaw)
+                    && matches!(resource, Some(Register::GroupShared(_)))
+                    && matches!(sources[0].register, Register::Immediate(_))
+                    && sync(program.instructions.get(index.wrapping_sub(1)))
+                    && sync(program.instructions.get(index + 1));
+                let mutable = !broadcast
+                    && resource.is_some_and(|register| !matches!(register, Register::Resource(_)));
                 // Prior writes remain in this dependency graph. Even equal integer
                 // operands can leave stale divergence in the destination lane.
                 let same_operands = matches!(inst.operation, Op::Xor | Op::CompareInt(..))

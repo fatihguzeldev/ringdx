@@ -1191,7 +1191,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     if !ordered_images && !program.uniform_controls.is_empty() {
         emit_uniform_control(
             &mut result,
-            program.shared_words,
+            program.separate_control_word(),
             atomics.contains_key(&None),
         );
     }
@@ -1266,8 +1266,8 @@ fn emit_compute_body(result: &mut String, shader: &Shader) {
     }
 }
 
-fn emit_uniform_control(result: &mut String, shared_words: u32, atomic: bool) {
-    if shared_words == 0 {
+fn emit_uniform_control(result: &mut String, separate: bool, atomic: bool) {
+    if separate {
         result.push_str(
             "var<workgroup> cs_fence_control: u32;
 fn cs_control(value: u32, index: u32) -> u32 {

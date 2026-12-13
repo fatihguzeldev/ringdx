@@ -28,8 +28,7 @@ struct Block {
 }
 
 struct Phi {
-    dst: u32,
-    float: bool,
+    dst: Value,
     input: BTreeMap<usize, usize>,
 }
 
@@ -83,8 +82,14 @@ impl Graph {
                 (16, [ty, args @ ..])
                     if id != 0 && prefix && !args.is_empty() && args.len().is_multiple_of(2) =>
                 {
-                    let float = values.scalar_float(*ty, at)?;
-                    let dst = body.temp()?;
+                    let dst = if values.is_i64(*ty) {
+                        Value::Wide {
+                            lo: body.temp()?,
+                            hi: body.temp()?,
+                        }
+                    } else {
+                        Body::result(body.temp()?, values.scalar_float(*ty, at)?)
+                    };
                     let mut input = BTreeMap::new();
                     for pair in args.chunks_exact(2) {
                         // LLVM phi operands use signed relative value IDs. Loop
@@ -102,13 +107,8 @@ impl Graph {
                             return Err(bad());
                         }
                     }
-                    phis[id].push(Phi { dst, float, input });
-                    values.values.push(Value::Scalar {
-                        file: 0,
-                        index: dst,
-                        lane: 0,
-                        float,
-                    });
+                    phis[id].push(Phi { dst, input });
+                    values.values.push(dst);
                     continue;
                 }
                 _ => {
@@ -196,16 +196,30 @@ impl Graph {
                 .and_then(|i| values.values.get(i))
                 .copied()
                 .ok_or_else(|| invalid(body.at))?;
-            if src.float(body.at)? != phi.float {
-                return Err(invalid(body.at));
-            }
-            // Snapshot loop-carried inputs before overwriting any phi register.
-            let value = if from == to {
-                body.scalar(54, &[src], phi.float)?
-            } else {
-                src
+            // Snapshot every loop-carried word before overwriting any phi
+            // register. A back edge may swap two whole values.
+            let values_offset = body.at;
+            let mut copy = |dst, value: Value, float| -> Result<()> {
+                if value.float(body.at)? != float {
+                    return Err(invalid(body.at));
+                }
+                let value = if from == to && matches!(value, Value::Scalar { file: 0, .. }) {
+                    body.scalar(54, &[value], float)?
+                } else {
+                    value
+                };
+                copies.push((dst, value));
+                Ok(())
             };
-            copies.push((phi.dst, value));
+            match phi.dst {
+                Value::Wide { lo, hi } => {
+                    let [a, b] = src.halves(values_offset)?;
+                    copy(lo, a, false)?;
+                    copy(hi, b, false)?;
+                }
+                Value::Scalar { index, float, .. } => copy(index, src, float)?,
+                _ => return Err(invalid(body.at)),
+            }
         }
         for (dst, value) in copies {
             body.instruction(54, &[0x0010_0012, dst], &[value])?;

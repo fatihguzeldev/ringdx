@@ -18,6 +18,7 @@ pub(crate) mod test_dxbc;
 pub mod webgpu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod webgpu {
+    mod grid;
     #[path = "programmable/polygon.rs"]
     mod polygon;
     #[path = "programmable/rebase.rs"]

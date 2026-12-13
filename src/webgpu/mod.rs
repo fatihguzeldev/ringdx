@@ -10,6 +10,7 @@ mod compressed;
 mod compute;
 mod feedback;
 mod geometry;
+mod grid;
 mod mip;
 mod modern;
 mod modern_buffers;

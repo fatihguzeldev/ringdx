@@ -6,6 +6,7 @@ use crate::graphics::{
     modern::{Draw, IndexBuffer},
     programmable::IndexWidth,
 };
+use crate::webgpu::grid::grid;
 use std::ops::Range;
 use wgpu::util::DeviceExt;
 
@@ -278,16 +279,6 @@ fn size(count: u64, stride: u32, limit: u64) -> Result<u32> {
         .filter(|&size| size <= limit)
         .and_then(|size| u32::try_from(size).ok())
         .ok_or(RenderError::Unsupported)
-}
-
-fn grid(count: u32, maximum: u32) -> Result<[u32; 2]> {
-    let groups = count.div_ceil(64);
-    let x = groups.min(maximum);
-    let y = groups.div_ceil(x);
-    if y > maximum {
-        return Err(RenderError::Unsupported);
-    }
-    Ok([x, y])
 }
 
 fn allocate(device: &wgpu::Device, size: u32, usage: wgpu::BufferUsages) -> wgpu::Buffer {

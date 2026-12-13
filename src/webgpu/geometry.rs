@@ -27,6 +27,7 @@ mod primitive_assembly;
 mod statistics;
 pub(super) mod stream_output;
 
+pub(super) use super::grid::grid;
 pub(super) use primitive_assembly::{INDEXED_ASSEMBLY_PAGE, PrimitiveAssembly};
 
 const THREADS: u32 = 64;
@@ -1176,14 +1177,4 @@ pub(super) fn encode(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     pass.dispatch_workgroups(x, y, 1);
-}
-
-pub(super) fn grid(count: u32, limit: u32) -> Result<[u32; 2]> {
-    let groups = count.div_ceil(THREADS);
-    let x = groups.min(limit);
-    let y = groups.div_ceil(x);
-    if y > limit {
-        return Err(RenderError::Unsupported);
-    }
-    Ok([x, y])
 }

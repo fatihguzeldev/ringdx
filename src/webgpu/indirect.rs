@@ -1,4 +1,4 @@
-use super::{Renderer, Result};
+use super::{Renderer, Result, grid::grid};
 use crate::graphics::{CountedIndirect, RenderError, modern::BufferMemory};
 use std::num::NonZeroU64;
 use wgpu::util::DeviceExt;
@@ -145,9 +145,8 @@ impl Renderer {
             (records, width)
         };
         let size = outputs.checked_mul(bytes).ok_or(RenderError::InvalidCall)?;
-        if u64::from(size) > self.limits.max_storage_buffer_binding_size
-            || outputs.div_ceil(64) > self.limits.max_compute_workgroups_per_dimension
-        {
+        let [x, y] = grid(outputs, self.limits.max_compute_workgroups_per_dimension)?;
+        if u64::from(size) > self.limits.max_storage_buffer_binding_size {
             return Err(RenderError::Unsupported);
         }
 
@@ -211,7 +210,7 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(outputs.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(x, y, 1);
         }
         self.queue.submit([encoder.finish()]);
         self.mark_buffer_memory_written(&output);

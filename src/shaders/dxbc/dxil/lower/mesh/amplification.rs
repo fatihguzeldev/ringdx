@@ -19,6 +19,15 @@ pub(crate) struct Amplification {
 }
 
 impl Amplification {
+    pub(crate) fn indirect_capacity(&self) -> Option<u32> {
+        // An uncapped dependence on a GPU-provided axis has no practical
+        // fixed schedule for every legal grid. Require a proved bound.
+        if self.fanout.0.iter().any(|b| b.axis.is_some()) {
+            return None;
+        }
+        self.capacity([1; 3])
+    }
+
     pub(crate) fn capacity(&self, groups: [u32; 3]) -> Option<u32> {
         let mut total = 1u32;
         for b in self.fanout.0 {
@@ -73,6 +82,7 @@ impl Amplification {
         let (workgroup, mut words) = prologue(&md, dims, 1, 1, at)?;
         let sig = Signatures {
             stage: 14,
+            mesh_workgroup: workgroup,
             threads: workgroup.into_iter().product(),
             payload_bytes,
             ..Default::default()
@@ -113,28 +123,33 @@ impl Body {
         }
     }
 
-    pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_bound(
         &mut self,
-        args: [Value; 2],
-        result: Value,
+        value: Value,
+        axis: Option<usize>,
+        offset: u32,
     ) {
         if let Value::Scalar {
             file: 0,
             index,
             lane: 0,
             float: false,
-        } = result
-            && let [Some(a), Some(b)] = args.map(|v| self.bound(v))
+        } = value
+        {
+            self.group_offsets.push((index, Bound { axis, offset }));
+        }
+    }
+
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
+        &mut self,
+        args: [Value; 2],
+        result: Value,
+    ) {
+        if let [Some(a), Some(b)] = args.map(|v| self.bound(v))
             && (a.axis.is_none() || b.axis.is_none())
             && let Some(offset) = a.offset.checked_add(b.offset)
         {
-            self.group_offsets.push((
-                index,
-                Bound {
-                    axis: a.axis.or(b.axis),
-                    offset,
-                },
-            ));
+            self.track_bound(result, a.axis.or(b.axis), offset);
         }
     }
 
@@ -168,7 +183,7 @@ impl Body {
             ));
         };
         self.sig.amplification = Some(Fanout([x, y, z]));
-        let linear = self.group_linear()?;
+        let linear = self.group_linear();
         let base = self.binary(
             2,
             [

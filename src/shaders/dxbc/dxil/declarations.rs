@@ -26,6 +26,7 @@ pub(super) struct Signatures {
     pub domain: Option<TessellationDomain>,
     pub patch: Signature,
     pub threads: u32,
+    pub mesh_workgroup: [u32; 3],
     pub input: Signature,
     pub output: Signature,
     pub feedback: std::collections::BTreeMap<u32, FeedbackMap>,
@@ -379,6 +380,7 @@ pub(super) fn declarations(
     }
     Ok(Signatures {
         mesh: None,
+        mesh_workgroup: [0; 3],
         payload_bytes: 0,
         amplification: None,
         output_points,

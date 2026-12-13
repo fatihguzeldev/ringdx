@@ -29,7 +29,6 @@ pub(crate) struct Layout {
 #[derive(Clone, Copy)]
 pub(in crate::shaders::dxbc::dxil) struct Outputs {
     layout: Layout,
-    workgroup: [u32; 3],
     counts: Option<[Value; 2]>,
     group: Option<Value>,
 }
@@ -135,15 +134,21 @@ impl MeshShader {
         {
             return Err(bad());
         }
-        let (workgroup, mut words) = prologue(&md, dims, 1 + payload_bytes.div_ceil(16), 3, at)?;
+        let (workgroup, mut words) = prologue(&md, dims, 1, 3, at)?;
+        if payload_bytes != 0 {
+            // Parent records at t0, ordered child IDs and offsets at t1.
+            for slot in 0..2 {
+                words.extend([0x0300_00a1, 0x0010_7000, slot]);
+            }
+        }
         let sig = Signatures {
             stage: 13,
             payload_bytes,
             output,
+            mesh_workgroup: workgroup,
             threads: workgroup.into_iter().product(),
             mesh: Some(Outputs {
                 layout,
-                workgroup,
                 counts: None,
                 group: None,
             }),
@@ -248,19 +253,39 @@ fn dim(lane: u32) -> Value {
 }
 
 impl Body {
-    // Payload-free dispatches run in bounded, flat windows. Scratch addresses
-    // stay window-local, but HLSL observes the original three-dimensional IDs.
+    fn child_word(&mut self, lane: u32) -> Result<Value> {
+        self.thread_mask[1] |= 16;
+        let byte = self.scalar(35, &[group(0), uint(16), uint(lane * 4)], false)?;
+        self.raw_load(0x0010_7006, 1, byte, false)
+    }
+
+    pub(super) fn payload_word(&mut self, field: u32, float: bool) -> Result<Value> {
+        let base = self.child_word(3)?;
+        let byte = self.binary(0, [base, uint(field * 4)])?;
+        self.raw_load(0x0010_7006, 0, byte, float)
+    }
+
+    // Flat physical groups keep scratch addresses local. Top-level shaders
+    // recover their source grid; amplified groups get IDs from the GPU scan.
     pub(super) fn window_id(&mut self, lane: u32, thread: bool) -> Result<Value> {
         self.thread_mask[1] |= 16;
-        let mut id = self.binary(0, [group(0), dim(2)])?;
-        for axis in 0..lane {
-            id = self.binary(3, [id, dim(axis)])?;
-        }
-        if lane < 2 {
-            id = self.binary(5, [id, dim(lane)])?;
-        }
+        let mut id = if self.sig.stage == 13 && self.sig.payload_bytes != 0 {
+            self.child_word(lane)?
+        } else {
+            let mut id = self.binary(0, [group(0), dim(2)])?;
+            for axis in 0..lane {
+                id = self.binary(3, [id, dim(axis)])?;
+            }
+            if lane < 2 {
+                id = self.binary(5, [id, dim(lane)])?;
+            }
+            if self.sig.stage == 14 {
+                self.track_bound(id, Some(lane as usize), 0);
+            }
+            id
+        };
         if thread {
-            let size = self.sig.mesh.ok_or_else(|| invalid(self.at))?.workgroup[lane as usize];
+            let size = self.sig.mesh_workgroup[lane as usize];
             self.thread_mask[2] |= 16 << lane;
             let local = Value::Scalar {
                 file: 34,
@@ -273,17 +298,12 @@ impl Body {
         Ok(id)
     }
 
-    fn group_linear(&mut self) -> Result<Value> {
+    fn group_linear(&mut self) -> Value {
         self.thread_mask[3] |= 16;
-        if self.sig.stage == 13 && self.sig.payload_bytes == 0 {
-            self.thread_mask[1] |= 16;
-            return Ok(group(0));
-        }
-        self.thread_mask[1] |= 0x70;
-        let yz = self.scalar(35, &[group(2), dim(1), group(1)], false)?;
-        let linear = self.scalar(35, &[yz, dim(0), group(0)], false)?;
-        Ok(linear)
+        self.thread_mask[1] |= 16;
+        group(0)
     }
+
     fn mesh_store(&mut self, slot: u32, address: Value, v: Value) -> Result<()> {
         self.instruction(166, &[0x0011_e012, slot], &[address, v])
     }
@@ -299,7 +319,7 @@ impl Body {
                 if vertices.float(at)? || primitives.float(at)? {
                     return Err(bad());
                 }
-                let linear = self.group_linear()?;
+                let linear = self.group_linear();
                 let vertices = self.scalar(84, &[vertices, uint(l.vertices)], false)?;
                 let primitives = self.scalar(84, &[primitives, uint(l.primitives)], false)?;
                 self.sig.mesh = Some(Outputs {

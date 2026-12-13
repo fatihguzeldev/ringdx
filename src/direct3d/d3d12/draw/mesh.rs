@@ -3,6 +3,8 @@
 use super::*;
 
 mod indirect;
+mod window;
+use window::Window;
 
 pub(super) struct Producer {
     pub parent: Option<dxbc::Amplification>,
@@ -84,24 +86,16 @@ impl<'a> Graphics<'a> {
     pub(in crate::direct3d::d3d12) fn validate_mesh(
         &self,
         states: &mut GroupStates<'a>,
+        renderer: &impl Renderer,
         groups: [u32; 3],
         queries: &super::super::queries::Active,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let n = groups.into_iter().product::<u32>();
-        let limit = pipeline.device.buffer_limit().min(128 << 20);
-        let children = if let Some(parent) = &mesh.parent {
-            if u64::from(parent.stride) * u64::from(n) > limit {
-                return Err(Error::UNSUPPORTED);
-            }
-            parent.capacity(groups).ok_or(Error::UNSUPPORTED)?
-        } else {
-            mesh.capacity(limit)?.min(n)
-        };
-        let largest = mesh.vertex_bytes.max(mesh.index_bytes).max(20);
-        if u64::from(largest) * u64::from(children) > limit {
-            return Err(Error::UNSUPPORTED);
+        if n != 0 {
+            pipeline.shape(renderer, Some(groups))?;
+        } else if pipeline.mesh.is_none() {
+            return Err(Error::INVALID_ARGUMENT);
         }
         self.validate_outputs(pipeline, states, n == 0, queries)
     }
@@ -118,66 +112,24 @@ impl<'a> Graphics<'a> {
         }
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
-        let constants = |dims: [u32; 4]| {
-            BufferMemory::new(dims.into_iter().flat_map(u32::to_le_bytes).collect())
-        };
-        let Some(parent) = &mesh.parent else {
-            let capacity = mesh
-                .capacity(pipeline.device.buffer_limit().min(128 << 20))?
-                .min(n);
-            let output = Output::new(mesh, capacity);
-            for first in (0..n).step_by(capacity as usize) {
-                let live = capacity.min(n - first);
-                let params = constants([groups[0], groups[1], first, live]);
-                if first != 0 {
-                    output.reset(renderer)?;
-                }
-                dispatch(
-                    renderer,
-                    &mesh.shader,
-                    &params,
-                    modern::DispatchGroups::Direct([live, 1, 1]),
-                    output.buffers(),
-                    queries,
-                )?;
-                self.retire(renderer, queries, &output, &params, live)?;
-            }
-            return Ok(());
-        };
-        let dims = constants([groups[0], groups[1], groups[2], n]);
-        let payload = BufferMemory::zeroed(parent.stride * n);
-        dispatch(
-            renderer,
-            &parent.compute,
-            &dims,
-            modern::DispatchGroups::Direct(groups),
-            [&payload],
-            queries,
-        )?;
-        let children = parent.capacity(groups).ok_or(Error::UNSUPPORTED)?;
-        if children == 0 {
-            return Ok(());
-        }
-        // Reuse scratch only after each parent's indexed draws consume it.
-        let output = Output::new(mesh, children);
-        let params = BufferMemory::zeroed(parent.stride);
-        for i in 0..n {
-            if i != 0 {
-                output.reset(renderer)?;
-            }
-            renderer.copy_modern_buffer(&payload, i * parent.stride, &params, 0, parent.stride)?;
-            dispatch(
+        let shape = pipeline.shape(renderer, Some(groups))?;
+        let capacity = shape.groups;
+        let mut window = Window::new(mesh, shape);
+        for first in (0..n).step_by(capacity as usize) {
+            let live = capacity.min(n - first);
+            let params = BufferMemory::new(
+                [groups[0], groups[1], first, live]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect(),
+            );
+            window.encode(
                 renderer,
-                &mesh.shader,
+                self,
                 &params,
-                modern::DispatchGroups::Indirect {
-                    buffer: &params,
-                    offset: 0,
-                },
-                output.buffers(),
+                modern::DispatchGroups::Direct([live, 1, 1]),
                 queries,
             )?;
-            self.retire(renderer, queries, &output, &params, children)?;
         }
         Ok(())
     }
@@ -222,15 +174,16 @@ impl GraphicsPipeline {
     }
 }
 
-fn dispatch<const N: usize>(
+fn dispatch<const I: usize, const O: usize>(
     renderer: &mut impl Renderer,
     shader: &Rc<dxbc::ComputeShader>,
     constants: &BufferMemory,
     groups: modern::DispatchGroups<'_>,
-    buffers: [&BufferMemory; N],
+    (reads, writes): ([&BufferMemory; I], [&BufferMemory; O]),
     queries: &super::super::queries::Active,
+    pipeline_statistics: &[BufferMemory],
 ) -> Result<()> {
-    let views = buffers.map(|buffer| {
+    let view = |buffer: &BufferMemory| {
         Some(modern::StorageView {
             buffer: buffer.clone(),
             size: buffer.size(),
@@ -239,21 +192,15 @@ fn dispatch<const N: usize>(
             components: Default::default(),
             offset: 0,
         })
-    });
+    };
     renderer.dispatch_modern(&modern::Dispatch {
         shader,
         predicate: queries.predicate.as_ref(),
         groups,
-        // Amplification publishes a payload. Mesh writes vertices, indices
-        // and draw arguments into three separate allocations.
-        pipeline_statistics: if N == 1 {
-            &queries.amplification
-        } else {
-            &queries.mesh
-        },
+        pipeline_statistics,
         constants: &[Some(constants.clone())],
-        shader_resources: &[],
-        unordered_access: &views,
+        shader_resources: &reads.map(view),
+        unordered_access: &writes.map(view),
         storage_textures: &[],
         textures: &[],
         samplers: &[],

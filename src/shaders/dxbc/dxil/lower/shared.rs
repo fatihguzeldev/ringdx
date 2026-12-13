@@ -76,13 +76,9 @@ impl Body {
             if element != values.record_layout(ty, at)?.0 {
                 return Err(bad());
             }
-            return Ok(Some(Value::Vertex {
-                file: 8,
-                vertex: 0,
-                index: 1 + field / 4,
-                lane: field % 4,
-                float: values.scalar_float(element, at)?,
-            }));
+            return self
+                .payload_word(field, values.scalar_float(element, at)?)
+                .map(Some);
         }
         let Value::Shared {
             slot,
@@ -153,12 +149,22 @@ impl Body {
     }
 
     pub(super) fn shared_load(&mut self, slot: u32, byte: Value, float: bool) -> Result<Value> {
+        self.raw_load(0x0011_f006, slot, byte, float)
+    }
+
+    pub(super) fn raw_load(
+        &mut self,
+        register: u32,
+        slot: u32,
+        byte: Value,
+        float: bool,
+    ) -> Result<Value> {
         let dst = self.temp()?;
         let at = self.at;
         self.packet(165, |w| {
             w.extend([0x0010_0012, dst]);
             byte.source(w, at)?;
-            w.extend([0x0011_f006, slot]);
+            w.extend([register, slot]);
             Ok(())
         })?;
         self.buffer_masks.resize(dst as usize + 1, 0);

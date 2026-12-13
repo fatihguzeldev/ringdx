@@ -1,0 +1,155 @@
+//! One scratch allocation per command. A batch fits either all children
+//! of several parents or a slice of one parent with a larger fanout.
+use super::*;
+use crate::direct3d::d3d12::queries::Active;
+
+pub(super) struct Shape {
+    pub groups: u32,
+    children: u32,
+    batches: u32,
+}
+
+impl GraphicsPipeline {
+    pub(super) fn shape(
+        &self,
+        renderer: &impl Renderer,
+        direct: Option<[u32; 3]>,
+    ) -> Result<Shape> {
+        let mesh = self.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        let mut limit = self.device.buffer_limit().min(128 << 20);
+        if direct.is_none() || mesh.parent.is_some() {
+            limit = limit.min(renderer.indirect_mesh_buffer_limit());
+        }
+        let slots = mesh.capacity(limit)?;
+        let n = direct.map_or(65535, |g| g.into_iter().product::<u32>().clamp(1, 65535));
+        let Some(parent) = &mesh.parent else {
+            return Ok(Shape {
+                groups: n.min(slots),
+                children: n.min(slots),
+                batches: 1,
+            });
+        };
+        let fanout = match direct {
+            Some(groups) => parent.capacity(groups),
+            None => parent.indirect_capacity(),
+        }
+        .ok_or(Error::UNSUPPORTED)?;
+        let available = (limit / u64::from(parent.stride)) as u32;
+        let groups = n.min(available).min((slots / fanout.max(1)).max(1));
+        if groups == 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let total = groups * fanout;
+        Ok(Shape {
+            groups,
+            children: total.min(slots),
+            batches: total.div_ceil(slots),
+        })
+    }
+}
+
+struct Parents<'a> {
+    program: &'a dxbc::Amplification,
+    payload: BufferMemory,
+    ids: BufferMemory,
+    arguments: BufferMemory,
+}
+
+pub(super) struct Window<'a> {
+    mesh: &'a Producer,
+    shape: Shape,
+    parents: Option<Parents<'a>>,
+    output: Output,
+    reused: bool,
+}
+
+impl<'a> Window<'a> {
+    pub(super) fn new(mesh: &'a Producer, shape: Shape) -> Self {
+        let parents = mesh.parent.as_ref().map(|program| Parents {
+            program,
+            payload: BufferMemory::zeroed(program.stride * shape.groups),
+            ids: BufferMemory::zeroed(16 * shape.children.max(1)),
+            arguments: BufferMemory::zeroed(16),
+        });
+        let output = Output::new(mesh, shape.children.max(1));
+        Self {
+            mesh,
+            shape,
+            parents,
+            output,
+            reused: false,
+        }
+    }
+
+    pub(super) fn encode(
+        &mut self,
+        renderer: &mut impl Renderer,
+        graphics: &Graphics<'_>,
+        params: &BufferMemory,
+        groups: modern::DispatchGroups<'_>,
+        queries: &Active,
+    ) -> Result<()> {
+        if let Some(parent) = &self.parents {
+            if self.reused {
+                renderer.clear_modern_buffer(&parent.payload, 0..parent.payload.size(), 0, None)?;
+            }
+            dispatch(
+                renderer,
+                &parent.program.compute,
+                params,
+                groups,
+                ([], [&parent.payload]),
+                queries,
+                &queries.amplification,
+            )?;
+        }
+        for batch in 0..self.shape.batches {
+            if self.reused {
+                self.output.reset(renderer)?;
+            }
+            let arguments = if let Some(parent) = &self.parents {
+                renderer.plan_mesh_children(&modern::MeshChildren {
+                    parents: &parent.payload,
+                    stride: parent.program.stride,
+                    parent_grid: params,
+                    first: batch * self.shape.children,
+                    children: &parent.ids,
+                    arguments: &parent.arguments,
+                })?;
+                dispatch(
+                    renderer,
+                    &self.mesh.shader,
+                    &parent.arguments,
+                    modern::DispatchGroups::Indirect {
+                        buffer: &parent.arguments,
+                        offset: 0,
+                    },
+                    ([&parent.payload, &parent.ids], self.output.buffers()),
+                    queries,
+                    &queries.mesh,
+                )?;
+                &parent.arguments
+            } else {
+                dispatch(
+                    renderer,
+                    &self.mesh.shader,
+                    params,
+                    groups,
+                    ([], self.output.buffers()),
+                    queries,
+                    &queries.mesh,
+                )?;
+                params
+            };
+            graphics.retire(
+                renderer,
+                queries,
+                &self.output,
+                arguments,
+                self.shape.children,
+            )?;
+            self.reused = true;
+        }
+        Ok(())
+    }
+}

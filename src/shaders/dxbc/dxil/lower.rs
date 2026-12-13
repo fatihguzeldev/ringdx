@@ -329,7 +329,18 @@ impl Body {
                     float: name.ends_with("f32"),
                 }
             }
-            (6..=56, _, _) => self.math(op, name, args)?,
+            (6..=56, _, _) => {
+                let value = self.math(op, name, args)?;
+                if self.sig.stage == 14 && op == 40 {
+                    // UMin proves a cap even when the other operand depends on input.
+                    for &arg in args {
+                        if let Value::Constant(limit, false) = arg {
+                            self.track_bound(value, None, limit);
+                        }
+                    }
+                }
+                value
+            }
             (
                 60 | 62,
                 "sample.f32" | "sampleLevel.f32",
@@ -652,7 +663,7 @@ impl Body {
                 if lane > 2 {
                     return Err(bad());
                 }
-                if self.sig.stage == 13 && self.sig.payload_bytes == 0 && op != 95 {
+                if matches!(self.sig.stage, 13 | 14) && op != 95 {
                     return self.window_id(lane, op == 93).map(Some);
                 }
                 self.thread_mask[(op - 93) as usize] |= 16 << lane;

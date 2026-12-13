@@ -8,21 +8,16 @@ const GROUP_LIMIT: u32 = 1 << 22;
 const RECORD_BYTES: u32 = 32;
 
 impl GraphicsPipeline {
-    fn indirect_capacity(&self, renderer: &impl Renderer) -> Result<u32> {
-        let mesh = self.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
-        if mesh.parent.is_some() {
-            return Err(Error::UNSUPPORTED);
-        }
+    fn indirect_shape(&self, renderer: &impl Renderer) -> Result<window::Shape> {
+        let shape = self.shape(renderer, None)?;
         let limit = self
             .device
             .buffer_limit()
-            .min(renderer.indirect_mesh_buffer_limit())
-            .min(128 << 20);
-        let capacity = mesh.capacity(limit)?;
-        if u64::from(GROUP_LIMIT.div_ceil(capacity) * RECORD_BYTES) > limit {
+            .min(renderer.indirect_mesh_buffer_limit());
+        if u64::from(GROUP_LIMIT.div_ceil(shape.groups) * RECORD_BYTES) > limit {
             return Err(Error::UNSUPPORTED);
         }
-        Ok(capacity)
+        Ok(shape)
     }
 }
 
@@ -35,7 +30,7 @@ impl<'a> Graphics<'a> {
         queries: &Active,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        pipeline.indirect_capacity(renderer)?;
+        pipeline.indirect_shape(renderer)?;
         self.validate_outputs(pipeline, states, empty, queries)
     }
 
@@ -50,8 +45,9 @@ impl<'a> Graphics<'a> {
         }
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
-        let capacity = pipeline.indirect_capacity(renderer)?;
-        let output = Output::new(mesh, capacity);
+        let shape = pipeline.indirect_shape(renderer)?;
+        let capacity = shape.groups;
+        let mut scratch = Window::new(mesh, shape);
         let params = BufferMemory::zeroed(RECORD_BYTES);
         let implicit = BufferMemory::new(cmd.max.to_le_bytes().into());
         let stream = cmd.counted().unwrap_or_else(|| cmd.span(&implicit, 0));
@@ -64,9 +60,6 @@ impl<'a> Graphics<'a> {
             };
             let plan = renderer.plan_indirect_mesh(record, capacity)?;
             for window in 0..GROUP_LIMIT.div_ceil(capacity) {
-                if first != 0 || window != 0 {
-                    output.reset(renderer)?;
-                }
                 renderer.copy_modern_buffer(
                     &plan,
                     window * RECORD_BYTES,
@@ -74,18 +67,16 @@ impl<'a> Graphics<'a> {
                     0,
                     RECORD_BYTES,
                 )?;
-                dispatch(
+                scratch.encode(
                     renderer,
-                    &mesh.shader,
+                    self,
                     &params,
                     modern::DispatchGroups::Indirect {
                         buffer: &params,
                         offset: 16,
                     },
-                    output.buffers(),
                     queries,
                 )?;
-                self.retire(renderer, queries, &output, &params, capacity)?;
             }
         }
         Ok(())

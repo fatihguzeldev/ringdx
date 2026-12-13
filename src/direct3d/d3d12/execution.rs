@@ -229,7 +229,7 @@ impl Command {
                 pending.validate_mesh(renderer)?;
                 bindings
                     .graphics
-                    .validate_mesh(states, *groups, &bindings.queries)
+                    .validate_mesh(states, renderer, *groups, &bindings.queries)
             }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::Transcode(request) => request.preflight(renderer, states),

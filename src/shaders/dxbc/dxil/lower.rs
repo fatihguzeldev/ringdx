@@ -170,9 +170,9 @@ impl Body {
                 self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
                 return Ok(None);
             }
-            (57, "createHandle", &[class, id, index, Constant(flag @ 0..=1, false)]) => Handle {
+            (57, "createHandle", &[class, id, index, Boolean(flag)]) => Handle {
                 class: class.number(at)?,
-                index: self.handle_index(id.number(at)?, index, flag != 0)?,
+                index: self.handle_index(id.number(at)?, index, flag)?,
             },
             (
                 59,
@@ -482,7 +482,7 @@ impl Body {
         match (r.code, r.args.as_slice()) {
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
-                if args.iter().any(|v| matches!(v, Value::Predicate(_))) {
+                if args.iter().any(|v| v.is_boolean()) {
                     let token = match op {
                         10 => 1,
                         11 => 60,
@@ -547,13 +547,15 @@ impl Body {
                     let bit = self.scalar(1, &[word, Value::Constant(1, false)], false)?;
                     return self.scalar(40, &[bit], false)?.predicate(at).map(Some);
                 }
-                if let Value::Predicate(index) = src
-                    && matches!(kind, 1 | 2 | 5 | 6)
-                {
-                    let word = if matches!(kind, 1 | 5) {
-                        self.scalar(1, &[src, Value::Constant(1, false)], false)?
-                    } else {
-                        Self::result(index, false)
+                if src.is_boolean() && matches!(kind, 1 | 2 | 5 | 6) {
+                    let unsigned = matches!(kind, 1 | 5);
+                    let word = match src {
+                        Value::Boolean(b) if unsigned => Value::Constant(u32::from(b), false),
+                        Value::Predicate(_) if unsigned => {
+                            self.scalar(1, &[src, Value::Constant(1, false)], false)?
+                        }
+                        Value::Predicate(index) => Self::result(index, false),
+                        _ => src.mask(at)?,
                     };
                     if values.is_i64(ty) && kind <= 2 {
                         return self.extend(word, kind == 2).map(Some);
@@ -584,6 +586,9 @@ impl Body {
             }
             (28, &[lhs, rhs, predicate, ..]) => {
                 let mut pair = [get(lhs)?, get(rhs)?];
+                if pair[0].is_boolean() != pair[1].is_boolean() {
+                    return Err(invalid(at));
+                }
                 if pair[0].is_wide() {
                     return self
                         .compare64(predicate, pair[0], pair[1])?
@@ -616,7 +621,7 @@ impl Body {
             }
             (29, &[yes, no, condition]) => {
                 let args = [get(condition)?, get(yes)?, get(no)?];
-                if args[1..].iter().any(|v| matches!(v, Value::Predicate(_))) {
+                if args[1..].iter().any(|v| v.is_boolean()) {
                     let args = [args[0], args[1].mask(at)?, args[2].mask(at)?];
                     return self.scalar(55, &args, false)?.predicate(at).map(Some);
                 }

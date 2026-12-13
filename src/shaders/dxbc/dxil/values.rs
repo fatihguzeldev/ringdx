@@ -12,6 +12,7 @@ pub(super) enum Value {
     // Comparisons produce DXBC masks (all bits set for true). Preserve
     // their LLVM i1 type until a cast chooses zero or sign extension.
     Predicate(u32),
+    Boolean(bool),
     Int64(u64),
     Wide {
         lo: u32,
@@ -90,15 +91,19 @@ impl Value {
             _ => Err(invalid(at)),
         }
     }
+    pub fn is_boolean(self) -> bool {
+        matches!(self, Self::Predicate(_) | Self::Boolean(_))
+    }
     pub fn mask(self, at: usize) -> Result<Self> {
         match self {
             Self::Predicate(_) => Ok(self),
-            Self::Constant(x @ 0..=1, false) => Ok(Self::Constant(x.wrapping_neg(), false)),
+            Self::Boolean(x) => Ok(Self::Constant(u32::from(x).wrapping_neg(), false)),
             _ => Err(invalid(at)),
         }
     }
     pub fn number(self, at: usize) -> Result<u32> {
         match self {
+            Self::Boolean(b) => Ok(u32::from(b)),
             Self::Constant(n, false) => Ok(n),
             _ => Err(invalid(at)),
         }
@@ -106,7 +111,7 @@ impl Value {
 
     pub fn float(self, at: usize) -> Result<bool> {
         match self {
-            Self::Predicate(_) => Ok(false),
+            Self::Boolean(_) | Self::Predicate(_) => Ok(false),
             Self::Constant(_, f) | Self::Scalar { float: f, .. } => Ok(f),
             _ => Err(invalid(at)),
         }
@@ -114,6 +119,7 @@ impl Value {
 
     pub fn source(self, words: &mut Vec<u32>, at: usize) -> Result<()> {
         match self {
+            Self::Boolean(_) => self.mask(at)?.source(words, at)?,
             Self::Predicate(index) => words.extend([0x0010_000a, index]),
             Self::Constant(bits, _) => words.extend([0x4001, bits]),
             Self::Scalar {
@@ -175,6 +181,7 @@ impl Values {
                         .get(usize::try_from(*t).map_err(|_| bad())?)
                         .ok_or_else(bad)?
                 }
+                (11, 2, []) if ty == (7, 1) => values.push(Value::Boolean(false)),
                 (11, 2, []) if ty == (7, 64) => values.push(Value::Int64(0)),
                 (11, 2, []) => values.push(Value::Constant(0, ty.0 == 3)),
                 (11, 3, []) => values.push(Value::Undef),
@@ -191,10 +198,10 @@ impl Values {
                     // Constants carry the bit pattern of the declared LLVM integer.
                     // In particular i1 true is encoded as sign-rotated -1.
                     let v = v & (u64::MAX >> (64 - ty.1));
-                    values.push(if ty.1 == 64 {
-                        Value::Int64(v)
-                    } else {
-                        Value::Constant(v as u32, false)
+                    values.push(match ty.1 {
+                        1 => Value::Boolean(v != 0),
+                        64 => Value::Int64(v),
+                        _ => Value::Constant(v as u32, false),
                     });
                 }
                 (11, 6, [bits]) if ty.0 == 3 => values.push(Value::Constant(
@@ -252,4 +259,16 @@ impl Values {
             .copied()
             .ok_or_else(|| invalid(at))
     }
+}
+
+#[test]
+fn true_is_one_in_metadata_and_an_all_ones_shader_mask() {
+    for b in [true, false] {
+        let literal = Value::Boolean(b);
+        assert_eq!(literal.number(0).unwrap(), u32::from(b));
+        let mut words = vec![];
+        literal.source(&mut words, 0).unwrap();
+        assert_eq!(words, [0x4001, if b { u32::MAX } else { 0 }]);
+    }
+    assert!(Value::Constant(1, false).mask(0).is_err());
 }

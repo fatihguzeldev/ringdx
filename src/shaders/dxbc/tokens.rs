@@ -852,7 +852,7 @@ pub(super) struct Program {
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
     pub indexed_buffers: u128,
-    indexed_samplers: u128,
+    pub(super) indexed_samplers: u128,
     pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u64,

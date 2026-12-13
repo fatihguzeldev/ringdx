@@ -465,6 +465,8 @@ impl Link<'_> {
         let mut input = self.input(File::Sampler, slot, 0)?;
         if let Some((srv, count)) = self.registers.sampler_array(slot) {
             input.projection = Some(heap::Projection::Samplers { srv, count });
+        } else if self.registers.indirect_sampler(slot) {
+            input.projection = Some(heap::Projection::IndirectSampler);
         }
         Ok(input)
     }

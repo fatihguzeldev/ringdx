@@ -302,20 +302,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // Preserve the prefilled blocks with an empty Map read range.
     call!(upload, 8, &[0, 32, 64]);
     call!(upload, 9, &[0, 0]);
-    h.host.words(352, &[1, 2048, 1, 0]);
-    let comparison = create!(DescriptorHeap12, 14, 352);
-    call!(comparison, 9, &[64]);
-    let comparison_cpu = h.host.pointer(64).map_err(js)?;
-    // Point comparison with EQUAL, clamped to the single texel.
+    // Both stages share one sparse sampler heap. Only comparison gathers
+    // use these EQUAL rows. The ordinary shaders use the same table base.
     h.host
         .words(608, &[0x80, 3, 3, 3, 0, 1, 3, 0, 0, 0, 0, 0, 0]);
-    for index in [0, 15, 16, 2046, 2047] {
-        call!(dev, 22, &[608, comparison_cpu + stride * index]);
+    for index in [1, 14, 19, 2044, 2045] {
+        call!(dev, 22, &[608, sampler_cpu + stride * index]);
     }
-    call!(comparison, 10, &[64]);
-    let comparison_gpu = h.host.pointer(64).map_err(js)?;
-    // Each shape uses its own heap so the GPU sees the exact descriptor
-    // class at acceptance, including repeated indices and one null.
+    // Each shape uses its own SRV heap.
     h.host.words(384, &[1]);
     for (i, (shape, dimension, samples, layers, aspect, pso)) in shapes.into_iter().enumerate() {
         h.host.words(352, &[0, 129, 1, 0]);
@@ -333,12 +327,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         } else {
             0
         };
-        let (sampler_heap, sampler_gpu) = if shape == 3 && aspect != Stencil {
-            (comparison, comparison_gpu)
-        } else {
-            (samplers, sampler_gpu)
-        };
-        h.host.memory[488..496].copy_from_slice(&sampler_heap.to_le_bytes());
+        h.host.memory[488..496].copy_from_slice(&samplers.to_le_bytes());
         call!(list, 28, &[2, 480]);
         let null = if aspect == Stencil { 42 } else { 28 };
         h.host

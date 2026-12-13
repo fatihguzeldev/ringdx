@@ -459,6 +459,7 @@ impl Bound {
 #[derive(Clone, Copy)]
 pub(super) enum Projection {
     Tail(u32),
+    IndirectSampler,
     Layers {
         count: u32,
         dimension: TextureDimension,
@@ -576,17 +577,20 @@ impl Link {
                     .views
                     .insert(key, (shared.table, table.array_view(srv, payload)));
             }
-        } else if let Some(Projection::Tail(_)) = self.projection {
-            // A shader and root table may both be unbounded. Only initialized
-            // entries of this file can be valid operands. Never truncate a live
-            // descriptor when a volatile table grows after command recording.
+        } else if let Some(Projection::Tail(_) | Projection::IndirectSampler) = self.projection {
+            // Compact projections include unused entries. Never truncate a
+            // live descriptor when a volatile table grows after recording.
             if self.exceeds_projection() {
                 return Err(Error::UNSUPPORTED);
             }
             if let Some(Some(view)) = heap.entries.borrow().get(index as usize)
                 && view.file() == self.file
             {
-                view.bind(table, self.slot)?;
+                if let View::Sampler(state) = view.0 {
+                    table.bind_projected_sampler(self.slot, state)?;
+                } else {
+                    view.bind(table, self.slot)?;
+                }
             }
         } else {
             let view = heap.read(index)?;

@@ -3661,10 +3661,11 @@ pub fn indexed_gather_pixel_shader(comparison: bool, offset: bool) -> Vec<u8> {
         (true, true) => 128,
     };
     let length = 17 + 2 * u32::from(comparison) + 5 * u32::from(offset);
-    let (null, second) = if comparison {
-        (1, 2)
+    // Both shaders see the same sparse sampler heap. Select disjoint rows.
+    let (null, second, [a, b, c, d, e]) = if comparison {
+        (1, 2, [1, 14, 19, 2044, 2045])
     } else {
-        (999_998, 999_999)
+        (999_998, 999_999, [0, 15, 16, 2046, 2047])
     };
     #[rustfmt::skip]
     let mut instructions = vec![
@@ -3674,8 +3675,8 @@ pub fn indexed_gather_pixel_shader(comparison: bool, offset: bool) -> Vec<u8> {
         0x0300_0065, 0x0010_20f2, 0,
         0x0200_0068, 1,
         0x0000_1835, 26,
-        0, 0, 0, 0, 127, 15, 0, 0, 128, 16, 0, 0,
-        null, 2047, 0, 0, second, 2046, 0, 0, 9, 2047, 0, 0,
+        0, a, 0, 0, 127, b, 0, 0, 128, c, 0, 0,
+        null, e, 0, 0, second, d, 0, 0, 9, e, 0, 0,
         0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
         0x0600_0036, 0x0010_0032, 0, 0x0090_9e46, 0x0010_000a, 0,
         length << 24 | opcode, 0x0010_2072, 0, 0x0010_1e46, 0,

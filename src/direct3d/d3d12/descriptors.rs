@@ -990,7 +990,9 @@ impl ShaderTable {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         rows.resize(size, 0);
         for (row, state) in rows.chunks_exact_mut(36).zip(states) {
-            let Some(state) = state else { continue };
+            let Some(state) = state.filter(|s| s.comparison().is_some() == comparison) else {
+                continue;
+            };
             check_sampler(comparison, state)?;
             let desc = state.desc();
             let [r, g, b, a] = state.border_color().map(f32::to_bits);
@@ -1015,8 +1017,21 @@ impl ShaderTable {
         )
     }
 
-    pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
+    // An indirect range may share its table with another shader that uses
+    // the opposite sampler class. Treat those unreferenced slots as holes.
+    pub(super) fn bind_projected_sampler(&self, slot: u32, state: SamplerBinding) -> Result<()> {
         let declared = self.sampler(slot)?;
+        self.set_sampler(
+            declared,
+            (state.comparison().is_some() == declared.comparison).then_some(state),
+        )
+    }
+
+    pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
+        self.set_sampler(self.sampler(slot)?, sampler)
+    }
+
+    fn set_sampler(&self, declared: &SamplerUse, sampler: Option<SamplerBinding>) -> Result<()> {
         if declared.indexed {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -1024,7 +1039,11 @@ impl ShaderTable {
             check_sampler(declared.comparison, sampler)?;
         }
         let mut views = self.0.views.borrow_mut();
-        set(&mut Rc::make_mut(&mut views).samplers, slot, sampler)
+        set(
+            &mut Rc::make_mut(&mut views).samplers,
+            declared.slot,
+            sampler,
+        )
     }
 }
 

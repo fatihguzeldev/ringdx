@@ -1733,7 +1733,7 @@ fn full_finite_texture_bank_still_allows_independent_sampler_growth() {
 }
 
 #[test]
-fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_states() {
+fn indexed_samplers_capture_compatible_live_slots_at_submission() {
     use super::super::{Pipeline, Program, State, sampler};
     let device = device(&Gpu::default());
     let root = sampled_root(1_000_000, 2048);
@@ -1786,6 +1786,7 @@ fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_sta
             .unwrap();
     };
     write(0, 0, 1.);
+    write(6, 0x80, 1.); // Only comparison shaders consume this row.
     write(2047, 0, 0.75);
     let mut shared = SharedArrays::default();
     let first = table.snapshot_with_arrays(&mut shared).unwrap();
@@ -1808,11 +1809,61 @@ fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_sta
         assert_eq!(&last[16..20], &red.to_le_bytes());
         assert_eq!(&last[32..36], &1.25f32.to_le_bytes());
     }
+    // A slot changing from ordinary to comparison is no longer part of
+    // the next ordinary projection. Earlier snapshots retain the original.
     write(2047, 0x80, 1.);
-    assert!(matches!(
-        ShaderTable::snapshot(&table),
-        Err(Error::INVALID_ARGUMENT)
-    ));
+    let next = ShaderTable::snapshot(&table).unwrap();
+    let bytes = next.reads[srv as usize]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert!(bytes[36..].iter().all(|&b| b == 0));
+}
+
+#[test]
+fn compact_sampler_tables_allow_unreferenced_holes_but_direct_writes_stay_strict() {
+    use super::super::{Pipeline, Program, State, sampler};
+    let device = device(&Gpu::default());
+    let code = include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil");
+    let heap = Heap::new(true, 16, None).unwrap();
+    let state = |filter| {
+        let words = [filter, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 0u32];
+        sampler(words.map(u32::to_le_bytes).as_flattened(), false).unwrap()
+    };
+    let comparison = state(0x80);
+    for (slot, binding) in [(0, state(0)), (6, comparison), (15, state(0))] {
+        heap.write(slot, Rc::new(Descriptor::sampler(binding)))
+            .unwrap();
+    }
+    for count in [16, u32::MAX] {
+        let root = sampled_root(u32::MAX, count);
+        let pipeline = Pipeline::new(&device, root.clone(), code).unwrap();
+        let Program::Compute(compute) = &pipeline.program else {
+            panic!()
+        };
+        let table = compute.create_table().unwrap();
+        assert_eq!(
+            table.write_sampler(6, Some(comparison)),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let mut args = State::default();
+        args.compute.signature(Some(root.clone()));
+        args.set_heaps(QueueType::Direct, [None, Some(heap.clone())])
+            .unwrap();
+        args.table(false, 2, heap.clone(), true, 0).unwrap();
+        for input in &pipeline.inputs {
+            if root.regions[input.region].file == File::Sampler {
+                args.compute.apply(input, &root, &table).unwrap();
+            }
+        }
+        let snapshot = ShaderTable::snapshot(&table).unwrap();
+        assert_eq!(snapshot.samplers.len(), 16);
+        for (slot, entry) in snapshot.samplers.iter().enumerate() {
+            assert_eq!(entry.is_some(), matches!(slot, 0 | 15));
+        }
+    }
 }
 
 #[test]

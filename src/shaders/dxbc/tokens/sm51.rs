@@ -59,6 +59,7 @@ pub(crate) struct Registers {
 struct Register {
     native: (u32, u32),
     projection: Option<u32>,
+    indirect_sampler: bool,
 }
 
 impl Registers {
@@ -81,6 +82,12 @@ impl Registers {
         self.files[file as usize]
             .get(slot as usize)
             .map_or((slot, 0), |r| r.native)
+    }
+
+    pub(crate) fn indirect_sampler(&self, slot: u32) -> bool {
+        self.files[File::Sampler as usize]
+            .get(slot as usize)
+            .is_some_and(|r| r.indirect_sampler)
     }
 
     /// Number of projected entries from this register to the end of its
@@ -643,6 +650,8 @@ fn lower_linked(
                     if projected {
                         registers.files[file as usize][slot as usize].projection =
                             Some(high - index + 1);
+                    } else if file == File::Sampler {
+                        registers.files[file as usize][slot as usize].indirect_sampler = true;
                     }
                 }
             }

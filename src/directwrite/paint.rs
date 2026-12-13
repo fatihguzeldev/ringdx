@@ -47,6 +47,7 @@ enum Group {
     Layer(CompositeMode),
 }
 
+#[derive(Default)]
 struct Recorder {
     glyph_count: u32,
     palette_len: usize,
@@ -224,10 +225,7 @@ impl FontFace {
         let mut recorder = Recorder {
             glyph_count: self.metrics().glyph_count,
             palette_len: self.palette_entry_count() as usize,
-            items: Vec::new(),
-            stack: Vec::new(),
-            weight: 0,
-            error: None,
+            ..Default::default()
         };
         let tree: Option<Rc<[Paint]>> = if let Some(glyph) = glyph {
             glyph
@@ -268,4 +266,41 @@ fn paint_tree_holds_ordered_color_records_at_the_face_instance() {
     );
     drop(face);
     assert!(!cached.is_empty());
+}
+
+#[test]
+fn malformed_clips_and_palette_indices_fail_before_capture() {
+    for bounds in [[f32::NAN, 0., 1., 1.], [1., 0., 0., 1.], [0., 1., 1., 0.]] {
+        let [x_min, y_min, x_max, y_max] = bounds;
+        let mut recorder = Recorder::default();
+        recorder.push_clip_box(BoundingBox {
+            x_min,
+            y_min,
+            x_max,
+            y_max,
+        });
+        assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
+        assert!(recorder.stack.is_empty());
+    }
+    let mut recorder = Recorder {
+        palette_len: 1,
+        ..Default::default()
+    };
+    recorder.fill(Brush::Solid {
+        palette_index: 1,
+        alpha: 1.,
+    });
+    assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
+    let mut recorder = Recorder::default();
+    recorder.gradient(
+        Gradient::Linear([0., 0.], [1., 0.]),
+        &[ColorStop {
+            palette_index: 0,
+            offset: 0.,
+            alpha: 1.,
+        }],
+        Extend::Pad,
+    );
+    assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
+    assert!(recorder.items.is_empty());
 }

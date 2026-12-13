@@ -80,11 +80,22 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     h.host.words(384, &[17, 133, 245, 63, 1, 0, 2, 1]);
     call!(list, 49, &[gpu, cpu, texture, 384, 1, 400]);
     transition!(8, 0x800);
-    h.host.memory[432..440].copy_from_slice(&readback.to_le_bytes());
-    h.host.words(440, &[1, 0, 0, 0, 27, 2, 1, 1, 256]);
-    h.host.memory[480..488].copy_from_slice(&texture.to_le_bytes());
-    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    // Copy into a directly-created typeless D3D12 resource, retaining the
+    // mixed RTV/UAV bytes, then use its own footprint for readback.
+    h.host.words(160, &[1, 0, 0, 0, 0]);
+    h.host
+        .words(192, &[3, 0, 0, 0, 2, 0, 1, 0x10001, 27, 1, 0, 0, 1, 0]);
+    h.host.words(576, &[29, 0, 0, 0, 0]);
+    let copied = create!(Resource12, 27, 160, 0, 192, 0x400, 576);
+    call!(list, 17, &[copied, texture]);
     transition!(0x800, 0);
+    h.host.memory[344..352].copy_from_slice(&copied.to_le_bytes());
+    transition!(0x400, 0x800);
+    h.host.memory[432..440].copy_from_slice(&readback.to_le_bytes());
+    h.host.words(440, &[1, 0]);
+    call!(dev, 38, &[192, 0, 1, 0, 448, 0, 0, 0]);
+    h.host.memory[480..488].copy_from_slice(&copied.to_le_bytes());
+    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
     call!(list, 9, &[]);
     h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 544]);

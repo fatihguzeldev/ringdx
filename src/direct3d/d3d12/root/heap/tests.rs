@@ -629,3 +629,89 @@ fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
     assert!(heap.write(3, view).is_ok());
     assert!(Bound::new(heap, 5, std::iter::once(&region)).is_err());
 }
+
+#[test]
+fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
+    use crate::shaders::dxbc::{BindingRange, RegisterLink};
+    let device = device(&Gpu::default());
+    let (code, registers) = RegisterLink::default()
+        .shader(
+            include_bytes!("../../../../../tests/support/dxil/large_textures.cs.dxil"),
+            &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(145),
+            },
+        )
+        .unwrap();
+    let table = device
+        .compile_compute(&code, registers.binding_model())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let heap = Heap::new(false, 129, None).unwrap();
+    table.link(Link {
+        table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+        offset: 0,
+        file: File::Srv,
+        slot: 0,
+        projection: Some(Projection::Layers(129)),
+        array: None,
+    });
+    heap.write(
+        128,
+        Rc::new(Descriptor::null_texture(false, TextureDimension::D2, 28).unwrap()),
+    )
+    .unwrap();
+    let empty = ShaderTable::snapshot(&table).unwrap();
+    assert!(empty.textures.get(1).is_none_or(Option::is_none));
+    let create = |width| {
+        device
+            .create_texture_2d(
+                [width, 1],
+                PixelFormat::Abgr8888,
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    };
+    let a = create(1);
+    let b = create(1);
+    let other = create(2);
+    let write = |slot, tex: &Texture| {
+        heap.write(slot, Rc::new(Descriptor::texture(tex, false).unwrap()))
+            .unwrap()
+    };
+    write(0, &a);
+    write(1, &b);
+    write(128, &a);
+    let captured = ShaderTable::snapshot(&table).unwrap();
+    let view = captured.textures[1].as_ref().unwrap();
+    assert_eq!(view.depth_or_array_layers, 2);
+    let bytes = captured.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(
+        &bytes[0..12],
+        [1u32, 2, 0].map(u32::to_le_bytes).as_flattened()
+    );
+    assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
+    write(128, &other);
+    assert!(matches!(
+        ShaderTable::snapshot(&table),
+        Err(Error::UNSUPPORTED)
+    ));
+    write(128, &b);
+    let later = ShaderTable::snapshot(&table).unwrap();
+    let updated = later.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
+    assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
+}

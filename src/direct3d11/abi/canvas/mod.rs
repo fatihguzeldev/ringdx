@@ -12,6 +12,7 @@ mod color;
 mod drawing;
 mod effects;
 mod fallback;
+mod files;
 mod fonts;
 mod geometry;
 mod gradient;
@@ -116,6 +117,9 @@ pub(super) enum Canvas {
         font: dw::Font,
     },
     Strings(dw::LocalizedStrings),
+    File(dw::FontFile),
+    Loader(dw::FontFile),
+    Stream(dw::FontFile),
     Face(dw::FontFace),
 }
 
@@ -124,6 +128,7 @@ impl Canvas {
         match self.as_ref() {
             Self::Fallback(f) => f.weak_native(),
             Self::Collection(c) => c.weak_native(),
+            Self::File(f) | Self::Loader(f) => f.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Stops { stops, .. } => stops.weak_native(),
             Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
@@ -173,6 +178,9 @@ impl Canvas {
             Self::List { .. } => I::WriteFontList,
             Self::Font { .. } => I::WriteFont2,
             Self::Strings(_) => I::WriteLocalizedStrings,
+            Self::File(_) => I::WriteFontFile,
+            Self::Loader(_) => I::WriteFontFileLoader,
+            Self::Stream(_) => I::WriteFontFileStream,
             Self::Face(_) => I::WriteFontFace2,
         }
     }
@@ -346,6 +354,7 @@ impl Process {
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
+                4..=9 | 13 | 14 => self.create_file(host, factory, slot, args),
                 26 | 27 => self.create_fallback(host, factory, slot, args[0]),
                 28 => self.translate_color(host, args),
                 22 => self.create_substitution(host, args),
@@ -361,6 +370,10 @@ impl Process {
             },
             Canvas::Fallback(f) => self.map_characters(host, f, args),
             Canvas::Builder(b) => self.builder_call(host, b, slot, args),
+            Canvas::File(_) | Canvas::Loader(_) | Canvas::Stream(_) => {
+                self.file_call(host, id, value.as_ref(), slot, args)
+            }
+            Canvas::Face(face) if slot == 4 => self.face_files(host, face, args),
             Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),
             Canvas::Face(_) if slot == 13 => {
                 self.canvas.tables.release(host, id, args[0]);

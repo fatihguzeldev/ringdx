@@ -159,6 +159,37 @@ pub trait DwriteObject {
 }
 
 pub trait Host {
+    /// Open a local font through the virtual filesystem. The host owns path
+    /// canonicalization, access and optional FILETIME validation.
+    fn dwrite_local_file(
+        &mut self,
+        _path: &str,
+        _time: Option<u64>,
+    ) -> Result<crate::directwrite::FontFile> {
+        Err(crate::directwrite::Error::FILE_NOT_FOUND.into())
+    }
+    /// Return the same retained object for every alias of a registered loader.
+    fn dwrite_file_loader(
+        &mut self,
+        _address: u64,
+    ) -> Result<Rc<dyn crate::directwrite::FileLoader>> {
+        Err(POINTER)
+    }
+    fn dwrite_collection_loader(
+        &mut self,
+        _address: u64,
+    ) -> Result<Rc<dyn crate::directwrite::CollectionLoader>> {
+        Err(POINTER)
+    }
+    /// Publish one reference to the original application loader.
+    fn dwrite_publish_file_loader(
+        &mut self,
+        _loader: &Rc<dyn crate::directwrite::FileLoader>,
+        _output: u64,
+    ) -> Result<()> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Validate and retain a foreign drawing effect or inline object.
     fn dwrite_retain_object(&mut self, _address: u64) -> Result<Rc<dyn DwriteObject>> {
         Err(POINTER)
@@ -1002,7 +1033,9 @@ impl Process {
                     discarded.extend(objects.borrow().references())
                 }
                 canvas::Canvas::Layers(layers) => discarded.extend(layers.face.get()),
-                canvas::Canvas::Face(_) => self.canvas.tables.detach(reference.id),
+                canvas::Canvas::Face(_) | canvas::Canvas::File(_) | canvas::Canvas::Stream(_) => {
+                    self.canvas.tables.detach(reference.id)
+                }
                 _ => {}
             }
         }

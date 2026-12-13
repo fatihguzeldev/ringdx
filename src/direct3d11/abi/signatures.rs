@@ -369,6 +369,18 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteFontFile => const { &[h(3), h(2), h(5)] },
+            Self::WriteFontFileLoader => const { &[h(4)] },
+            Self::WriteFontFileStream => {
+                const {
+                    &[
+                        h(5).with_wide_argument(2).with_wide_argument(3),
+                        v(2),
+                        h(2),
+                        h(2),
+                    ]
+                }
+            }
             Self::WriteFontFace => {
                 const {
                     &[

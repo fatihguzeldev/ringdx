@@ -362,11 +362,7 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Face(face) => match slot {
-                3 if face.font_ref().ttc_index().is_some() => Ok(2),
-                3 => Ok(match face.format() {
-                    dw::OutlineGlyphFormat::Cff | dw::OutlineGlyphFormat::Cff2 => 0,
-                    _ => 1,
-                }),
+                3 => Ok(files::face_type(face).into()),
                 5 => Ok(face.index().into()),
                 6 => Ok(0),
                 7 => Ok(face.extended_metrics().symbol.into()),

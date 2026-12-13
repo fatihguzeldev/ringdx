@@ -2066,3 +2066,150 @@ fn both_layer_revisions_read_aligned_masks_and_report_deferred_errors() {
         assert_eq!(u64::from_le_bytes(memory::read(&h, out + 8).unwrap()), 17);
     }
 }
+
+pub(super) struct Loader;
+use crate::directwrite as dw;
+impl dw::FileLoader for Loader {
+    fn open(&self, key: &[u8]) -> dw::Result<Rc<dyn dw::FontStream>> {
+        if key != [7, 0, 8] {
+            return Err(dw::Error::FILE_NOT_FOUND);
+        }
+        Ok(Rc::new(Loader))
+    }
+}
+impl dw::FontStream for Loader {
+    fn file_size(&self) -> dw::Result<u64> {
+        Ok(font_test_data::AHEM.len() as u64)
+    }
+    fn revision(&self) -> dw::Result<u64> {
+        Ok(8)
+    }
+    fn read_fragment(&self, offset: u64, len: usize) -> dw::Result<Box<dyn AsRef<[u8]> + '_>> {
+        assert_eq!((offset, len), (0, font_test_data::AHEM.len()));
+        Ok(Box::new(font_test_data::AHEM))
+    }
+}
+impl dw::CollectionLoader for Loader {
+    fn enumerate(
+        &self,
+        factory: &dw::Factory,
+        key: &[u8],
+        emit: &mut dyn FnMut(dw::Font) -> dw::Result<()>,
+    ) -> dw::Result<()> {
+        assert_eq!(key, [7, 0, 8]);
+        assert!(factory.system_collection().families().is_empty());
+        emit(dw::Font::new(
+            "Private",
+            dw::FontFace::from_bytes(font_test_data::AHEM, 0)?,
+        )?)
+    }
+}
+
+#[test]
+fn file_keys_streams_and_faces_keep_the_same_snapshot_after_release() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let path = wide(&mut h, 144, "local.ttf");
+        let time = h.store(184, &0x123456789u64.to_le_bytes());
+        call!(f, 7, &[path, time, out]).unwrap();
+        let file = memory::pointer(&h, out).unwrap();
+        call!(file, 5, &[out, out + 4, out + 8, out + 12]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap().as_slice(),
+            [1u32, 2, 1, 1].map(u32::to_le_bytes).as_flattened()
+        );
+        call!(file, 4, &[out]).unwrap();
+        let loader = memory::pointer(&h, out).unwrap();
+        call!(file, 3, &[out, out + 8]).unwrap();
+        let key = memory::pointer(&h, out).unwrap();
+        call!(file, 3, &[out, out + 8]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), key);
+        let len = u32::from_le_bytes(memory::read(&h, out + 8).unwrap()) as u64;
+        call!(loader, 3, &[key, len, out]).unwrap();
+        let stream = memory::pointer(&h, out).unwrap();
+        let n = memory::pointer_bytes(&h);
+        let input = h.store(208, &file.to_le_bytes()[..n]);
+        call!(f, 9, &[1, 1, input, 0, 0, out]).unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        call!(face, 4, &[out, 0]).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 1);
+        call!(face, 4, &[out, out + 8]).unwrap();
+        assert_eq!(memory::pointer(&h, out + 8).unwrap(), file);
+        assert_eq!(call!(file, 2, &[]), Ok(1));
+        assert!(h.mapped);
+        assert_eq!(call!(file, 2, &[]), Ok(0));
+        assert!(!h.mapped);
+        assert_eq!(call!(face, 3, &[]), Ok(1));
+        call!(stream, 6, &[out]).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(memory::read(&h, out).unwrap()),
+            0x123456789
+        );
+        assert_eq!(
+            call!(stream, 3, &[out, u64::MAX, 4, out + 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert!(!h.mapped);
+        call!(stream, 3, &[out, 9, 17, out + 8]).unwrap();
+        let map = memory::pointer(&h, out).unwrap();
+        let token = memory::pointer(&h, out + 8).unwrap();
+        assert_eq!(
+            memory::read::<17>(&h, map).unwrap(),
+            font_test_data::AHEM[9..26]
+        );
+        call!(stream, 4, &[token]).unwrap();
+        assert!(!h.mapped);
+        call!(stream, 3, &[out, 9, 17, out + 8]).unwrap();
+        call!(stream, 4, &[token]).unwrap();
+        assert!(h.mapped);
+        call!(stream, 2, &[]).unwrap();
+        assert!(!h.mapped);
+    }
+}
+
+#[test]
+fn loader_callbacks_are_factory_scoped_and_keys_survive_unregistration() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let key = h.store(144, &[7, 0, 8]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        assert_eq!(
+            call!(f, 8, &[key, 3, 93, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(f, 13, &[93]).unwrap();
+        assert_eq!(
+            call!(f, 13, &[93]),
+            Err(dw::Error::ALREADY_REGISTERED.into())
+        );
+        p.refresh_system_fonts(Default::default());
+        call!(f, 5, &[94]).unwrap();
+        call!(f, 4, &[94, key, 3, out]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        call!(f, 6, &[94]).unwrap();
+        assert_eq!(call!(collection, 3, &[]), Ok(1));
+        call!(f, 8, &[key, 3, 93, out]).unwrap();
+        let file = memory::pointer(&h, out).unwrap();
+        call!(f, 14, &[93]).unwrap();
+        h.store(144, &[1, 2, 3]);
+        call!(file, 4, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 93);
+        call!(file, 3, &[out, out + 8]).unwrap();
+        let copy = memory::pointer(&h, out).unwrap();
+        assert_eq!(memory::read::<3>(&h, copy).unwrap(), [7, 0, 8]);
+        call!(file, 2, &[]).unwrap();
+        assert_eq!(Rc::strong_count(&h.font_loader), 1);
+        assert!(!h.mapped);
+    }
+}

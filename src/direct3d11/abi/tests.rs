@@ -152,6 +152,7 @@ struct Guest {
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
+    font_loader: Rc<canvas::Loader>,
     d2d_commands: Vec<&'static str>,
     text_runs: Vec<(u64, Vec<u16>)>,
     text_inline: Vec<(u64, Option<u64>)>,
@@ -166,6 +167,7 @@ impl Guest {
             width,
             guest_thread: 0,
             core_events: Default::default(),
+            font_loader: Rc::new(canvas::Loader),
             d2d_commands: Vec::new(),
             text_runs: Vec::new(),
             text_inline: Vec::new(),
@@ -276,6 +278,52 @@ impl Host for Guest {
             locale: "en-US".into(),
         })
     }
+    fn dwrite_local_file(
+        &mut self,
+        path: &str,
+        time: Option<u64>,
+    ) -> Result<crate::directwrite::FontFile> {
+        if path != "local.ttf" || time.is_some_and(|t| t != 0x123456789) {
+            return Err(crate::directwrite::Error::FILE_NOT_FOUND.into());
+        }
+        Ok(crate::directwrite::FontFile::new(
+            font_test_data::AHEM,
+            0x123456789,
+        ))
+    }
+    fn dwrite_file_loader(
+        &mut self,
+        address: u64,
+    ) -> Result<Rc<dyn crate::directwrite::FileLoader>> {
+        if address != 93 {
+            return Err(POINTER);
+        }
+        Ok(self.font_loader.clone())
+    }
+    fn dwrite_collection_loader(
+        &mut self,
+        address: u64,
+    ) -> Result<Rc<dyn crate::directwrite::CollectionLoader>> {
+        if address != 94 {
+            return Err(POINTER);
+        }
+        Ok(self.font_loader.clone())
+    }
+    fn dwrite_publish_file_loader(
+        &mut self,
+        loader: &Rc<dyn crate::directwrite::FileLoader>,
+        output: u64,
+    ) -> Result<()> {
+        let known = self.dwrite_file_loader(93)?;
+        assert!(Rc::ptr_eq(loader, &known));
+        memory::bytes(
+            self,
+            output,
+            &93u64.to_le_bytes()[..memory::pointer_bytes(self)],
+        )?;
+        Ok(())
+    }
+
     fn dwrite_retain_object(&mut self, address: u64) -> Result<Rc<dyn DwriteObject>> {
         if address != self.base + 740 {
             return Err(POINTER);

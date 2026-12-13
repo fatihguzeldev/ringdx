@@ -8,5 +8,8 @@ float4 main(float4 p : SV_Position) : SV_Target {
     uint first = WaveReadLaneFirst(lane);
     uint4 vote = WaveActiveBallot(true);
     uint bits = countbits(vote.x) + countbits(vote.y) + countbits(vote.z) + countbits(vote.w);
-    return float4(active == total && active == bits, first == minimum, lane < size && prefix < active, 1.0);
+    bool covered = WaveActiveAllTrue(p.x < 13 && p.y < 7);
+    uint leaders = WaveActiveCountBits(WaveIsFirstLane());
+    uint self = WaveReadLaneAt(lane, lane);
+    return float4(active == total && active == bits, first == minimum, lane < size && prefix < active, covered && leaders == 1 && self == lane);
 }

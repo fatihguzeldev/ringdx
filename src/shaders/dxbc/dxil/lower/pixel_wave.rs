@@ -63,7 +63,6 @@ impl Body {
                 mask: 15,
                 float: false,
             },
-            Elect | Any | All | Equal | EqualFloat => Value::Predicate(index),
             _ => Self::result(index, name.ends_with("f32")),
         })
     }

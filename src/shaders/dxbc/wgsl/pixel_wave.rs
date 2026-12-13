@@ -4,25 +4,33 @@ pub(super) fn emit(op: Wave, a: &str, b: &str) -> String {
     use Wave::*;
     let predicate = |test: String| format!("vec4u(select(0u, 0xffffffffu, {test}))");
     let bits = format!("({a}).x");
+    // Helper fragments may participate in a native subgroup. Mask their
+    // operands with the identity instead of branching around a collective,
+    // since WGSL requires uniform control flow.
+    let first = "min(subgroupMin(select(0xffffffffu, dx_wave_lane, input_coverage != 0u)), dx_wave_size - 1u)";
     let scalar = match op {
         Lane => "dx_wave_lane".into(),
         Size => "dx_wave_size".into(),
-        Elect => return predicate("subgroupElect()".into()),
-        Any => return predicate(format!("subgroupAny({bits} != 0u)")),
-        All => return predicate(format!("subgroupAll({bits} != 0u)")),
+        Elect => return predicate(format!("dx_wave_lane == {first}")),
+        Any => return predicate(format!("subgroupAny(input_coverage != 0u && {bits} != 0u)")),
+        All => return predicate(format!("subgroupAll(input_coverage == 0u || {bits} != 0u)")),
         Equal | EqualFloat => {
             let x = if op == Equal {
                 bits
             } else {
                 format!("bitcast<f32>({bits})")
             };
-            return predicate(format!("subgroupAll({x} == subgroupBroadcastFirst({x}))"));
+            return predicate(format!(
+                "subgroupAll((input_coverage == 0u) | ({x} == subgroupShuffle({x}, {first})))"
+            ));
         }
-        Ballot => return format!("subgroupBallot({bits} != 0u)"),
+        Ballot => return format!("subgroupBallot(input_coverage != 0u && {bits} != 0u)"),
         Read => format!("subgroupShuffle({bits}, ({b}).x)"),
-        First => format!("subgroupBroadcastFirst({bits})"),
-        Count => format!("subgroupAdd({bits} & 1u)"),
-        PrefixCount => format!("subgroupExclusiveAdd({bits} & 1u)"),
+        First => format!("subgroupShuffle({bits}, {first})"),
+        Count => format!("subgroupAdd(select(0u, {bits} & 1u, input_coverage != 0u))"),
+        PrefixCount => {
+            format!("subgroupExclusiveAdd(select(0u, {bits} & 1u, input_coverage != 0u))")
+        }
         _ => {
             let builtin = match op {
                 Add | FloatAdd => "subgroupAdd",
@@ -43,7 +51,19 @@ pub(super) fn emit(op: Wave, a: &str, b: &str) -> String {
                 SignedMin | SignedMax => "i32",
                 _ => "u32",
             };
-            format!("bitcast<u32>({builtin}(bitcast<{ty}>({bits})))")
+            let neutral = match op {
+                Mul | PrefixMul => "1u",
+                FloatMul | FloatPrefixMul => "0x3f800000u",
+                And | Min => "0xffffffffu",
+                SignedMin => "0x7fffffffu",
+                SignedMax => "0x80000000u",
+                FloatMin => "0x7f800000u",
+                FloatMax => "0xff800000u",
+                _ => "0u",
+            };
+            format!(
+                "bitcast<u32>({builtin}(bitcast<{ty}>(select({neutral}, {bits}, input_coverage != 0u))))"
+            )
         }
     };
     format!("vec4u({scalar})")

@@ -1336,7 +1336,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
             write!(builtin_args, ", {builtin}").unwrap();
         }
     }
-    if shader.program.input_coverage {
+    if shader.program.input_coverage || shader.uses_pixel_waves() {
         result.push_str("override dx_input_sample_mask:u32 = 0xffffffffu;\n");
         builtin_params.push_str(", input_coverage: u32");
         builtin_inputs.push_str(", @builtin(sample_mask) raster_coverage: u32");

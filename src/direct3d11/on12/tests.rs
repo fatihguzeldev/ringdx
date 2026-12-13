@@ -422,6 +422,7 @@ fn wrapping_cannot_upgrade_a_committed_buffers_permissions() {
         .create_buffer_with_flags(d3d12::HeapType::Default, 16, S::COMMON, 0)
         .unwrap();
     for (bind, input) in [
+        (BufferBind::RENDER_TARGET, S::COMMON),
         (BufferBind::UNORDERED_ACCESS, S::COMMON),
         (BufferBind::VERTEX, S::UNORDERED_ACCESS),
     ] {
@@ -435,6 +436,48 @@ fn wrapping_cannot_upgrade_a_committed_buffers_permissions() {
         ));
     }
     assert_eq!(buffer.state(), S::COMMON);
+}
+
+#[test]
+fn output_bindings_follow_the_native_resource_even_when_input_is_common() {
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let buffer = native
+        .create_buffer_with_flags(d3d12::HeapType::Default, 16, S::COMMON, 5)
+        .unwrap();
+    let view = wrapper
+        .create_wrapped_buffer(&buffer, Default::default(), S::RENDER_TARGET, S::COMMON)
+        .unwrap();
+    assert_eq!(
+        view.desc().bind,
+        BufferBind::SHADER_RESOURCE | BufferBind::RENDER_TARGET | BufferBind::UNORDERED_ACCESS
+    );
+    assert_eq!(buffer.state(), S::RENDER_TARGET);
+    assert_eq!(view.1.memory.id(), buffer.interop_memory().unwrap().id());
+
+    let sampled = native
+        .create_texture_2d([1, 1], PixelFormat::Abgr8888, 1, 0, S::COMMON)
+        .unwrap();
+    let override_rt = ResourceFlags {
+        bind: TextureBind::RENDER_TARGET.0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        wrapper.create_wrapped_texture(&sampled, override_rt, S::COMMON, S::COMMON),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    let wrapped = wrapper
+        .create_wrapped_texture(&sampled, Default::default(), S::COMMON, S::COMMON)
+        .unwrap();
+    assert_eq!(wrapped.desc().bind, TextureBind::SHADER_RESOURCE);
+    let color = native
+        .create_texture_2d([1, 1], PixelFormat::Abgr8888, 1, 1, S::COMMON)
+        .unwrap();
+    let explicit = wrapper
+        .create_wrapped_texture(&color, override_rt, S::COMMON, S::COMMON)
+        .unwrap();
+    assert_eq!(explicit.desc().bind, TextureBind::RENDER_TARGET);
 }
 
 #[test]

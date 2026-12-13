@@ -83,10 +83,6 @@ impl Texture {
         &self.color.image
     }
 
-    pub(crate) fn supports_shader_input(&self) -> bool {
-        self.flags() & 8 == 0
-    }
-
     pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {
         self.lease.as_ref()?.direct_queue()
     }

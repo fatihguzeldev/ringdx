@@ -151,6 +151,28 @@ pub struct ResourceFlags {
     pub stride: u32,
 }
 
+impl ResourceFlags {
+    // D3D11_RESOURCE_FLAGS::BindFlags overrides the complete inferred mask.
+    // Vertex, index and constant binds can only be explicitly requested.
+    fn bindings(self, native: u32, explicit_only: u32) -> Result<u32> {
+        let mut inferred = 0;
+        for (available, bind) in [
+            (native & 8 == 0, TextureBind::SHADER_RESOURCE),
+            (native & 1 != 0, TextureBind::RENDER_TARGET),
+            (native & 2 != 0, TextureBind::DEPTH_STENCIL),
+            (native & 4 != 0, TextureBind::UNORDERED_ACCESS),
+        ] {
+            if available {
+                inferred |= bind.0;
+            }
+        }
+        if self.bind & !(inferred | explicit_only) != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(if self.bind == 0 { inferred } else { self.bind })
+    }
+}
+
 /// Aliases retain one guard. The device keeps weak links for null-array release
 /// and strong links only for transitions waiting for Flush.
 pub(super) struct Wrapped {
@@ -291,20 +313,10 @@ impl Device {
         output: ResourceState,
     ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
-        if flags.cpu_access != 0
-            || flags.misc != 0
-            || flags.stride != 0
-            || flags.bind & !(TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE).0 != 0
-            || !texture.supports_shader_input()
-                && (flags.bind & TextureBind::SHADER_RESOURCE.0 != 0
-                    || (input | output).0
-                        & (ResourceState::NON_PIXEL_SHADER_RESOURCE
-                            | ResourceState::PIXEL_SHADER_RESOURCE)
-                            .0
-                        != 0)
-        {
+        if flags.cpu_access != 0 || flags.misc != 0 || flags.stride != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let bind = TextureBind(flags.bindings(texture.flags(), 0)?);
         if texture.subresource_count() != 1
             || texture.layout().dimension != 3
             || texture.sample_count() != 1
@@ -318,15 +330,7 @@ impl Device {
             height,
             mip_levels: 1,
             format: texture.format(),
-            bind: if flags.bind == 0 {
-                if texture.supports_shader_input() {
-                    TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE
-                } else {
-                    TextureBind::RENDER_TARGET
-                }
-            } else {
-                TextureBind(flags.bind)
-            },
+            bind,
             usage: TextureUsage::Default,
         };
         let wrapper = self.wrap_texture_2d(desc, texture.interop_image().clone(), lease.clone())?;
@@ -357,14 +361,13 @@ impl Device {
         const STRUCTURED: u32 = 0x40;
         let bridge = self.bridge()?;
         let indirect = flags.misc & INDIRECT != 0;
+        let bind = BufferBind(flags.bindings(
+            buffer.flags(),
+            (BufferBind::VERTEX | BufferBind::INDEX | BufferBind::CONSTANT).0,
+        )?);
         if flags.cpu_access != 0
             || flags.misc & !(INDIRECT | RAW | STRUCTURED) != 0
-            || !buffer.allows_uav()
-                && (flags.bind & BufferBind::UNORDERED_ACCESS.0 != 0
-                    || (input | output).0 & ResourceState::UNORDERED_ACCESS.0 != 0)
-            || flags.bind & (BufferBind::RENDER_TARGET | BufferBind::STREAM_OUTPUT).0 != 0
-            || indirect
-                && (!buffer.size().is_multiple_of(4) || flags.bind & BufferBind::CONSTANT.0 != 0)
+            || indirect && (!buffer.size().is_multiple_of(4) || bind.contains(BufferBind::CONSTANT))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -377,7 +380,7 @@ impl Device {
         let lease = bridge.lease(Resource::Buffer(buffer.clone()), input, output, true)?;
         let desc = BufferDesc {
             byte_width: buffer.size(),
-            bind: BufferBind(flags.bind),
+            bind,
             usage: BufferUsage::Default,
         };
         let wrapper = self.wrap_buffer(

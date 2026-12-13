@@ -1,5 +1,6 @@
 use super::{ShaderError, ShaderStage};
 
+mod checksum;
 mod container;
 mod dxil;
 mod geometry;
@@ -8,6 +9,7 @@ mod tessellation;
 mod tokens;
 mod wgsl;
 
+pub(crate) use checksum::root_container;
 pub(crate) use container::{MAX_CONTAINER_BYTES, root_signature};
 pub(crate) use geometry::StreamOutputSource;
 pub use geometry::{

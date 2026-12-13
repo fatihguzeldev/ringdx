@@ -341,6 +341,13 @@ pub(super) enum Op {
     Wave(super::wave::Wave),
     // None selects a lane explicitly. X, Y and diagonal use XOR masks 1, 2 and 3.
     QuadRead(Option<u32>),
+    Tan,
+    Acos,
+    Asin,
+    Atan,
+    Cosh,
+    Sinh,
+    Tanh,
     Add,
     And,
     BufferInfo,
@@ -560,6 +567,13 @@ impl Op {
             234 => (Self::CheckAccessFullyMapped, 1),
             0x704 => (Self::QuadRead(None), 2),
             0x705..=0x707 => (Self::QuadRead(Some(code - 0x704)), 1),
+            0x708 => (Self::Tan, 1),
+            0x709 => (Self::Acos, 1),
+            0x70a => (Self::Asin, 1),
+            0x70b => (Self::Atan, 1),
+            0x70c => (Self::Cosh, 1),
+            0x70d => (Self::Sinh, 1),
+            0x70e => (Self::Tanh, 1),
             _ => {
                 let (wave, count) = super::wave::Wave::decode(code)
                     .ok_or_else(|| ShaderError::unsupported(at, "DXBC opcode"))?;
@@ -3643,6 +3657,11 @@ impl Program {
                     }
                     let (mut operation, source_count) =
                         Op::new(feedback_opcode.map_or(code, |(base, _)| base), at)?;
+                    if (0x708..=0x70e).contains(&code)
+                        && (model == BindingModel::Registers || controls != 0)
+                    {
+                        return Err(ShaderError::invalid(at, "unexpected DXIL math operation"));
+                    }
                     if matches!(operation, Op::Wave(_) | Op::QuadRead(_)) {
                         if model == BindingModel::Registers
                             || stage != Stage::Pixel

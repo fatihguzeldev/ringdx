@@ -55,6 +55,7 @@ impl Body {
                 };
             }
             (12 | 13, "unary.f32", 1) => return self.pair(77, args, op == 12),
+            (14..=20, "unary.f32", 1) => 0x708 + (op - 14),
             (21, "unary.f32", 1) => 25,
             (22, "unary.f32", 1) => 26,
             (23, "unary.f32", 1) => 47,

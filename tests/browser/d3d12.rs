@@ -280,6 +280,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wave64_masked.cs.dxil"),
     include_bytes!("../support/dxil/wave64_equal.cs.dxil"),
     include_bytes!("../support/dxil/wave64_bits.cs.dxil"),
+    include_bytes!("../support/dxil/transcendentals.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -558,6 +559,22 @@ async fn verify_dxil_control_flow(
     let or = wide.into_iter().fold(0, |a, b| a | b);
     let bits = xor ^ and ^ or;
     expected.extend([(bits as u32).wrapping_add(((bits >> 32) as u32).wrapping_mul(31)); 8]);
+    for v in input {
+        // Keep all results away from quantization boundaries across GPU math libraries.
+        let x = (v as f32 - 10.) * (5. / 64.);
+        let functions = [
+            x.tan(),
+            x.acos(),
+            x.asin(),
+            x.atan(),
+            x.cosh(),
+            x.sinh(),
+            x.tanh(),
+        ];
+        expected.push(functions.into_iter().rev().fold(0, |acc, value| {
+            (acc << 4) | ((4. * value).round_ties_even() + 5.) as u32
+        }));
+    }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }

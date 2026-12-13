@@ -558,6 +558,13 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
             let suffix = &[".xy", ".xyz", ""][usize::from(count - 2)];
             format!("{FLOAT}(dot({a}{suffix}, {b}{suffix}))")
         }
+        Op::Tan => format!("tan({a})"),
+        Op::Acos => format!("acos({a})"),
+        Op::Asin => format!("asin({a})"),
+        Op::Atan => format!("atan({a})"),
+        Op::Cosh => format!("cosh({a})"),
+        Op::Sinh => format!("sinh({a})"),
+        Op::Tanh => format!("tanh({a})"),
         Op::Exp2 => format!("exp2({a})"),
         Op::Fract => format!("fract({a})"),
         Op::Log2 => format!("log2({a})"),

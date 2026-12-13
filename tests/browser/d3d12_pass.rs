@@ -46,7 +46,9 @@ async fn render_pass_case(
         for x in 0..4 {
             let center = (1..=2).contains(&x) && (1..=2).contains(&y);
             let copied = !split && y == 0 && (matches!(x, 0 | 3) || batch && x == 1);
-            let expected = if copied || center != split {
+            let expected = if batch && y == 3 && x == 0 {
+                [0, 0, 255, 255]
+            } else if copied || center != split || batch && y == 3 && x == 1 {
                 [255, 0, 0, 255]
             } else {
                 [0, 255, 0, 255]
@@ -256,7 +258,22 @@ async fn record_buffer_self_copy(
     } else {
         call!(list, 15, &[buffer, 12, buffer, 0, 4]);
     }
-    h.host.words(712, &[0xc00, 0x800]);
+    if batch {
+        h.host.words(712, &[0xc00, 0x400]);
+        call!(list, 80, &[1, 680]);
+        // Typed blue pixel followed by a two-byte raw write. Preserve
+        // the alpha byte and both neighboring texels.
+        h.host.memory[800..808].copy_from_slice(&buffer.to_le_bytes());
+        h.host.words(
+            808,
+            &[768, 0, 0, 0, 1f32.to_bits(), 1f32.to_bits(), 28, 0, 1, 0],
+        );
+        h.host.memory[848..856].copy_from_slice(&buffer.to_le_bytes());
+        h.host.words(856, &[772, 0, 255, 0, 0, 0, 0, 2, 1, 0]);
+        call!(list, 97, &[2, 800]);
+    }
+    h.host
+        .words(712, &[if batch { 0x400 } else { 0xc00 }, 0x800]);
     call!(list, 80, &[1, 680]);
     if batch {
         h.host.memory[816..824].copy_from_slice(&result.to_le_bytes());

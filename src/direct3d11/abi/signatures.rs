@@ -112,6 +112,10 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dStrokeStyle => {
+                const { &[u(1), u(1), u(1), f(1), u(1), f(1), u(1), u(1), v(3)] }
+            }
+            Self::D2dStrokeStyle1 => const { &[u(1)] },
             Self::D2dGeometry => {
                 const {
                     &[

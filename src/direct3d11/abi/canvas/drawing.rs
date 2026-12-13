@@ -512,30 +512,31 @@ impl Process {
                     },
                 );
             }
-            15 if a[4] == 0 => ctx.draw_line(
+            15 => ctx.draw_line(
                 point(a[0]),
                 point(a[1]),
                 &self.brush(host, a[2])?,
                 f(3),
-                None,
+                self.stroke_style(host, a[4])?.as_ref(),
             ),
-            16 if a[3] == 0 => {
-                ctx.draw_rectangle(floats(host, a[0])?, &self.brush(host, a[1])?, f(2), None)
-            }
+            16 => ctx.draw_rectangle(
+                floats(host, a[0])?,
+                &self.brush(host, a[1])?,
+                f(2),
+                self.stroke_style(host, a[3])?.as_ref(),
+            ),
             17 => ctx.fill_rectangle(floats(host, a[0])?, &self.brush(host, a[1])?),
             18 | 19 => {
                 let [l, t, r, b, x, y] = floats(host, a[0])?;
                 let brush = self.brush(host, a[1])?;
                 if slot == 19 {
                     ctx.fill_rounded_rectangle([l, t, r, b], [x, y], &brush)
-                } else if a[3] == 0 {
+                } else {
                     let g = ctx
                         .device()
                         .factory()
                         .create_rounded_rectangle_geometry([l, t, r, b], [x, y])?;
-                    ctx.draw_geometry(&g, &brush, f(2), None)
-                } else {
-                    return Err(NOT_IMPLEMENTED);
+                    ctx.draw_geometry(&g, &brush, f(2), self.stroke_style(host, a[3])?.as_ref())
                 }
             }
             20 | 21 => {
@@ -543,17 +544,21 @@ impl Process {
                 let brush = self.brush(host, a[1])?;
                 if slot == 21 {
                     ctx.fill_ellipse([x, y], [rx, ry], &brush)
-                } else if a[3] == 0 {
-                    ctx.draw_ellipse([x, y], [rx, ry], &brush, f(2), None)
                 } else {
-                    return Err(NOT_IMPLEMENTED);
+                    ctx.draw_ellipse(
+                        [x, y],
+                        [rx, ry],
+                        &brush,
+                        f(2),
+                        self.stroke_style(host, a[3])?.as_ref(),
+                    )
                 }
             }
-            22 if a[3] == 0 => ctx.draw_geometry(
+            22 => ctx.draw_geometry(
                 &self.geometry(host, a[0])?,
                 &self.brush(host, a[1])?,
                 f(2),
-                None,
+                self.stroke_style(host, a[3])?.as_ref(),
             ),
             23 if a[2] == 0 => {
                 ctx.fill_geometry(&self.geometry(host, a[0])?, &self.brush(host, a[1])?)

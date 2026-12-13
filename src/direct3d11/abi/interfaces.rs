@@ -74,6 +74,8 @@ interfaces! {
     D2dSolidColorBrush = ("ID2D1SolidColorBrush", 0x2cd906a9_12e2_11dc_9fed_001143a055f9, 10, D2dBrush),
     D2dGradientStopCollection = ("ID2D1GradientStopCollection", 0x2cd906a7_12e2_11dc_9fed_001143a055f9, 8, D2dResource),
     D2dLinearGradientBrush = ("ID2D1LinearGradientBrush", 0x2cd906ab_12e2_11dc_9fed_001143a055f9, 13, D2dBrush),
+    D2dStrokeStyle = ("ID2D1StrokeStyle", 0x2cd9069d_12e2_11dc_9fed_001143a055f9, 13, D2dResource),
+    D2dStrokeStyle1 = ("ID2D1StrokeStyle1", 0x10a72a66_e91c_43f4_993f_ddf4b82b0b4a, 14, D2dStrokeStyle),
     D2dGeometry = ("ID2D1Geometry", 0x2cd906a1_12e2_11dc_9fed_001143a055f9, 17, D2dResource),
     D2dRectangleGeometry = ("ID2D1RectangleGeometry", 0x2cd906a2_12e2_11dc_9fed_001143a055f9, 18, D2dGeometry),
     D2dRoundedRectangleGeometry = ("ID2D1RoundedRectangleGeometry", 0x2cd906a3_12e2_11dc_9fed_001143a055f9, 18, D2dGeometry),

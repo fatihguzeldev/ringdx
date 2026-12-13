@@ -15,6 +15,7 @@ mod fallback;
 mod fonts;
 mod geometry;
 mod layout;
+mod stroke;
 mod tables;
 
 impl From<dw::Error> for Error {
@@ -46,6 +47,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         geometry: d2::geometry::Geometry,
         shape: geometry::Shape,
+    },
+    Stroke {
+        factory: Rc<Canvas>,
+        style: d2::geometry::StrokeStyle,
     },
     Sink(RefCell<d2::geometry::GeometrySink>),
     DrawingDevice {
@@ -133,6 +138,7 @@ impl Canvas {
             Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Geometry { shape, .. } => shape.interface(),
+            Self::Stroke { .. } => I::D2dStrokeStyle1,
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator,
@@ -272,8 +278,10 @@ impl Process {
         args.count(usize::from(signature.args) - 1)?;
         match value.as_ref() {
             Canvas::Geometry { .. } => self.geometry_call(host, &value, slot, args),
+            Canvas::Stroke { factory, style } => self.stroke_call(host, factory, style, slot, args),
             Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),
             Canvas::Drawing(factory) => match slot {
+                11 | 18 => self.create_stroke(host, &value, slot, args),
                 5..=7 | 9 | 10 => self.create_shape(host, &value, slot, args),
                 3 => {
                     factory.reload_system_metrics(host.d2d_desktop_dpi()?)?;

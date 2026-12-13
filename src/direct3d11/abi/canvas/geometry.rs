@@ -204,11 +204,14 @@ impl Process {
             }
             5 | 6 | 16 => {
                 let i = usize::from(slot == 6);
-                if a[i + 1] != 0 {
-                    return Err(NOT_IMPLEMENTED);
-                }
+                let style = self.stroke_style(host, a[i + 1])?;
+                let world = if a[i + 2] == 0 {
+                    Matrix::IDENTITY
+                } else {
+                    Matrix(floats(host, a[i + 2])?)
+                };
                 let tolerance = f(i + 3);
-                let shape = transformed(host, &g.widen(f(i), None, tolerance)?, a[i + 2])?;
+                let shape = g.widen_transformed(f(i), style.as_ref(), world, tolerance)?;
                 if slot == 16 {
                     return send(a[4], &shape.simplify(tolerance)?);
                 }

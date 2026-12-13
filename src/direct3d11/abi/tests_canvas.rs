@@ -1730,3 +1730,67 @@ fn trimming_effects_and_inline_callbacks_are_pinned_only_while_attached() {
         assert_eq!(call!(f, 3, &[out, 0]), Err(POINTER));
     }
 }
+
+#[test]
+fn stroke_properties_round_trip_and_fixed_nibs_ignore_geometry_scale() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        let iid = h.store(96, &Interface::D2dFactory1.iid());
+        let call = frame(&mut h, 512, &[0, iid, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1CreateFactory, call)).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let desc = h.store(
+            144,
+            [1u32, 2, 0, 0, 4f32.to_bits(), 5, 1f32.to_bits(), 1]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        let dashes = h.store(192, [2f32, 3.].map(f32::to_le_bytes).as_flattened());
+        call!(factory, 11, &[desc, dashes, 2, out]).unwrap();
+        let custom = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(custom, 4, &[]), Ok(1));
+        assert_eq!(call!(custom, 5, &[]), Ok(2));
+        assert_eq!(call!(custom, 11, &[]), Ok(2));
+        call!(custom, 12, &[out, 3]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            [2f32, 3., 0.].map(f32::to_le_bytes).as_flattened()
+        );
+        h.store(164, &0u32.to_le_bytes());
+        call!(factory, 18, &[desc, 0, 0, out]).unwrap();
+        let fixed = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(fixed, 13, &[]), Ok(1));
+        let rect = h.store(200, [2f32, 2., 6., 6.].map(f32::to_le_bytes).as_flattened());
+        call!(factory, 5, &[rect, out]).unwrap();
+        let shape = memory::pointer(&h, out).unwrap();
+        let scale = h.store(
+            232,
+            [3f32, 0., 0., 3., 0., 0.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(
+            shape,
+            5,
+            &[
+                2f32.to_bits().into(),
+                fixed,
+                scale,
+                0.25f32.to_bits().into(),
+                out
+            ]
+        )
+        .unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [5f32, 5., 19., 19.].map(f32::to_le_bytes).as_flattened()
+        );
+    }
+}

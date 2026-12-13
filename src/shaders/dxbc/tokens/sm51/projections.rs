@@ -124,17 +124,22 @@ impl Usage {
                     },
                 ));
             } else if end == u32::MAX {
+                dynamic.open_textures |=
+                    textures::is_2d(token) && !dynamic.native_srvs.contains(&id);
                 tails[i] += 1;
             } else {
                 reserved[i] = reserved[i].saturating_add(end.saturating_sub(low) + 1);
             }
         }
-        // Keep existing full or unbounded SRV banks intact. A packed
-        // sampler consumes one structured SRV and one logical sampler.
+        // Two open ranges retain the compact 128 x 16 fallback. A finite
+        // wide sampler would multiply every projected texture by up to 2048
+        // cases, so reserve its metadata before dividing the texture bank.
         let srv = File::Srv as usize;
         let sampler = File::Sampler as usize;
         for (id, count) in sampler_arrays {
-            if tails[srv] == 0 && reserved[srv] < File::Srv.limit() as u32 {
+            if (tails[srv] == 0 || dynamic.open_textures && count.is_some())
+                && reserved[srv].saturating_add(tails[srv]) < File::Srv.limit() as u32
+            {
                 dynamic.packed_samplers.insert(id);
                 reserved[srv] += 1;
                 reserved[sampler] += 1;

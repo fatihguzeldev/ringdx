@@ -309,6 +309,7 @@ struct Dynamic {
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
     layer_open_textures: bool,
+    open_textures: bool,
     widths: [u32; 4],
 }
 
@@ -414,7 +415,10 @@ fn lower_linked(
         ));
     }
     let dynamic = dynamic_ids(words, offset, link)?;
-    let mut registers = Registers::default();
+    let mut registers = Registers {
+        open_textures: dynamic.open_textures,
+        ..Default::default()
+    };
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
     let mut body = vec![words[0] - 1, 0];
@@ -545,9 +549,6 @@ fn lower_linked(
                     continue;
                 }
                 if projected {
-                    if textures::is_2d(packet[0]) && !dynamic.native_srvs.contains(&id) {
-                        registers.open_textures = true;
-                    }
                     let width = dynamic.widths[file as usize];
                     if width == 0 || matches!(binding, BindingRange::Unlinked) {
                         return Err(ShaderError::unsupported(

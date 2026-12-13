@@ -138,4 +138,24 @@ mod tests {
             u32::MAX
         );
     }
+
+    #[test]
+    fn finite_wide_samplers_keep_open_textures_individually_addressable() {
+        let code = include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil");
+        let lookup = |file, _, first: u32| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(if file == File::Sampler {
+                first + 2047
+            } else {
+                u32::MAX
+            }),
+        };
+        let (tokens, compact) = RegisterLink::default().shader(code, &lookup).unwrap();
+        let shader = ComputeShader::parse_with_bindings(&tokens, compact.binding_model()).unwrap();
+        assert!(compact.open_textures);
+        assert_eq!(shader.textures().len(), 127);
+        assert_eq!(shader.samplers().len(), 1);
+        assert_eq!(compact.sampler_array(0).unwrap().1, 2048);
+        assert_eq!(shader.sample_pairs().len(), 127);
+    }
 }

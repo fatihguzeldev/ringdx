@@ -10,6 +10,7 @@ use wasm_bindgen::JsValue;
 
 include!("nonuniform.rs");
 include!("d3d12_preraster.rs");
+include!("d3d12_tiled.rs");
 
 pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let adapter = Factory::new(vec![AdapterDesc::new(17)])
@@ -22,6 +23,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     nonuniform(renderer, &device).await?;
     verify_dxil_control_flow(renderer, &device).await?;
     verify_preraster(renderer, &device).await?;
+    verify_tiles(renderer, &device).await?;
     let before = renderer.statistics().readbacks;
     let inherited = placed_inheritance(renderer, &device).await.map_err(js)?;
     if inherited != [255, 0, 255, 255].repeat(32) || renderer.statistics().readbacks != before + 1 {

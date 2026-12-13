@@ -347,14 +347,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             if shape == 5 {
                 // Two local Z chains, [2, 1] and [4, 2, 1]. Only the second
                 // view starts at mip 1. Write Z = 1 at different local mips.
-                let (layout, base, levels, mip) = if red == 0.25 {
-                    (0x20002, 0, 2, 0)
+                // Mix RGBA8 with packed RGB10A2 UNORM in the same table.
+                let (layout, format, base, levels, mip) = if red == 0.25 {
+                    (0x20002, 28, 0, 2, 0)
                 } else {
-                    (0x40008, 1, 3, 2)
+                    (0x40008, 24, 1, 3, 2)
                 };
-                h.host.words(444, &[layout]);
+                h.host.words(444, &[layout, format]);
+                h.host.words(744, &[format]);
                 h.host.words(760, &[base, levels]);
-                h.host.words(784, &[28, 8, mip, 1, 1, 0]);
+                h.host.words(784, &[format, 8, mip, 1, 1, 0]);
             } else if oversized {
                 h.host.words(444, &[0x10000 | 680]);
             }

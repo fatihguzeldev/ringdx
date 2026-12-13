@@ -21,7 +21,12 @@ pub(crate) struct OutputState {
 }
 
 impl OutputState {
-    pub(super) fn validate(&self, device: &Device, pipeline: &modern::Pipeline) -> Result<()> {
+    pub(super) fn validate(
+        &self,
+        device: &Device,
+        pipeline: &modern::Pipeline,
+        pixel: Option<&dxbc::Shader>,
+    ) -> Result<()> {
         if self.formats.len() > COLOR_TARGET_SLOTS
             || self.samples == 0
             || !self.samples.is_power_of_two()
@@ -36,12 +41,19 @@ impl OutputState {
             return Err(Error::UNSUPPORTED);
         }
         if self.raster.conservative == ConservativeRasterizationMode::On {
-            if self.raster.fill != FillMode::Solid || pipeline.topology() != Assembly::Triangles {
+            if self.raster.fill != FillMode::Solid
+                || !matches!(
+                    pipeline.topology(),
+                    Assembly::Triangles | Assembly::TriangleStrip
+                )
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
             if device.raster_capabilities().conservative_rasterization_tier == 0 {
                 return Err(Error::UNSUPPORTED);
             }
+        } else if pixel.is_some_and(dxbc::Shader::reads_inner_coverage) {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let forced = self.raster.forced_sample_count;
         let caps = device.qualification();
@@ -52,11 +64,12 @@ impl OutputState {
         }
         if forced != 0
             && (!matches!(forced, 1 | 4 | 8 | 16)
-                || self.samples != 1
+                // A single forced center can broadcast to an MSAA target.
+                // SV_Coverage alone does not request sample-frequency shading.
+                || forced > 1 && self.samples != 1 && !self.formats.is_empty()
                 || self.depth.is_some()
                 || pipeline.writes_depth
-                || pipeline.reads_coverage
-                || pipeline.writes_coverage)
+                || pixel.is_some_and(dxbc::Shader::sample_frequency))
         {
             return Err(Error::INVALID_ARGUMENT);
         }

@@ -4,7 +4,10 @@ use super::*;
 use crate::{
     direct3d::d3d12::{Devices, Transition},
     dxgi,
-    graphics::{Draw, Image, PixelFormat, Rect, RenderError, modern::TextureSupport},
+    graphics::{
+        Draw, Image, PixelFormat, Rect, RenderError,
+        modern::{self, TextureSupport},
+    },
 };
 
 #[derive(Default)]
@@ -24,6 +27,18 @@ impl Renderer for Gpu {
         2
     }
 
+    fn supports_modern_draw(&self) -> bool {
+        true
+    }
+    fn supports_forced_sampling(&self) -> bool {
+        true
+    }
+    fn d3d11_3_raster_capabilities(&self) -> modern::RasterCapabilities {
+        modern::RasterCapabilities {
+            conservative_rasterization_tier: 3,
+            ..Default::default()
+        }
+    }
     fn supports_depth_shader_views(&self) -> bool {
         true
     }
@@ -590,4 +605,72 @@ fn placed_texture_ranges_follow_the_last_image_and_charge_the_heap_once() {
     assert_eq!(usage(), 196608);
     drop(mip);
     assert_eq!(usage(), 0);
+}
+
+#[test]
+fn forced_samples_and_inner_coverage_follow_pixel_frequency_and_raster_mode() {
+    use crate::{
+        direct3d::d3d12::{Element, OutputState, ShaderSet},
+        graphics::{
+            modern::VertexFormat,
+            programmable::{
+                Assembly::{Lines, TriangleStrip, Triangles},
+                ConservativeRasterizationMode as Mode, Raster,
+            },
+        },
+        test_dxbc as dxbc,
+    };
+    let (_, device, _) = setup();
+    let vertex = dxbc::position_only_vertex_shader();
+    let pipeline = |pixel: &[u8], forced, samples, conservative, topology| {
+        device
+            .named_graphics_pipeline(
+                ShaderSet {
+                    vertex: &vertex,
+                    pixel,
+                    ..Default::default()
+                },
+                modern::InputTopology::Regular(topology),
+                &[Element {
+                    semantic: "POSITION".into(),
+                    index: 0,
+                    format: VertexFormat::Float4,
+                    offset: 0,
+                    slot: 0,
+                    instance_step: None,
+                }],
+                OutputState {
+                    strip_cut: None,
+                    formats: vec![PixelFormat::Abgr8888],
+                    depth: None,
+                    samples,
+                    raster: Raster {
+                        forced_sample_count: forced,
+                        conservative,
+                        ..Default::default()
+                    },
+                    outputs: Default::default(),
+                    alpha_to_coverage: false,
+                    bias_slope: 0.,
+                    bias_clamp: 0.,
+                    depth_clip: true,
+                    front_ccw: false,
+                    lines: modern::LineRasterization::Aliased,
+                },
+            )
+            .map(|_| ())
+    };
+    let coverage = dxbc::coverage_input_pixel_shader(1, false);
+    let sampled = dxbc::coverage_input_pixel_shader(1, true);
+    let output = dxbc::coverage_output_pixel_shader(1);
+    let inner = dxbc::inner_coverage_pixel_shader();
+    let error = Err(Error::INVALID_ARGUMENT);
+    assert_eq!(pipeline(&coverage, 1, 4, Mode::Off, Triangles), Ok(()));
+    assert_eq!(pipeline(&output, 1, 4, Mode::Off, Triangles), Ok(()));
+    assert_eq!(pipeline(&coverage, 4, 1, Mode::Off, Triangles), Ok(()));
+    assert_eq!(pipeline(&coverage, 4, 4, Mode::Off, Triangles), error);
+    assert_eq!(pipeline(&sampled, 4, 1, Mode::Off, Triangles), error);
+    assert_eq!(pipeline(&inner, 0, 1, Mode::Off, Triangles), error);
+    assert_eq!(pipeline(&inner, 0, 1, Mode::On, Lines), error);
+    assert_eq!(pipeline(&inner, 0, 1, Mode::On, TriangleStrip), Ok(()));
 }

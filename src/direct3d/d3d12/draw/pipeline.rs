@@ -369,7 +369,12 @@ impl Device {
             tessellation,
         } = link(layout.inputs, topology)?;
         if let Some(output) = &output {
-            output.validate(self, &pipeline)?;
+            output.validate(self, &pipeline, pixel.as_deref())?;
+        } else if pixel
+            .as_deref()
+            .is_some_and(dxbc::Shader::reads_inner_coverage)
+        {
+            return Err(Error::INVALID_ARGUMENT);
         }
         Ok(GraphicsPipeline {
             device: self.owner(),

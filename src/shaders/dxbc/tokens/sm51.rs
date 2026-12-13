@@ -377,7 +377,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     let id = *packet.get(start).ok_or_else(invalid)?;
                     // Residency feedback needs the original per-view mapping.
                     if file == File::Srv
-                        && !matches!(opcode, 45 | 46 | 61 | 121 | 165 | 167)
+                        && !matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
                         && !samplers::supports(opcode)
                     {
                         dynamic.native_srvs.insert(id);

@@ -3562,19 +3562,30 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         pixel.extend([0x0020_6000, 8, 3, 0x4001, 0]); // SampleLevel, +X face
     }
     let swizzle = if matches!(shape, 2 | 7) { 0x1d6 } else { 0x2d6 };
-    let dst = if shape >= 7 { 0x0010_00e2 } else { 0x0010_20e2 };
+    let multisample = matches!(shape, 4 | 9);
+    let scale = multisample || shape >= 7;
+    let dst = if scale { 0x0010_00e2 } else { 0x0010_20e2 };
     #[rustfmt::skip]
     pixel.extend([
         // resinfo .yzw, l(0), t7[r0.x + 17] (levels, slices, width)
         0x0b00_003d, dst, 0, 0x4001, 0,
         0x8620_7000 | swizzle, 0x20001, 7, 17, 0x0010_000a, 0,
     ]);
-    if shape >= 7 {
+    if multisample {
+        // Sample 1's X coordinate and sample count, swizzled into G and A.
+        #[rustfmt::skip]
+        pixel.extend([
+            0x0b00_006e, 0x0010_0022, 0, 0x8620_7006, 0x20001, 7, 17, 0x0010_000a, 0, 0x4001, 1,
+            0x0900_006f, 0x0010_0082, 0, 0x8620_7006, 0x20001, 7, 17, 0x0010_000a, 0,
+        ]);
+    }
+    if scale {
         // Distinguish 1 and 2 local slices from the 3 backing slices.
+        let alpha = if multisample { 0.125f32 } else { 1. };
         #[rustfmt::skip]
         pixel.extend([
             0x0a00_0038, 0x0010_20e2, 0, 0x0010_0e46, 0,
-            0x4002, 0, 1f32.to_bits(), 0.25f32.to_bits(), 1f32.to_bits(),
+            0x4002, 0, 1f32.to_bits(), 0.25f32.to_bits(), alpha.to_bits(),
         ]);
     }
     pixel.push(0x0100_003e);

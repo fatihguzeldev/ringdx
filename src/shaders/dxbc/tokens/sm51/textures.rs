@@ -190,7 +190,12 @@ pub(super) fn prepare(
     let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
     let d = operand_end(&prefix, header).ok_or_else(invalid)?;
     let opcode = prefix[0] & 0x00ff_ffff;
-    let coord_end = operand_end(&prefix, d).ok_or_else(invalid)?;
+    let sample_query = matches!(opcode & 2047, 110 | 111);
+    let coord_end = if sample_query {
+        d // SAMPLE_INFO and SAMPLE_POS take the SRV before any other source.
+    } else {
+        operand_end(&prefix, d).ok_or_else(invalid)?
+    };
     let end = if matches!(opcode, 127 | 128) {
         operand_end(&prefix, coord_end).ok_or_else(invalid)?
     } else {
@@ -201,7 +206,8 @@ pub(super) fn prepare(
     }
     let dst = &prefix[header..d];
     let mask = dst[0] & 0xf0;
-    let query = opcode & 2047 == 61;
+    let dimensions = opcode & 2047 == 61;
+    let query = dimensions || sample_query;
     if !(query || matches!(opcode, 45 | 46) || samplers::supports(opcode))
         || mask == 0
         || dst.len() != 2
@@ -236,7 +242,8 @@ pub(super) fn prepare(
         }
         body[begin] |= ((body.len() - begin) as u32) << 24;
     };
-    selector.fetch(&mut op, if shape.has_slices() { 0x30 } else { 0x10 }, query)?;
+    let need_count = shape.has_slices() && !sample_query;
+    selector.fetch(&mut op, if need_count { 0x30 } else { 0x10 }, query)?;
     let layer = selector.temps;
     let coord = layer + 1;
     let value = layer + 2;
@@ -247,12 +254,19 @@ pub(super) fn prepare(
         body.extend(extensions);
         body.extend([0x0010_00f2, value]);
         body.extend_from_slice(&prefix[d..]);
-        body.extend([0x0010_7e46, selector.slot + 1]);
+        // Sample queries already see the original count and sample pattern.
+        // Dimensions need the descriptor-local count before swizzling.
+        let resource = if dimensions {
+            0x0010_7e46
+        } else {
+            0x0010_7000 | swizzle
+        };
+        body.extend([resource, selector.slot + 1]);
         return Ok(Access {
             start,
             layer,
             dst: [dst[0], dst[1]],
-            query: Some(Query {
+            query: dimensions.then_some(Query {
                 shape,
                 swizzle,
                 mode: opcode >> 11,

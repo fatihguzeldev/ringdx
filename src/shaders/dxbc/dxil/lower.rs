@@ -16,6 +16,7 @@ struct Body {
     sig: Signatures,
     temps: u32,
     thread_mask: [u32; 4],
+    reads_status: bool,
     at: usize,
 }
 
@@ -83,6 +84,15 @@ impl Body {
         Ok(index)
     }
 
+    fn feedback(&mut self, operands: &mut Vec<u32>, enabled: bool) -> Result<Option<u32>> {
+        if !enabled {
+            return Ok(None);
+        }
+        let id = self.temp()?;
+        operands.extend([0x0010_0012, id]);
+        Ok(Some(id))
+    }
+
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>> {
         use Value::*;
         let at = self.at;
@@ -139,6 +149,7 @@ impl Body {
                     &[],
                 )?;
                 Vector {
+                    status: None,
                     index: dst,
                     lanes: 4,
                     float: name.ends_with("f32"),
@@ -175,34 +186,32 @@ impl Body {
                     lod,
                 ],
             ) => {
+                let feedback = self.reads_status || (op == 60 && !matches!(lod, Undef));
+                let zero = Constant(0, true);
                 let (opcode, level) = match (op, name, lod) {
-                    (60, "sample.f32", Undef) => (69, &[][..]),
-                    (62, "sampleLevel.f32", v) if v.float(at)? => (72, std::slice::from_ref(&lod)),
+                    (60, "sample.f32", Undef) if !feedback => (69, &[][..]),
+                    (60, "sample.f32", Undef) => (230, std::slice::from_ref(&zero)),
+                    (60, "sample.f32", v) if v.float(at)? => (230, std::slice::from_ref(&lod)),
+                    (62, "sampleLevel.f32", v) if v.float(at)? => {
+                        (if feedback { 228 } else { 72 }, std::slice::from_ref(&lod))
+                    }
                     _ => return Err(bad()),
                 };
                 let uv = self.vector(&[u, v], true)?;
                 let dst = self.temp()?;
-                self.instruction(
-                    opcode,
-                    &[
-                        0x0010_00f2,
-                        dst,
-                        0x0010_0046,
-                        uv,
-                        0x0020_7e46,
-                        id,
-                        index,
-                        0x0020_6000,
-                        sid,
-                        s,
-                    ],
-                    level,
-                )?;
+                let mut operands = vec![0x0010_00f2, dst];
+                let status = self.feedback(&mut operands, feedback)?;
+                operands.extend([0x0010_0046, uv, 0x0020_7e46, id, index, 0x0020_6000, sid, s]);
+                self.instruction(opcode, &operands, level)?;
                 Vector {
+                    status,
                     index: dst,
                     lanes: 4,
                     float: true,
                 }
+            }
+            (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
+                self.scalar(234, args, false)?
             }
             (
                 66,
@@ -230,12 +239,19 @@ impl Body {
                 };
                 let coords = self.vector(&[x, y, zero, level], false)?;
                 let dst = self.temp()?;
-                self.instruction(
-                    op,
-                    &[0x0010_00f2, dst, 0x0010_0e46, coords, reg, id, index],
-                    &[],
-                )?;
+                let mut operands = vec![0x0010_00f2, dst];
+                let status = self.feedback(&mut operands, self.reads_status)?;
+                operands.extend([0x0010_0e46, coords, reg, id, index]);
+                let opcode = if status.is_none() {
+                    op
+                } else if class == 0 {
+                    223
+                } else {
+                    225
+                };
+                self.instruction(opcode, &operands, &[])?;
                 Vector {
+                    status,
                     index: dst,
                     lanes: 4,
                     float: name.ends_with("f32"),
@@ -320,6 +336,7 @@ impl Body {
                 }
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_0012, dst];
+                let status = self.feedback(&mut operands, self.reads_status)?;
                 address.source(&mut operands, at)?;
                 let op = match byte {
                     Undef => 165,
@@ -334,8 +351,17 @@ impl Body {
                     id,
                     index,
                 ]);
-                self.instruction(op, &operands, &[])?;
+                self.instruction(
+                    if status.is_some() {
+                        226 + (op - 165) / 2
+                    } else {
+                        op
+                    },
+                    &operands,
+                    &[],
+                )?;
                 Vector {
+                    status,
                     index: dst,
                     lanes: 1,
                     float: name.ends_with("f32"),
@@ -488,8 +514,9 @@ impl Body {
                 }
                 self.scalar(55, &args, float).map(Some)
             }
-            (26, &[src, lane]) if lane < 4 => {
+            (26, &[src, lane]) if lane <= 4 => {
                 let Value::Vector {
+                    status,
                     index,
                     float,
                     lanes,
@@ -497,6 +524,14 @@ impl Body {
                 else {
                     return Err(invalid(at));
                 };
+                if lane == 4 {
+                    return Ok(Some(Value::Scalar {
+                        file: 0,
+                        index: status.ok_or_else(|| invalid(at))?,
+                        lane: 0,
+                        float: false,
+                    }));
+                }
                 if lane >= u64::from(lanes) {
                     return Err(ShaderError::unsupported(at, "DXIL buffer load component"));
                 }
@@ -549,6 +584,9 @@ pub(super) fn program(
         sig,
         temps: 0,
         thread_mask: [0; 4],
+        reads_status: records
+            .iter()
+            .any(|r| r.block == 12 && r.code == 26 && r.args.get(1) == Some(&4)),
         at,
     };
     let mut ops = records.iter().filter(|r| r.block == 12);

@@ -109,7 +109,11 @@ mod tests {
             Shader::parse(&tokens, stage).unwrap()
         };
         let vertex = parse(fixture!("passthrough.vs"), ShaderStage::Vertex);
-        for bytes in [fixture!("constant.ps"), fixture!("tint.ps")] {
+        for bytes in [
+            fixture!("constant.ps"),
+            fixture!("tint.ps"),
+            fixture!("sparse.ps"),
+        ] {
             let pixel = parse(bytes, ShaderStage::Pixel);
             validate(Pipeline::link(&vertex, &pixel).unwrap().source());
         }

@@ -5,6 +5,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
         != [
             0x11111111, 0x22222222, 0, 0x22222222, 0x22222222, 0, 0x22222222, 0x11111111,
             0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222, 7, 0, 0xff444444, 0x00222222,
+            0x00222222,
         ]
         || renderer.statistics().readbacks != before + 1
     {
@@ -13,7 +14,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 19]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 20]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -33,7 +34,7 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     upload.write(512, bytemuck::cast_slice(&[7u32, 9]))?;
     upload.write(768, bytemuck::cast_slice(&[11u32, 13]))?;
     upload.write(63 * 512, &[0x44; 1024])?;
-    let length = 6 * PAGE + 3076;
+    let length = 6 * PAGE + 3588;
     let readback = device.create_buffer(HeapType::Readback, length, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut write = device.create_command_list(0, &allocator)?;
@@ -194,7 +195,7 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
         } else {
             6 * PAGE as usize
                 + [
-                    512, 516, 1024, 1028, 1032, 1280, 1284, 1536, 2048, 2052, 2560, 3072,
+                    512, 516, 1024, 1028, 1032, 1280, 1284, 1536, 2048, 2052, 2560, 3072, 3584,
                 ][i - 7]
         };
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -227,12 +228,21 @@ fn check_tile_sampling(
         Transition::Full,
     );
     list.set_vertex_buffer(&vertices, 0, 16);
-    for (u, addr) in [(127.5 / 256., offset), (0.5, offset + 512)] {
+    let mapped = modern_shader_bytes::sparse_feedback_pixel_shader(127.5 / 256., 0.);
+    let edge = modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 0.);
+    for (shader, addr) in [
+        (mapped.as_slice(), offset),
+        (edge.as_slice(), offset + 512),
+        (
+            include_bytes!("../support/dxil/sparse.ps.dxil").as_slice(),
+            offset + 1024,
+        ),
+    ] {
         let target = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
         let table = device
             .create_graphics_pipeline(
                 &modern_shader_bytes::position_only_vertex_shader(),
-                &modern_shader_bytes::sparse_feedback_pixel_shader(u, 0.),
+                shader,
                 Assembly::Triangles,
                 &[VertexAttribute {
                     location: 0,

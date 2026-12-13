@@ -18,6 +18,7 @@ pub(super) enum Value {
         float: bool,
     },
     Vector {
+        status: Option<u32>,
         index: u32,
         lanes: u32,
         float: bool,

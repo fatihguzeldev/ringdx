@@ -113,6 +113,7 @@ impl Sources {
                 1
             }
             StorageKind::Raw => 4,
+            StorageKind::Feedback { .. } => return Err(Error::INVALID_ARGUMENT),
             StorageKind::Structured { stride } => stride,
             StorageKind::Typed { .. } => self
                 .format

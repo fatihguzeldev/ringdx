@@ -40,6 +40,7 @@ impl BufferArray {
     pub(super) fn declare(self, result: &mut Vec<u32>, layout: u32) {
         result.extend([0x0400_00a2, 0x0010_7000, self.slot, 8]);
         let (token, element) = match self.kind {
+            StorageKind::Feedback { .. } => unreachable!("feedback is always writable"),
             StorageKind::Raw => {
                 result.extend([0x0300_00a1, 0x0010_7000, self.slot + 1]);
                 return;
@@ -138,6 +139,7 @@ impl Load<'_> {
         let invalid = || ShaderError::invalid(at, "invalid SM5.1 indexed buffer read");
         let unsupported = || ShaderError::unsupported(at, "SM5.1 buffer array access");
         let (opcode, shape) = match self.array.kind {
+            StorageKind::Feedback { .. } => unreachable!("feedback is always writable"),
             StorageKind::Typed { .. } => (45, 1),
             StorageKind::Raw => (165, 11),
             StorageKind::Structured { stride } => (167, 12 | stride << 5),

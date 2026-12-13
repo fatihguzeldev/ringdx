@@ -3508,6 +3508,9 @@ impl Program {
                     }
                     let shape = match storage.kind {
                         StorageKind::Raw => (11, 0),
+                        StorageKind::Feedback { .. } => {
+                            return Err(ShaderError::invalid(at, "feedback map size query"));
+                        }
                         StorageKind::Structured { stride } => (12, stride),
                         StorageKind::Typed { .. } => {
                             typed_buffer_extensions(binding, &resource_extensions, at)?;

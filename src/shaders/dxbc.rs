@@ -258,6 +258,11 @@ pub struct CounterUse {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StorageKind {
     Raw,
+    /// A feedback UAV has no general-purpose read or write operations.
+    Feedback {
+        min_mip: bool,
+        array: bool,
+    },
     Structured {
         stride: u32,
     },

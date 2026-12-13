@@ -386,6 +386,7 @@ impl Link<'_> {
         };
         let size = match b.kind {
             StorageKind::Raw => 4,
+            StorageKind::Feedback { .. } => 0,
             StorageKind::Structured { stride } => stride,
             StorageKind::Typed { .. } => 0,
         };

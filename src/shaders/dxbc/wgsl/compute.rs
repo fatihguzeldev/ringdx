@@ -626,7 +626,7 @@ fn emit_buffer_at(
 
 fn emit_buffer_info(result: &mut String, binding: &str, bounds: &str, kind: StorageKind) {
     let count = match kind {
-        StorageKind::Raw => "range.y * 4u".into(),
+        StorageKind::Raw | StorageKind::Feedback { .. } => "range.y * 4u".into(),
         StorageKind::Structured { stride } => format!("range.y / {}u", stride / 4),
         StorageKind::Typed { .. } => "range.y / max(1u, range.w & 31u)".into(),
     };
@@ -760,7 +760,7 @@ fn emit_access_layout(
     };
     let lanes = if paged { "bounds.z & 255u" } else { "bounds.z" };
     match kind {
-        StorageKind::Raw => write!(
+        StorageKind::Raw | StorageKind::Feedback { .. } => write!(
             result,
             "    let word = address >> 2u;
     if word >= bounds.y {{ return vec2<u32>(0u); }}

@@ -1,6 +1,8 @@
 //! DirectWrite text and font objects. Ring3 supplies font bytes and invokes
 //! application callbacks. Neither discovery nor measurement touches the browser.
 mod collection;
+mod set;
+pub use set::{FontProperty, FontSet, FontSetBuilder};
 mod names;
 pub use collection::{
     Font, FontAttributes, FontCollection, FontFamily, FontStyle, LocalizedStrings,

@@ -66,7 +66,7 @@ impl Default for FontAttributes {
     }
 }
 impl FontAttributes {
-    fn distance(self, other: Self) -> (u8, u8, u16) {
+    pub(super) fn distance(self, other: Self) -> (u8, u8, u16) {
         let style = if self.style == other.style {
             0
         } else if self.style == FontStyle::Normal || other.style == FontStyle::Normal {
@@ -143,6 +143,8 @@ struct Snapshot {
     by_name: HashMap<String, usize>,
     paths: HashMap<String, FontFace>,
     system: Vec<FontFace>,
+    order: Vec<(usize, usize)>,
+    set: std::cell::OnceCell<super::FontSet>,
     fallback: HashMap<String, Vec<(u32, FontFace)>>,
 }
 
@@ -185,6 +187,7 @@ impl FontCollection {
             s.by_face
                 .entry(font.face.identity())
                 .or_insert((family, s.families[family].fonts.len()));
+            s.order.push((family, s.families[family].fonts.len()));
             s.system.push(font.face.clone());
             s.families[family].fonts.push(font);
         }
@@ -192,6 +195,24 @@ impl FontCollection {
             list.sort_by_key(|&(rank, _)| rank);
         }
         Ok(Self(Rc::new(s)))
+    }
+    pub fn font_set(&self) -> super::FontSet {
+        self.0
+            .set
+            .get_or_init(|| {
+                super::FontSet::from_fonts(
+                    self.0
+                        .order
+                        .iter()
+                        .map(|&(i, j)| self.0.families[i].fonts[j].clone()),
+                )
+            })
+            .clone()
+    }
+    pub(super) fn from_set(set: super::FontSet, records: Vec<Font>) -> Result<Self> {
+        let collection = Self::new(records)?;
+        let _ = collection.0.set.set(set);
+        Ok(collection)
     }
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>

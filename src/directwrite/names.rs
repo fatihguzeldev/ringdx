@@ -8,9 +8,46 @@ use read_fonts::{
 use skrifa::{MetadataProvider, string::StringId};
 use std::collections::HashSet;
 
-impl Font {
+impl FontFace {
+    pub fn attributes(&self) -> FontAttributes {
+        use read_fonts::tables::os2::SelectionFlags;
+        let Ok(table) = self.font_ref().os2() else {
+            return FontAttributes::default();
+        };
+        let selection = table.fs_selection();
+        FontAttributes {
+            weight: table.us_weight_class().clamp(1, 999),
+            stretch: table.us_width_class().clamp(1, 9) as u8,
+            style: if selection.contains(SelectionFlags::ITALIC) {
+                FontStyle::Italic
+            } else if selection.contains(SelectionFlags::OBLIQUE) {
+                FontStyle::Oblique
+            } else {
+                FontStyle::Normal
+            },
+        }
+    }
+    pub fn font(&self) -> Result<Font> {
+        for id in [
+            StringId::WWS_FAMILY_NAME,
+            StringId::TYPOGRAPHIC_FAMILY_NAME,
+            StringId::FAMILY_NAME,
+        ] {
+            if let Some(family_names) = self.names(id)? {
+                return Ok(Font {
+                    family_names,
+                    attributes: self.attributes(),
+                    face: self.clone(),
+                    path: None,
+                    fallback: Vec::new(),
+                });
+            }
+        }
+        Err(Error::NO_FONT)
+    }
+
     fn names(&self, kind: StringId) -> Result<Option<LocalizedStrings>> {
-        let font = self.face.font_ref();
+        let font = self.font_ref();
         let mut entries = Vec::new();
         let mut seen = HashSet::new();
         let mut bytes = 0;
@@ -38,14 +75,15 @@ impl Font {
             LocalizedStrings::new(entries).map(Some)
         }
     }
-
+}
+impl Font {
     pub(crate) fn face_names(&self) -> Result<LocalizedStrings> {
         for id in [
             StringId::WWS_SUBFAMILY_NAME,
             StringId::TYPOGRAPHIC_SUBFAMILY_NAME,
             StringId::SUBFAMILY_NAME,
         ] {
-            if let Some(strings) = self.names(id)? {
+            if let Some(strings) = self.face.names(id)? {
                 return Ok(strings);
             }
         }
@@ -74,6 +112,7 @@ impl Font {
             18 => StringId::POSTSCRIPT_CID_NAME,
             19 => {
                 return Ok(self
+                    .face
                     .names(StringId::WWS_FAMILY_NAME)?
                     .or_else(|| Some(self.family_names.clone())));
             }
@@ -112,6 +151,6 @@ impl Font {
             }
             _ => return Ok(None),
         };
-        self.names(kind)
+        self.face.names(kind)
     }
 }

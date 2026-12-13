@@ -3426,3 +3426,6 @@ mod surface;
 
 #[path = "tests_canvas_paint.rs"]
 mod paint;
+
+#[path = "tests_canvas_face.rs"]
+mod face;

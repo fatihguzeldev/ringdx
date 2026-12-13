@@ -1,3 +1,4 @@
+mod kerning;
 mod metrics;
 mod resource;
 use super::{Error, OutlineGlyphFormat, Result};
@@ -147,6 +148,7 @@ impl FontFile {
             index,
             format,
             metrics,
+            pair_tables: Default::default(),
             axes: Default::default(),
             resource: Default::default(),
             coordinates: Vec::new(),
@@ -200,6 +202,7 @@ struct Face {
     index: u32,
     format: OutlineGlyphFormat,
     metrics: Metrics,
+    pair_tables: Rc<std::cell::OnceCell<Result<usize>>>,
     axes: Rc<std::cell::OnceCell<Vec<FontAxis>>>,
     resource: Rc<std::cell::OnceCell<Result<Rc<resource::Metadata>>>>,
     coordinates: Vec<FontAxisValue>,
@@ -402,6 +405,7 @@ impl FontFace {
             index: self.index(),
             format: self.format(),
             metrics,
+            pair_tables: self.0.pair_tables.clone(),
             axes: self.0.axes.clone(),
             resource: self.0.resource.clone(),
             coordinates,

@@ -532,6 +532,32 @@ impl Process {
                         .collect();
                     memory::bytes(host, out, bytes.as_flattened())
                 }
+                25 => {
+                    let count = a.u32(0) as usize;
+                    if count == 0 {
+                        return Ok(0);
+                    }
+                    memory::validate_output(
+                        host,
+                        a[2],
+                        count.checked_mul(4).ok_or(Error::OUT_OF_MEMORY)?,
+                    )?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(count)
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    out.resize(count, 0i32);
+                    if a[1] != 0 {
+                        let ids = layout::utf16(host, a[1], a.u32(0))?;
+                        face.kerning_pair_adjustments(&ids, &mut out)?;
+                    }
+                    let bytes: Vec<_> = out.into_iter().map(i32::to_le_bytes).collect();
+                    memory::bytes(host, a[2], bytes.as_flattened())?;
+                    if a[1] == 0 {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    Ok(0)
+                }
+                26 => Ok(face.has_kerning_pairs().into()),
                 35 => self.canvas_output(host, a[0], Canvas::Reference(face.clone())),
                 36 => memory::bytes(host, a[0], &face.extended_metrics().panose),
                 37 => Ok(face.attributes().weight.into()),

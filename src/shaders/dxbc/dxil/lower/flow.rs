@@ -75,7 +75,7 @@ impl Graph {
                 (11, &[dest]) => Exit::Jump(target(dest)?),
                 (11, &[yes, no, c]) if yes != no => {
                     let test = values.relative(c, at, allowed)?;
-                    if test.float(at)? {
+                    if !test.is_boolean() {
                         return Err(bad());
                     }
                     Exit::Branch(test, target(yes)?, target(no)?)

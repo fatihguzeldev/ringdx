@@ -59,8 +59,12 @@ impl Resource {
         }
     }
 
-    pub(crate) fn state(&self) -> ResourceState {
-        self.tracking().state()
+    fn trackers(&self) -> impl Iterator<Item = &Tracking> {
+        let rest = match self {
+            Self::Buffer(_) => &[][..],
+            Self::Texture(texture) => &texture.planes()[1..],
+        };
+        std::iter::once(self.tracking()).chain(rest.iter().map(|plane| &plane.tracking))
     }
 }
 
@@ -76,6 +80,11 @@ impl Texture {
 
     pub(crate) fn interop_image(&self) -> &Image {
         &self.color.image
+    }
+
+    /// D3D11 and D3D12 store 2D layers in the same mip-major order.
+    pub(crate) fn interop_images(&self) -> impl ExactSizeIterator<Item = &Image> {
+        self.planes().iter().map(|plane| &plane.image)
     }
 
     pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {
@@ -104,11 +113,12 @@ impl Resource {
     }
 
     pub(crate) fn checked_out(&self) -> bool {
-        self.tracking().ownership().checkout.is_some()
+        self.trackers().any(|t| t.ownership().checkout.is_some())
     }
 
     pub(crate) fn accessible(&self) -> bool {
-        !self.checked_out() && self.tracking().check_resident().is_ok()
+        self.trackers()
+            .all(|t| t.ownership().checkout.is_none() && t.check_resident().is_ok())
     }
 
     pub(crate) fn check_access(&self) -> Result<()> {
@@ -122,26 +132,39 @@ impl Resource {
     pub(crate) fn checkout(&self, queue: &CommandQueue) -> Result<()> {
         self.check_queue(queue)?;
         self.check_access()?;
-        let tracking = self.tracking();
-        if !tracking.can_transfer(ResourceState::COMMON) {
+        if self
+            .trackers()
+            .any(|t| !t.can_transfer(ResourceState::COMMON))
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let mut owner = tracking.ownership();
-        owner.checkout = Some(queue.lane_id());
-        tracking.transfer(owner, ResourceState::COMMON);
+        self.set_checkout(Some(queue.lane_id()));
         Ok(())
+    }
+
+    fn set_checkout(&self, lane: Option<u64>) {
+        for tracker in self.trackers() {
+            let mut owner = tracker.ownership();
+            owner.checkout = lane;
+            tracker.transfer(owner, ResourceState::COMMON);
+        }
+    }
+
+    fn can_return(&self, lane: u64) -> bool {
+        self.trackers().all(|t| {
+            t.ownership().checkout == Some(lane)
+                && t.can_transfer(ResourceState::COMMON)
+                && t.state() == ResourceState::COMMON
+        })
     }
 
     /// A failed guest publication never gave the caller a usable checkout.
     /// Existing work on the destination lane predates this transfer.
     pub(crate) fn rollback_checkout(&self) {
-        let tracking = self.tracking();
-        let mut owner = tracking.ownership();
-        if owner.checkout.take().is_some()
-            && tracking.can_transfer(ResourceState::COMMON)
-            && tracking.state() == ResourceState::COMMON
+        if let Some(lane) = self.tracking().ownership().checkout
+            && self.can_return(lane)
         {
-            tracking.transfer(owner, ResourceState::COMMON);
+            self.set_checkout(None);
         }
     }
 
@@ -151,18 +174,20 @@ impl Resource {
         waits: &[(&Fence, u64)],
     ) -> Result<()> {
         self.check_queue(owner_queue)?;
-        let tracking = self.tracking();
-        let mut owner = tracking.ownership();
-        let lane = owner.checkout.take().ok_or(Error::INVALID_CALL)?;
+        let lane = self
+            .tracking()
+            .ownership()
+            .checkout
+            .ok_or(Error::INVALID_CALL)?;
         // A queue wait can keep accepted command lists from acquiring their
         // resources yet. Keep the checkout live until those lists are submitted.
         if owner_queue.device().queues().pending_commands(lane) {
             return Err(Error::WAS_STILL_DRAWING);
         }
-        if self.state() != ResourceState::COMMON || !tracking.can_transfer(ResourceState::COMMON) {
+        if !self.can_return(lane) {
             return Err(Error::INVALID_CALL);
         }
-        owner_queue.accept_return(waits, || tracking.transfer(owner, ResourceState::COMMON))
+        owner_queue.accept_return(waits, || self.set_checkout(None))
     }
 }
 
@@ -185,16 +210,21 @@ impl Resource {
         output: ResourceState,
     ) -> Result<()> {
         self.check_access()?;
-        let tracking = self.tracking();
         // A wrapper does not participate in D3D12 tile mapping submissions.
         // It cannot pin the pools backing an acquired sparse resource.
-        if tracking.tiles.is_some() {
+        if self.tracking().tiles.is_some() {
             return Err(Error::UNSUPPORTED);
         }
-        if !tracking.can_transfer(input) || !tracking.allows(output) {
+        if self
+            .trackers()
+            .any(|t| !t.can_transfer(input) || !t.allows(output))
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if tracking.ownership().acquired.is_some_and(|id| id != domain) {
+        if self
+            .trackers()
+            .any(|t| t.ownership().acquired.is_some_and(|id| id != domain))
+        {
             return Err(Error::INVALID_CALL);
         }
         Ok(())
@@ -204,35 +234,41 @@ impl Resource {
     // no new access to the backing. Eviction need not strand the lease.
     pub(crate) fn validate_release(&self, domain: u64, output: ResourceState) -> Result<()> {
         self.device().check_live()?;
-        if !self.is_acquired_by(domain)
-            || self.checked_out()
-            || !self.tracking().can_transfer(output)
-        {
+        if self.trackers().any(|t| {
+            let owner = t.ownership();
+            owner.acquired != Some(domain) || owner.checkout.is_some() || !t.can_transfer(output)
+        }) {
             return Err(Error::INVALID_CALL);
         }
         Ok(())
     }
 
     pub(crate) fn is_acquired_by(&self, domain: u64) -> bool {
-        self.tracking().ownership().acquired == Some(domain)
+        self.trackers()
+            .all(|t| t.ownership().acquired == Some(domain))
     }
 
     // The translation layer preflights the complete batch before committing it.
     pub(crate) fn acquire(&self, domain: u64, input: ResourceState) {
-        let tracking = self.tracking();
-        let mut owner = tracking.ownership();
-        owner.acquired = Some(domain);
-        tracking.transfer(owner, input);
+        for tracking in self.trackers() {
+            let mut owner = tracking.ownership();
+            owner.acquired = Some(domain);
+            tracking.transfer(owner, input);
+        }
     }
 
     pub(crate) fn release(&self, domain: u64, output: ResourceState) {
         if self.is_acquired_by(domain) {
-            self.tracking().transfer(Default::default(), output);
+            for tracking in self.trackers() {
+                tracking.transfer(Default::default(), output);
+            }
         }
     }
 
     /// A retiring translation layer cannot leave a live swap-chain index checked out.
     pub(crate) fn cancel_checkout(&self) {
-        self.tracking().cancel_checkout();
+        for tracking in self.trackers() {
+            tracking.cancel_checkout();
+        }
     }
 }

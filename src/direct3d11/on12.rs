@@ -251,6 +251,13 @@ impl Bridge {
         };
         let previous = self.leases.borrow().get(&key).and_then(Weak::upgrade);
         if let Some(lease) = previous {
+            // A stand-alone subresource may share the first image of a
+            // larger resource. Its ownership range is different.
+            if let (Resource::Texture(a), Resource::Texture(b)) = (&resource, &lease.resource)
+                && a.layout() != b.layout()
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             if !lease.explicit || lease.input != input || lease.output != output {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -317,10 +324,8 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let bind = TextureBind(flags.bindings(texture.flags(), 0)?);
-        if texture.subresource_count() != 1
-            || texture.layout().dimension != 3
-            || texture.sample_count() != 1
-        {
+        let layout = texture.layout();
+        if layout.dimension != 3 {
             return Err(Error::UNSUPPORTED);
         }
         let lease = bridge.lease(Resource::Texture(texture.clone()), input, output, true)?;
@@ -328,12 +333,12 @@ impl Device {
         let desc = Texture2DDesc {
             width,
             height,
-            mip_levels: 1,
+            mip_levels: layout.mips,
             format: texture.format(),
             bind,
             usage: TextureUsage::Default,
         };
-        let wrapper = self.wrap_texture_2d(desc, texture.interop_image().clone(), lease.clone())?;
+        let wrapper = self.wrap_texture_2d(desc, texture, lease.clone())?;
         Ok((wrapper, lease))
     }
 
@@ -514,10 +519,8 @@ impl Device {
         };
         if allocation.gdi_compatible
             || allocation.shared.is_some()
-            || allocation.levels.len() != 1
             || allocation.desc.usage != TextureUsage::Default
             || allocation.default_cpu_access.is_some()
-            || texture.dimension() != crate::graphics::modern::TextureDimension::D2
             || texture.image().tiled_resource().is_some()
             || texture.image().is_offered()
         {
@@ -530,6 +533,11 @@ impl Device {
         let lease = if let Some(lease) = allocation.on12.get() {
             lease
         } else {
+            if allocation.levels.len() != 1
+                || texture.dimension() != crate::graphics::modern::TextureDimension::D2
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             let native = device.import_interop_texture(texture.image().clone())?;
             let lease = bridge.lease(
                 Resource::Texture(native),

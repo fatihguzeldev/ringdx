@@ -373,6 +373,22 @@ impl Device {
         layers: u32,
         pattern: SamplePattern,
     ) -> Result<Texture2D> {
+        let dimension = self.validate_2d_layers(layers, sample_count)?;
+        self.validate_multisampling(desc, sample_count)?;
+        self.create_color_or_depth_2d(
+            desc,
+            dimension,
+            layers,
+            Sampling {
+                count: sample_count,
+                pattern,
+            },
+            None,
+            None,
+        )
+    }
+
+    fn validate_2d_layers(&self, layers: u32, samples: u32) -> Result<TextureDimension> {
         self.dxgi_device().check_live()?;
         self.validate_texture_layers(layers)?;
         if layers > 1
@@ -382,6 +398,15 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
+        Ok(match (samples == 1, layers == 1) {
+            (true, true) => TextureDimension::D2,
+            (true, false) => TextureDimension::D2Array,
+            (false, true) => TextureDimension::D2Ms,
+            (false, false) => TextureDimension::D2MsArray,
+        })
+    }
+
+    fn validate_multisampling(&self, desc: Texture2DDesc, sample_count: u32) -> Result<()> {
         let roles = self.2.formats.texture_roles(desc.format);
         let wants_shader = desc.bind.contains(TextureBind::SHADER_RESOURCE);
         let color = desc.bind.contains(TextureBind::RENDER_TARGET)
@@ -411,22 +436,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let dimension = if layers == 1 {
-            TextureDimension::D2Ms
-        } else {
-            TextureDimension::D2MsArray
-        };
-        self.create_color_or_depth_2d(
-            desc,
-            dimension,
-            layers,
-            Sampling {
-                count: sample_count,
-                pattern,
-            },
-            None,
-            None,
-        )
+        Ok(())
     }
 
     pub(crate) fn create_single_sample_texture_2d_with_pattern(
@@ -637,12 +647,27 @@ impl Device {
     pub(super) fn wrap_texture_2d(
         &self,
         desc: Texture2DDesc,
-        image: Image,
+        texture: &crate::direct3d::d3d12::Texture,
         lease: Rc<super::on12::Wrapped>,
     ) -> Result<Texture2D> {
+        let layers = texture.layout().layers;
+        let count = texture.sample_count();
+        let dimension = self.validate_2d_layers(layers, count)?;
+        if count != 1 {
+            self.validate_multisampling(desc, count)?;
+        }
+        let sampling = Sampling {
+            count,
+            pattern: texture.sample_pattern(),
+        };
         let mut allocation =
-            self.prepare_texture_2d(desc, TextureDimension::D2, 1, Sampling::SINGLE, None, None)?;
-        allocation.levels.push(image);
+            self.prepare_texture_2d(desc, dimension, layers, sampling, None, None)?;
+        let images = texture.interop_images();
+        allocation
+            .levels
+            .try_reserve_exact(images.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        allocation.levels.extend(images.cloned());
         allocation.on12 = lease.into();
         Ok(Texture2D {
             device: self.clone(),

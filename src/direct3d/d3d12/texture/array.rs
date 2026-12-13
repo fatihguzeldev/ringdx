@@ -266,6 +266,12 @@ impl Device {
 }
 
 impl Texture {
+    pub(in crate::direct3d::d3d12) fn planes(&self) -> &[Rc<Color>] {
+        self.storage
+            .as_ref()
+            .map_or(std::slice::from_ref(&self.color), |s| s.planes.as_slice())
+    }
+
     pub(crate) fn visit_charges(
         &self,
         mut visit: impl FnMut(&Rc<crate::graphics::AllocationCharge>) -> Result<()>,
@@ -273,11 +279,7 @@ impl Texture {
         if self.color.tracking.placement.is_some() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let planes = self
-            .storage
-            .as_ref()
-            .map_or(std::slice::from_ref(&self.color), |s| s.planes.as_slice());
-        for plane in planes {
+        for plane in self.planes() {
             let charge = plane
                 .tracking
                 .charge

@@ -16,6 +16,21 @@ impl Renderer for Backend {
     fn device_loss(&self) -> Option<DeviceLoss> {
         Some(self.loss.clone())
     }
+    fn modern_texture_support(
+        &self,
+        format: PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        let rgba = format == PixelFormat::Abgr8888;
+        crate::graphics::modern::TextureSupport {
+            mip: rgba,
+            texture_2d: rgba,
+            render_target: rgba,
+            shader_load: rgba,
+            multisample_load: rgba,
+            sample_count_four: rgba,
+            ..Default::default()
+        }
+    }
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -644,5 +659,80 @@ fn consecutive_context_waits_advance_at_their_heads_without_an_external_submit()
         }
         assert_eq!(waiter.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         ctx.flush(&mut gpu).unwrap();
+    }
+}
+
+#[test]
+fn array_wrappers_transfer_all_planes_and_target_the_selected_native_image() {
+    use d3d12::texture::layout::Layout;
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let context = wrapper.immediate_context();
+    for (samples, mips) in [(1, 3), (4, 1)] {
+        let texture = native
+            .create_texture_layout(
+                Layout {
+                    dimension: 3,
+                    width: 16,
+                    height: 16,
+                    layers: 2,
+                    mips,
+                    format: 28,
+                },
+                samples,
+                1,
+                S::COMMON,
+            )
+            .unwrap();
+        let plane = |i| texture.subresource(i).unwrap();
+        let check = |state| {
+            for i in 0..texture.subresource_count() {
+                assert_eq!(plane(i).state(), state);
+            }
+        };
+        let last = plane(2 * mips - 1);
+        let wrap = |t| {
+            wrapper.create_wrapped_texture(t, Default::default(), S::RENDER_TARGET, S::COPY_SOURCE)
+        };
+        // A lease on only the last plane must also block whole-resource acquisition.
+        let held = wrap(&last).unwrap();
+        assert!(matches!(wrap(&texture), Err(Error::INVALID_CALL)));
+        assert_eq!(plane(0).state(), S::COMMON);
+        drop(held);
+        let view = wrap(&texture).unwrap();
+        assert_eq!(
+            (
+                view.array_size(),
+                view.desc().mip_levels,
+                view.sample_count()
+            ),
+            (2, mips, samples)
+        );
+        check(S::RENDER_TARGET);
+        let rtv = wrapper
+            .create_render_target_view_at_layer(&view, mips - 1, 1)
+            .unwrap();
+        context
+            .clear_render_target_view(&mut backend, &rtv, [1.; 4])
+            .unwrap();
+        assert_eq!(backend.clears.pop(), Some(last.interop_image().id()));
+        let returned = wrapper.unwrap_underlying_resource(&view, queue).unwrap();
+        assert!(returned.same_object(&texture));
+        check(S::COMMON);
+        assert_eq!(
+            context.clear_render_target_view(&mut backend, &rtv, [1.; 4]),
+            Err(Error::INVALID_CALL)
+        );
+        wrapper.return_underlying_resource(&view, &[]).unwrap();
+        wrapper.release_wrapped_resources(None).unwrap();
+        check(S::COMMON);
+        context.flush(&mut backend).unwrap();
+        check(S::COPY_SOURCE);
+        wrapper
+            .acquire_wrapped_resources(&[TextureResource::Texture2D(view.clone())])
+            .unwrap();
+        check(S::RENDER_TARGET);
     }
 }

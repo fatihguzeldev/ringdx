@@ -123,6 +123,41 @@ impl Probe {
         }
         map.unmap().map_err(js)?;
 
+        // D3D11 renders all four samples of the existing D3D12 allocation.
+        // D3D12 resolves that exact allocation after the release reaches Flush.
+        let msaa = native
+            .create_texture_2d([4, 4], PixelFormat::Abgr8888, 4, 1, S::COMMON)
+            .map_err(js)?;
+        let resolved = native
+            .create_render_target(4, 4, PixelFormat::Abgr8888, S::RESOLVE_DEST)
+            .map_err(js)?;
+        let before = (maps()?, renderer.statistics().readbacks);
+        let samples = device
+            .create_wrapped_texture(
+                &msaa,
+                Default::default(),
+                S::RENDER_TARGET,
+                S::RESOLVE_SOURCE,
+            )
+            .map_err(js)?;
+        let rtv = device.create_render_target_view(&samples).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.])
+            .map_err(js)?;
+        device
+            .release_wrapped_resources(Some(&[TextureResource::Texture2D(samples)]))
+            .map_err(js)?;
+        ctx.flush(renderer).map_err(js)?;
+        let mut list = native.create_command_list(0, &allocator).map_err(js)?;
+        list.resolve_subresource(&resolved, &msaa);
+        list.close().map_err(js)?;
+        queue.execute_command_lists(&[&list]).map_err(js)?;
+        native.submit(renderer).map_err(js)?;
+        if before != (maps()?, renderer.statistics().readbacks)
+            || resolved.read_pixels(renderer).await.map_err(js)? != [0, 0, 255, 255].repeat(16)
+        {
+            return Err(js("D3D11On12 four-sample color was lost during resolve"));
+        }
+
         let mut chain = factory
             .create_swap_chain_for_queue(
                 &queue,

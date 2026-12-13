@@ -267,7 +267,8 @@ impl Renderer {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
                 required_features: adapter.features()
-                    & (wgpu::Features::TIMESTAMP_QUERY
+                    & (wgpu::Features::SUBGROUP
+                        | wgpu::Features::TIMESTAMP_QUERY
                         | wgpu::Features::TEXTURE_COMPRESSION_BC
                         | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
                         | wgpu::Features::BGRA8UNORM_STORAGE
@@ -1088,6 +1089,10 @@ impl Render for Renderer {
 
     fn supports_min_max_filtering(&self) -> bool {
         self.tiled_resources_tier() >= 2
+    }
+
+    fn supports_pixel_waves(&self) -> bool {
+        self.features.contains(wgpu::Features::SUBGROUP)
     }
 
     fn supports_color_sample_positions(&self) -> bool {

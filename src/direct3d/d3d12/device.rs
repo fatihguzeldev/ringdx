@@ -222,6 +222,11 @@ impl Device {
     pub fn feature_level(&self) -> Option<u32> {
         self.qualification().feature_level()
     }
+    /// Native fragment subgroups are independent of full shader model qualification.
+    pub fn supports_pixel_waves(&self) -> bool {
+        self.capabilities().pixel_waves
+    }
+
     pub fn shader_model(&self) -> u32 {
         self.qualification().shader_model
     }

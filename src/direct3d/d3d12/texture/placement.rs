@@ -46,7 +46,7 @@ impl Drop for Planes {
 pub(super) struct Placement<'a> {
     pub range: Rc<alias::Placement>,
     pub planes: Rc<Planes>,
-    charge: &'a Rc<AllocationCharge>,
+    pub(super) charge: &'a Rc<AllocationCharge>,
     next: Cell<usize>,
 }
 
@@ -60,13 +60,17 @@ impl Placement<'_> {
         }
         images.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let image = allocate()?;
-        image.set_placement(self.charge);
+        image.set_shared_charge(self.charge);
         images.push(image.clone());
         Ok(image)
     }
 }
 
 impl TextureHeap {
+    pub(crate) fn residency(&self) -> &Rc<AllocationCharge> {
+        &self.charge
+    }
+
     pub(crate) fn validate(size: u64, alignment: u64, flags: u32) -> Result<()> {
         if size == 0
             || !matches!(alignment, 65536 | 4194304)

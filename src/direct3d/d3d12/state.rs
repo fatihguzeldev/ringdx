@@ -176,6 +176,7 @@ impl BackBufferState {
 pub(super) struct Tracking {
     class: Class,
     pub(super) placement: Option<Rc<alias::Placement>>,
+    pub(super) charge: Option<Rc<crate::graphics::AllocationCharge>>,
     pub(super) tiles: Option<crate::graphics::tiled::TileMemory>,
     usage: Rc<Cell<Usage>>,
 }
@@ -189,6 +190,7 @@ impl Tracking {
             class,
             placement: None,
             tiles: None,
+            charge: None,
             usage: Rc::new(Cell::new(Usage {
                 state,
                 ..Default::default()
@@ -205,7 +207,19 @@ impl Tracking {
             usage: state.0.clone(),
             placement: None,
             tiles: None,
+            charge: None,
         }
+    }
+
+    pub(super) fn share_usage(&mut self, other: &Self) {
+        self.usage = other.usage.clone();
+    }
+
+    fn check_resident(&self) -> Result<()> {
+        if self.charge.as_ref().is_some_and(|c| !c.resident()) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
     }
 
     pub(super) fn state(&self) -> ResourceState {
@@ -333,6 +347,7 @@ impl<'a> GroupStates<'a> {
     }
 
     pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
+        resource.check_resident()?;
         if let Some(placement) = &resource.placement {
             self.aliases.access(placement)?;
         }
@@ -365,6 +380,7 @@ impl<'a> GroupStates<'a> {
         transition: Transition,
         lane: u64,
     ) -> Result<()> {
+        resource.check_resident()?;
         if let Some(placement) = &resource.placement {
             self.aliases.access(placement)?;
         }

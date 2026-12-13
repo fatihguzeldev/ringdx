@@ -56,7 +56,7 @@ struct Heap {
     kind: QueryHeapType,
     count: u32,
     results: RefCell<BTreeMap<u32, (QueryType, BufferMemory)>>,
-    _charge: AllocationCharge,
+    charge: Rc<AllocationCharge>,
 }
 
 #[derive(Clone)]
@@ -83,13 +83,17 @@ impl Device {
             kind,
             count,
             results: RefCell::default(),
-            _charge: charge,
+            charge: Rc::new(charge),
         })))
     }
 }
 
 type Key = (usize, u32);
 impl QueryHeap {
+    pub(crate) fn residency(&self) -> &Rc<AllocationCharge> {
+        &self.0.charge
+    }
+
     fn key(&self, index: u32) -> Key {
         (Rc::as_ptr(&self.0) as usize, index)
     }
@@ -225,6 +229,11 @@ impl Operation {
         states: &mut GroupStates<'a>,
         pending: &mut Pending,
     ) -> Result<()> {
+        if let Self::Begin(heap, ..) | Self::End(heap, ..) | Self::Resolve(heap, ..) = self
+            && !heap.residency().resident()
+        {
+            return Err(Error::INVALID_CALL);
+        }
         match self {
             Self::Begin(_, kind, _) => {
                 let supported = match kind {

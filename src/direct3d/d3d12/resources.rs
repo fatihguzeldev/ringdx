@@ -42,6 +42,7 @@ struct Allocation {
     flags: u32,
     largest_view: Cell<u32>,
     memory: BufferMemory,
+    charge: Option<Rc<dxgi::AllocationCharge>>,
     address: u64,
     placements: Option<Rc<super::state::alias::Heap>>,
     mappings: OnceCell<Box<mapping::Mappings>>,
@@ -52,6 +53,10 @@ struct Allocation {
 pub struct BufferHeap(Rc<Allocation>);
 
 impl BufferHeap {
+    pub(crate) fn residency(&self) -> Result<&Rc<dxgi::AllocationCharge>> {
+        self.0.charge.as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
+
     pub fn size(&self) -> u32 {
         self.0.memory.size()
     }
@@ -78,11 +83,7 @@ impl BufferHeap {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.0.tiles.pool(self.size().into(), || {
-            crate::graphics::tiled::TileLease::Buffer {
-                _memory: self.0.memory.clone(),
-            }
-        })
+        self.0.tiles.pool(self.size().into(), self.residency()?)
     }
 
     fn place(
@@ -102,6 +103,7 @@ impl BufferHeap {
         }
         let mut tracking = Tracking::new(self.kind().class(), initial)?;
         self.0.tiles.prepare_placement()?;
+        tracking.charge = self.0.charge.clone();
         tracking.tiles = self.0.memory.tiled_resource().cloned();
         tracking.placement = self
             .0
@@ -227,11 +229,13 @@ impl Device {
             .adapter()
             .charge(self.process(), u64::from(size).next_multiple_of(4))?;
         let memory = BufferMemory::zeroed(size);
-        memory.set_charge(Some(charge));
+        let charge = Rc::new(charge);
+        memory.set_shared_charge(&charge);
         Ok(BufferHeap(Rc::new(Allocation {
             device,
             kind,
             flags,
+            charge: Some(charge),
             largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
@@ -275,6 +279,7 @@ impl Device {
             device: self.owner(),
             kind: HeapType::Default,
             flags: 0,
+            charge: None,
             largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
@@ -366,6 +371,13 @@ impl Device {
 }
 
 impl Buffer {
+    pub(crate) fn committed_charge(&self) -> Result<&Rc<dxgi::AllocationCharge>> {
+        if self.is_placed() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.heap.residency()
+    }
+
     pub fn size(&self) -> u32 {
         self.0.size
     }

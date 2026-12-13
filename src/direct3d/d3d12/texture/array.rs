@@ -184,8 +184,10 @@ impl Device {
                     .create_plane([width, height], format, samples, flags, initial, allocation)?
                     .color;
                 if shape.dimension == 4 && z != 0 {
-                    Rc::get_mut(&mut plane).unwrap().tracking =
-                        planes.last().unwrap().tracking.clone();
+                    Rc::get_mut(&mut plane)
+                        .unwrap()
+                        .tracking
+                        .share_usage(&planes.last().unwrap().tracking);
                 }
                 planes.push(plane);
             }
@@ -202,6 +204,28 @@ impl Device {
 }
 
 impl Texture {
+    pub(crate) fn collect_residency(
+        &self,
+        batch: &mut crate::graphics::ResidencyBatch,
+    ) -> Result<()> {
+        if self.color.tracking.placement.is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let planes = self
+            .storage
+            .as_ref()
+            .map_or(std::slice::from_ref(&self.color), |s| s.planes.as_slice());
+        for plane in planes {
+            let charge = plane
+                .tracking
+                .charge
+                .as_ref()
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            batch.add(charge).ok_or(Error::OUT_OF_MEMORY)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::direct3d::d3d12) fn weak(&self) -> WeakTexture {
         WeakTexture {
             color: Rc::downgrade(&self.color),

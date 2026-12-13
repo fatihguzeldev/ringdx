@@ -189,7 +189,10 @@ impl Resource {
     ) -> Result<()> {
         self.check_access()?;
         let tracking = self.tracking();
-        if !tracking.can_transfer(input) || !tracking.allows(output) {
+        if tracking.charge.as_ref().is_some_and(|c| !c.resident())
+            || !tracking.can_transfer(input)
+            || !tracking.allows(output)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if tracking.ownership().acquired.is_some_and(|id| id != domain) {

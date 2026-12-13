@@ -139,14 +139,15 @@ impl Device {
         };
         let (image, planes) = match allocation {
             Allocation::Placed(p) => {
+                tracking.charge = Some(p.charge.clone());
                 tracking.placement = Some(p.range.clone());
                 (p.image(allocate)?, Some(p.planes.clone()))
             }
             Allocation::Committed => {
                 let image = allocate()?;
-                image.set_charge(Some(
-                    self.dxgi_device().adapter().charge(self.process(), bytes)?,
-                ));
+                let charge = Rc::new(self.dxgi_device().adapter().charge(self.process(), bytes)?);
+                image.set_shared_charge(&charge);
+                tracking.charge = Some(charge);
                 (image, None)
             }
             Allocation::Reserved(memory, subresource, z) => {

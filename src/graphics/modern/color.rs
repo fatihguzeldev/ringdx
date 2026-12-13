@@ -1,0 +1,147 @@
+//! DXGI typeless color families share a canonical backing format across APIs.
+use crate::graphics::{CompressedFormat as Bc, PixelFormat, TypedFormat};
+use TypedFormat::*;
+
+const FAMILIES: &[(u32, &[TypedFormat])] = &[
+    (1, &[Rgba32Float, Rgba32Uint, Rgba32Sint]),
+    (5, &[Rgb32Float, Rgb32Uint, Rgb32Sint]),
+    (
+        9,
+        &[
+            Rgba16Float,
+            Rgba16Unorm,
+            Rgba16Uint,
+            Rgba16Snorm,
+            Rgba16Sint,
+        ],
+    ),
+    (15, &[Rg32Float, Rg32Uint, Rg32Sint]),
+    (23, &[Rgb10A2Unorm, Rgb10A2Uint]),
+    (27, &[Rgba8Uint, Rgba8Snorm, Rgba8Sint]),
+    (33, &[Rg16Float, Rg16Unorm, Rg16Uint, Rg16Snorm, Rg16Sint]),
+    (39, &[R32Float, R32Uint, R32Sint]),
+    (48, &[Rg8Uint, Rg8Snorm, Rg8Sint]),
+    (53, &[R16Float, R16Unorm, R16Uint, R16Snorm, R16Sint]),
+    (60, &[R8Uint, R8Snorm, R8Sint]),
+    (70, &[]),
+    (73, &[]),
+    (76, &[]),
+    (79, &[]),
+    (82, &[]),
+    (90, &[]),
+    (92, &[]),
+    (94, &[]),
+    (97, &[]),
+];
+
+const NON_TYPED_MEMBERS: &[(u32, u32, PixelFormat)] = &[
+    (27, 28, PixelFormat::Abgr8888),
+    (27, 29, PixelFormat::Abgr8888Srgb),
+    (48, 49, PixelFormat::Rg8Unorm),
+    (60, 61, PixelFormat::R8Unorm),
+    (70, 71, PixelFormat::Compressed(Bc::Bc1Unorm)),
+    (70, 72, PixelFormat::Compressed(Bc::Bc1UnormSrgb)),
+    (73, 74, PixelFormat::Compressed(Bc::Bc2Unorm)),
+    (73, 75, PixelFormat::Compressed(Bc::Bc2UnormSrgb)),
+    (76, 77, PixelFormat::Compressed(Bc::Bc3Unorm)),
+    (76, 78, PixelFormat::Compressed(Bc::Bc3UnormSrgb)),
+    (79, 80, PixelFormat::Compressed(Bc::Bc4Unorm)),
+    (79, 81, PixelFormat::Compressed(Bc::Bc4Snorm)),
+    (82, 83, PixelFormat::Compressed(Bc::Bc5Unorm)),
+    (82, 84, PixelFormat::Compressed(Bc::Bc5Snorm)),
+    (90, 87, PixelFormat::Argb8888),
+    (90, 91, PixelFormat::Argb8888Srgb),
+    (92, 88, PixelFormat::Xrgb8888),
+    (92, 93, PixelFormat::Xrgb8888Srgb),
+    (94, 95, PixelFormat::Compressed(Bc::Bc6hUf16)),
+    (94, 96, PixelFormat::Compressed(Bc::Bc6hSf16)),
+    (97, 98, PixelFormat::Compressed(Bc::Bc7Unorm)),
+    (97, 99, PixelFormat::Compressed(Bc::Bc7UnormSrgb)),
+];
+
+#[derive(Clone, Copy)]
+pub(crate) struct ColorFamily {
+    pub id: u32,
+    members: &'static [TypedFormat],
+}
+
+impl ColorFamily {
+    pub(crate) fn from_dxgi(format: u32) -> Option<Self> {
+        FAMILIES
+            .iter()
+            .find_map(|&(id, members)| (id == format).then_some(Self { id, members }))
+    }
+
+    pub(crate) fn for_typed_view(format: u32) -> Option<Self> {
+        if format == Rgb10A2XrBias as u32 {
+            return Self::from_dxgi(23);
+        }
+        let id = NON_TYPED_MEMBERS
+            .iter()
+            .find_map(|&(family, member, _)| (member == format).then_some(family))
+            .or_else(|| {
+                FAMILIES.iter().find_map(|&(id, members)| {
+                    members
+                        .iter()
+                        .any(|&member| member as u32 == format)
+                        .then_some(id)
+                })
+            })?;
+        Self::from_dxgi(id)
+    }
+
+    pub(crate) fn storage_format(self) -> PixelFormat {
+        NON_TYPED_MEMBERS
+            .iter()
+            .find_map(|&(family, _, format)| (family == self.id).then_some(format))
+            .unwrap_or_else(|| PixelFormat::Typed(self.members[0]))
+    }
+
+    pub(crate) fn views(self) -> impl Iterator<Item = PixelFormat> {
+        NON_TYPED_MEMBERS
+            .iter()
+            .filter_map(move |&(id, _, format)| (self.id == id).then_some(format))
+            .chain(self.members.iter().copied().map(PixelFormat::Typed))
+    }
+
+    pub(crate) fn typed_view(self, id: u32) -> Option<PixelFormat> {
+        if let Some(format) = NON_TYPED_MEMBERS
+            .iter()
+            .find_map(|&(family, member, format)| {
+                (family == self.id && member == id).then_some(format)
+            })
+        {
+            return Some(format);
+        }
+        self.members
+            .iter()
+            .find(|&&member| member as u32 == id)
+            .copied()
+            .map(PixelFormat::Typed)
+    }
+
+    pub(crate) fn storage_family(format: PixelFormat) -> Option<u32> {
+        if let PixelFormat::Typed(typed) = format {
+            if typed == Rgb10A2XrBias {
+                return Some(23);
+            }
+            FAMILIES
+                .iter()
+                .find_map(|(id, members)| members.contains(&typed).then_some(*id))
+        } else {
+            NON_TYPED_MEMBERS
+                .iter()
+                .find_map(|&(id, _, member)| (format == member).then_some(id))
+        }
+    }
+
+    pub(crate) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
+        source == dest
+            || source.depth_color_compatible(dest)
+            || Self::storage_family(source).is_some_and(|id| Self::storage_family(dest) == Some(id))
+    }
+
+    pub(crate) fn casts_back_buffer(self) -> bool {
+        matches!(self.id, 23 | 27 | 90)
+    }
+}

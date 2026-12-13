@@ -11,6 +11,7 @@ use std::{ops::Range, rc::Rc};
 
 mod buffer_target;
 mod buffers;
+mod color;
 mod formats;
 pub(crate) mod multisample;
 pub use multisample::SamplePositions;
@@ -19,6 +20,7 @@ pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, gather_format, pixel_form
 mod vertex_format;
 pub(crate) use buffer_target::buffer_clear_ranges;
 pub use buffers::{BufferMemory, WeakBufferMemory};
+pub(crate) use color::ColorFamily;
 pub use vertex_format::PackedVertexFormat;
 pub(crate) use vertex_format::{vertex_component_type, vertex_format_for_dxgi};
 

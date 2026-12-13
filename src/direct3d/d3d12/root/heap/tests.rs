@@ -147,8 +147,11 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
     let a = device
         .create_buffer(HeapType::Upload, 8, ResourceState::GENERIC_READ)
         .unwrap();
+    let placed = device
+        .create_buffer_heap(HeapType::Default, 131072)
+        .unwrap();
     let b = device
-        .create_buffer(HeapType::Default, 8, ResourceState::COMMON)
+        .create_placed_buffer(&placed, 65536, 8, ResourceState::COMMON)
         .unwrap();
     for (index, buffer) in [(3, &a), (3 + 255, &b)] {
         let descriptor = Descriptor::buffer(
@@ -233,6 +236,25 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
         .unwrap()
         .create_table()
         .unwrap();
+    // Gathered bytes are private during the draw. A writable allocation
+    // can share the same heap, but no live counter may alias the source.
+    let destination = device
+        .create_placed_buffer(&placed, 0, 8, ResourceState::COMMON)
+        .unwrap();
+    writes.write_uav(0, Some((&destination, 0..8))).unwrap();
+    let separate = ShaderTable::snapshot(&writes).unwrap();
+    let counted = device
+        .create_compute_pipeline(&crate::test_dxbc::compute_counter_shader(false, false))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let independent = device
+        .create_buffer(HeapType::Default, 8, ResourceState::COMMON)
+        .unwrap();
+    counted
+        .write_uav_with_counter(0, (&independent, 0..8), (&b, 0))
+        .unwrap();
+    let overlap = ShaderTable::snapshot(&counted).unwrap();
     writes.write_uav(0, Some((&b, 0..8))).unwrap();
     let uavs = ShaderTable::snapshot(&writes).unwrap();
     for (stage, usage) in [
@@ -242,13 +264,16 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
     .into_iter()
     .enumerate()
     {
-        assert_eq!(
+        let check = |writes| {
             views[stage].as_ref().unwrap().validate_with_uavs(
                 &mut GroupStates::default(),
                 usage,
-                &uavs,
-            ),
-            Err(Error::UNSUPPORTED)
+                writes,
+            )
+        };
+        assert_eq!(
+            [check(&separate), check(&overlap), check(&uavs)],
+            [Ok(()), Err(Error::UNSUPPORTED), Err(Error::UNSUPPORTED)]
         );
     }
     // The next snapshot must honor volatile writes, even when the heap,

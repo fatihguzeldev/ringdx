@@ -20,12 +20,21 @@ impl Gather {
         read: S,
     ) -> Result<()> {
         for (source, range) in &self.sources {
+            // The dispatch binds a private copy. Only the actual source
+            // interval conflicts with writes, including ranged UAV counters
+            // whose view IDs differ from the underlying allocation.
+            let overlaps = |memory: &BufferMemory, offset: u32, size: u32| {
+                let (heap, base) = memory.view_source().unwrap_or((memory, 0));
+                heap.id() == source.memory().id()
+                    && base + offset < range.end
+                    && range.start < base + offset + size
+            };
             if bindings.writes.iter().flatten().any(|write| {
-                write.buffer.id() == source.memory().id()
+                overlaps(&write.buffer, write.offset, write.size)
                     || write
                         .counter
                         .as_ref()
-                        .is_some_and(|c| c.id() == source.memory().id())
+                        .is_some_and(|c| overlaps(c, 0, c.size()))
             }) {
                 return Err(Error::UNSUPPORTED);
             }

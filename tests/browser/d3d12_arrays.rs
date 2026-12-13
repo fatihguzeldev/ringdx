@@ -178,6 +178,15 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(src, 8, &[0, 32, 64]);
         call!(src, 9, &[0, 0]);
         h.host.words(384, &[1]);
+        // Place one gathered structured SRV and the root UAV in disjoint
+        // halves of a single default heap.
+        let placed = if multiple && input == Structured {
+            h.host
+                .words(744, &[PAGE * 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0]);
+            create!(Heap12, 28, 744)
+        } else {
+            0
+        };
         let second = if multiple {
             // Populate bytes 8..24 on the GPU, before the same list reads
             // them in reverse element order through distant descriptors.
@@ -192,6 +201,8 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 h.host.words(640, &[1, 0, 0, 0]);
                 call!(q, 8, &[buffer, 1, 640, 0, tiles, 1, 0, 644, 0, 0]);
                 buffer
+            } else if placed != 0 {
+                create!(Resource12, 29, placed, u64::from(PAGE), 416, 0x400, 0)
             } else {
                 create!(Resource12, 27, 384, 0, 416, 0x400, 0)
             };
@@ -208,7 +219,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(432, &[dst_size]);
         h.host.words(464, &[if raster { 1 } else { 4 }]);
         let output = if raster { 4u32 } else { 8 };
-        let dst = create!(Resource12, 27, 384, 0, 416, u64::from(output), 0);
+        let dst = if placed != 0 {
+            create!(Resource12, 29, placed, 0, 416, u64::from(output), 0)
+        } else {
+            create!(Resource12, 27, 384, 0, 416, u64::from(output), 0)
+        };
         h.host.words(384, &[3]);
         h.host.words(464, &[0]);
         let result = create!(Resource12, 27, 384, 0, 416, 0x400, 0);

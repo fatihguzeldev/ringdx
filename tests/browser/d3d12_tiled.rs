@@ -4,7 +4,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     if words
         != [
             0x11111111, 0x22222222, 0, 0x22222222, 0x22222222, 0, 0x22222222, 0x11111111,
-            0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222,
+            0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222, 7, 0, 0xff444444, 0x00222222,
         ]
         || renderer.statistics().readbacks != before + 1
     {
@@ -13,7 +13,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 15]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 19]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -32,7 +32,8 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     upload.write(PAGE, &vec![0x22; PAGE as usize])?;
     upload.write(512, bytemuck::cast_slice(&[7u32, 9]))?;
     upload.write(768, bytemuck::cast_slice(&[11u32, 13]))?;
-    let length = 6 * PAGE + 1544;
+    upload.write(63 * 512, &[0x44; 1024])?;
+    let length = 6 * PAGE + 3076;
     let readback = device.create_buffer(HeapType::Readback, length, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut write = device.create_command_list(0, &allocator)?;
@@ -159,6 +160,31 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
         }],
     )?;
     queue.execute_command_lists(&[&read])?;
+    queue.update_tile_mappings(
+        Reserved::Texture(&image),
+        &[(TileCoordinate { x: 1, ..start }, span(1))],
+        None,
+        vec![TileRange {
+            count: 1,
+            kind: TileRangeKind::Null,
+        }],
+    )?;
+    let mut null = device.create_command_list(0, &allocator)?;
+    null.transition_texture(&image, S::COPY_SOURCE, S::COPY_DEST, Transition::Full);
+    null.copy_buffer_texture(&upload, &image, pitch);
+    null.transition_texture(&image, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    null.copy_buffer_texture(
+        &readback,
+        &image,
+        BufferImageCopy {
+            offset: 6 * PAGE + 2048,
+            to_image: false,
+            ..pitch
+        },
+    );
+    check_tile_sampling(device, &mut null, &image, &readback, 6 * PAGE + 2560)?;
+    null.close()?;
+    queue.execute_command_lists(&[&null])?;
     drop((heap, image_heap));
     device.submit(renderer)?;
     let bytes = readback.readback(renderer, 0, length).await?;
@@ -166,8 +192,86 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
         let at = if i < 7 {
             i * PAGE as usize
         } else {
-            6 * PAGE as usize + [512, 516, 1024, 1028, 1032, 1280, 1284, 1536][i - 7]
+            6 * PAGE as usize
+                + [
+                    512, 516, 1024, 1028, 1032, 1280, 1284, 1536, 2048, 2052, 2560, 3072,
+                ][i - 7]
         };
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
     }))
+}
+
+// A tap on the last resident texel must be fully mapped, while a sample
+// halfway across the page edge must include the null tap with weight 1/2.
+fn check_tile_sampling(
+    device: &d3d12::Device,
+    list: &mut d3d12::CommandList,
+    image: &d3d12::Texture,
+    result: &d3d12::Buffer,
+    offset: u32,
+) -> d3d12::Result<()> {
+    use ringdx::graphics::{
+        AddressMode, BufferImageCopy, PixelFormat, Rect,
+        modern::{Filter, SamplerDesc, VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let vertices = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
+    vertices.write(
+        0,
+        bytemuck::cast_slice(&[[-1f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]]),
+    )?;
+    list.transition_texture(
+        image,
+        S::COPY_SOURCE,
+        S::PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    list.set_vertex_buffer(&vertices, 0, 16);
+    for (u, addr) in [(127.5 / 256., offset), (0.5, offset + 512)] {
+        let target = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
+        let table = device
+            .create_graphics_pipeline(
+                &modern_shader_bytes::position_only_vertex_shader(),
+                &modern_shader_bytes::sparse_feedback_pixel_shader(u, 0.),
+                Assembly::Triangles,
+                &[VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                }],
+            )?
+            .create_table()?;
+        let sampler = SamplerDesc {
+            min: Filter::Linear,
+            mag: Filter::Linear,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        };
+        table.pixel().write_texture_srv(4, Some(image))?;
+        table.pixel().write_sampler(2, Some(sampler.into()))?;
+        list.set_render_target(&target);
+        list.set_graphics_table(&table);
+        list.draw_instanced(0..3, 0..1);
+        list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+        list.copy_buffer_texture(
+            result,
+            &target,
+            BufferImageCopy {
+                offset: addr,
+                pitch: 256,
+                region: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1,
+                    bottom: 1,
+                },
+                to_image: false,
+            },
+        );
+    }
+    Ok(())
 }

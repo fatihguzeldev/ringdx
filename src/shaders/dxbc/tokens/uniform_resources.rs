@@ -304,7 +304,9 @@ impl<'a> Dispatch<'a> {
             .iter()
             .find(|operand| value(operand).is_none());
         let Some(next) = next else {
-            let mut rewritten = Vec::with_capacity(self.instruction.len());
+            // Independent texture and sampler selectors can produce 2048
+            // leaves. Patch directly in the bounded output for each one.
+            let at = output.len();
             let mut start = 0;
             for operand in &self.operands {
                 let slot = operand.base.wrapping_add(value(operand).unwrap());
@@ -312,20 +314,19 @@ impl<'a> Dispatch<'a> {
                     .slots
                     .binary_search_by_key(&slot, |&(logical, _)| logical)
                 else {
+                    output.truncate(at);
                     return self.emit_zero(output);
                 };
                 let slot = operand.slots[i].1;
-                rewritten.extend_from_slice(&self.instruction[start..operand.words.start]);
-                rewritten.push(self.instruction[operand.words.start] & !0x01c0_0000);
-                rewritten.extend_from_slice(
-                    &self.instruction[operand.words.start + 1..operand.index_header],
-                );
-                rewritten.push(slot);
+                let token = output.len() + operand.words.start - start;
+                self.append(output, &self.instruction[start..operand.index_header])?;
+                output[token] &= !0x01c0_0000;
+                self.append(output, &[slot])?;
                 start = operand.words.end;
             }
-            rewritten.extend_from_slice(&self.instruction[start..]);
-            rewritten[0] = (rewritten[0] & 0x80ff_ffff) | (rewritten.len() as u32) << 24;
-            return self.append(output, &rewritten);
+            self.append(output, &self.instruction[start..])?;
+            output[at] = (output[at] & 0x80ff_ffff) | ((output.len() - at) as u32) << 24;
+            return Ok(());
         };
         self.append(output, &[0x4c | ((1 + next.relative.len()) as u32) << 24])?;
         self.append(output, next.relative)?;
@@ -362,4 +363,47 @@ impl<'a> Dispatch<'a> {
         output.extend_from_slice(words);
         Ok(())
     }
+}
+
+#[test]
+fn shared_selector_discards_partial_operands_on_an_unmapped_second_slot() {
+    let relative = &[0x0010_000a, 0];
+    let mut dispatch = Dispatch {
+        instruction: &[
+            0x0900_0045,
+            0x0090_7000,
+            2,
+            relative[0],
+            relative[1],
+            0x0090_6000,
+            3,
+            relative[0],
+            relative[1],
+        ],
+        operands: vec![
+            DynamicOperand {
+                words: 1..5,
+                index_header: 2,
+                relative,
+                base: 2,
+                slots: vec![(2, 10)],
+            },
+            DynamicOperand {
+                words: 5..9,
+                index_header: 6,
+                relative,
+                base: 3,
+                slots: vec![(4, 11)],
+            },
+        ],
+        destination: &[],
+        at: 0,
+    };
+    let mut out = vec![0xface];
+    let mut selected = vec![(&relative[..], 0)];
+    dispatch.emit(&mut out, &mut selected).unwrap();
+    assert_eq!(out, [0xface]);
+    dispatch.operands[1].base = 4;
+    dispatch.emit(&mut out, &mut selected).unwrap();
+    assert_eq!(out, [0xface, 0x0500_0045, 0x0010_7000, 10, 0x0010_6000, 11]);
 }

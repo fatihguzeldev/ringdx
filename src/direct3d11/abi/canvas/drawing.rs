@@ -6,6 +6,7 @@ use d2::{
 };
 
 mod bitmap_brush;
+mod gradient_mesh;
 mod ink;
 mod readback;
 mod sprites;
@@ -131,6 +132,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::GradientMesh { factory, .. }
             | Self::Sprites { factory, .. }
             | Self::Ink { factory, .. }
             | Self::InkStyle { factory, .. }
@@ -321,6 +323,7 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::GradientMesh { mesh, .. } => gradient_mesh::call(host, mesh, slot, a),
             Canvas::Sprites { batch, .. } => sprites::call(host, batch, slot, a),
             Canvas::Ink { ink, .. } => self.ink_call(host, ink, slot, a),
             Canvas::InkStyle { style, .. } => ink::style_call(host, style, slot, a),
@@ -1063,6 +1066,7 @@ impl Process {
                 );
             }
             107 => return self.draw_sprites(host, ctx, a),
+            97 | 101 | 103 => return self.context_gradient_mesh(host, target, slot, a),
             95 | 96 | 102 => return self.context_ink(host, target, slot, a),
             92 | 93 => {
                 let out = if slot == 92 { a[2] } else { a[4] };

@@ -205,6 +205,7 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dGradientMesh => const { &[u(1), h(4)] },
             Self::D2dInkStyle => const { &[v(2), v(2), v(2), u(1)] },
             Self::D2dInk => {
                 const {

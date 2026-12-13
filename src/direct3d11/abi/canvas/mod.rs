@@ -77,6 +77,10 @@ pub(super) enum Canvas {
         d3d: super::Device,
         device: d2::Device,
     },
+    GradientMesh {
+        factory: Rc<Canvas>,
+        mesh: d2::gradient_mesh::GradientMesh,
+    },
     Sprites {
         factory: Rc<Canvas>,
         batch: d2::sprites::SpriteBatch,
@@ -202,6 +206,7 @@ impl Canvas {
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::GradientMesh { .. } => I::D2dGradientMesh,
             Self::Sprites { .. } => I::D2dSpriteBatch,
             Self::Ink { .. } => I::D2dInk,
             Self::InkStyle { .. } => I::D2dInkStyle,
@@ -275,6 +280,20 @@ fn words<const N: usize>(host: &impl Host, address: u64) -> Result<[u32; N]> {
 pub(super) fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
     Ok(words(host, address)?.map(f32::from_bits))
 }
+pub(super) fn coons_interior(host: &mut impl Host, words: &[u64]) -> Result<u64> {
+    // The caller can reuse the input locations for output. Read all controls
+    // before validating and publishing the four interior points together.
+    let mut points = [[0.; 2]; 12];
+    for (i, point) in points.iter_mut().enumerate() {
+        *point = floats(host, words[i])?;
+    }
+    let inner = d2::gradient_mesh::coons_interior(points).map(|p| p.map(f32::to_le_bytes));
+    analysis::publish::<4>(
+        host,
+        std::array::from_fn(|i| (words[12 + i], inner[i].as_flattened())),
+    )
+}
+
 pub(super) fn point(bits: u64) -> [f32; 2] {
     [bits as u32, (bits >> 32) as u32].map(f32::from_bits)
 }
@@ -569,6 +588,7 @@ impl Process {
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
+            | Canvas::GradientMesh { .. }
             | Canvas::Sprites { .. }
             | Canvas::Ink { .. }
             | Canvas::InkStyle { .. }

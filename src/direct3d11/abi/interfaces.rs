@@ -152,6 +152,7 @@ interfaces! {
     D2dFactory3 = ("ID2D1Factory3", 0x0869759f_4f00_413f_b03e_2bda45404d0f, 29, D2dFactory2),
     D2dDevice2 = ("ID2D1Device2", 0xa44472e1_8dfb_4e60_8492_6e2861c9ca8b, 15, D2dDevice1),
     D2dDeviceContext2 = ("ID2D1DeviceContext2", 0x394ea6a3_0c34_4321_950b_6ca20f0be6c7, 106, D2dDeviceContext1),
+    D2dGradientMesh = ("ID2D1GradientMesh", 0xf292e401_c050_4cde_83d7_04962d3b23c2, 6, D2dResource),
     D2dInkStyle = ("ID2D1InkStyle", 0xbae8b344_23fc_4071_8cb5_d05d6f073848, 8, D2dResource),
     D2dInk = ("ID2D1Ink", 0xb499923b_7029_478f_a8b3_432c7c5f5312, 14, D2dResource),
     D2dFactory2 = ("ID2D1Factory2", 0x94f81a73_9212_4376_9c58_b16a3a0d3992, 28, D2dFactory1),

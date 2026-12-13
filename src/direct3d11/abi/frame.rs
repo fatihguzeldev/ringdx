@@ -311,6 +311,7 @@ impl DesktopAcquireReply {
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
     D2D1CreateFactory,
+    D2D1GetGradientMeshInteriorPointsFromCoonsPatch,
     D2D1ComputeMaximumScaleFactor,
     D2D1MakeRotateMatrix,
     D2D1MakeSkewMatrix,
@@ -757,6 +758,7 @@ impl Process {
         frame: Frame,
     ) -> Result<Completion> {
         let count = match export {
+            Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch => 16,
             Export::D2D1ComputeMaximumScaleFactor
             | Export::D2D1IsMatrixInvertible
             | Export::D2D1InvertMatrix => 1,
@@ -793,6 +795,9 @@ impl Process {
             Export::D2D1IsMatrixInvertible | Export::D2D1InvertMatrix => {
                 Signature::new(count, ReturnKind::Unsigned)
             }
+            Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch => {
+                Signature::new(count, ReturnKind::Void)
+            }
             Export::D2D1ComputeMaximumScaleFactor => Signature::new(count, ReturnKind::Float),
             _ => Signature::new(count, ReturnKind::HResult),
         };
@@ -826,6 +831,9 @@ impl Process {
                 } else {
                     Ok(0)
                 }
+            }
+            Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch => {
+                super::canvas::coons_interior(host, &words)
             }
             Export::D2D1ComputeMaximumScaleFactor => {
                 let matrix = crate::direct2d::Matrix(super::canvas::floats(host, words[0])?);

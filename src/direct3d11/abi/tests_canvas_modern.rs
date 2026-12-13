@@ -290,3 +290,117 @@ fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
         assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }
+
+#[test]
+fn gradient_mesh_copies_the_tensor_record_and_validates_ranges_before_output() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let mut patch = [0u32; 52];
+        for i in 0..16 {
+            patch[i * 2] = (1. + (i % 4) as f32 * 4.).to_bits();
+            patch[i * 2 + 1] = (1. + (i / 4) as f32 * 3.).to_bits();
+        }
+        for color in patch[32..48].chunks_exact_mut(4) {
+            color.copy_from_slice(&[0.25f32, 0.5, 1., 0.75].map(f32::to_bits));
+        }
+        patch[48..].copy_from_slice(&[1, 2, 0, 0]);
+        let data = patch.map(u32::to_le_bytes);
+        let addr = h.store(224, data.as_flattened());
+        let output = h.store(688, &[0xab; 208]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        drawing(&mut h, &mut p, &mut gpu, ctx, 97, &[addr, 1, out]).unwrap();
+        let mesh = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(mesh).unwrap().interface(),
+            Interface::D2dGradientMesh
+        );
+        h.store(224 + 192, &3u32.to_le_bytes());
+        assert_eq!(
+            drawing(&mut h, &mut p, &mut gpu, ctx, 97, &[addr, 1, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(call!(mesh, 4, &[]), Ok(1));
+        assert_eq!(
+            call!(mesh, 5, &[1, output, 1]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<208>(&h, output).unwrap(), [0xab; 208]);
+        let get = frame(&mut h, 512, &[mesh, 0, output, 1], None);
+        let done = ready(p.invoke_frame(&mut h, &mut gpu, 5, get)).unwrap();
+        assert_eq!(done.value, ReturnValue::HResult(0));
+        assert_eq!(
+            memory::read::<208>(&h, output).unwrap(),
+            data.as_flattened()
+        );
+        call!(mesh, 3, &[out]).unwrap();
+        let owner = memory::pointer(&h, out).unwrap();
+        call!(ctx, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(owner).unwrap().id,
+            h.interface(factory).unwrap().id
+        );
+        drawing(&mut h, &mut p, &mut gpu, ctx, 101, &[mesh, output]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, output).unwrap(),
+            [1f32, 1., 13., 10.].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        drawing(&mut h, &mut p, &mut gpu, ctx, 103, &[mesh]).unwrap();
+        call!(mesh, 2, &[]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].params, [16., 12., -1., 33.]);
+    }
+}
+
+#[test]
+fn coons_export_reads_clockwise_points_before_aliasing_the_four_outputs() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, _, _) = drawable(width);
+        let points = [
+            [0f32, 0.],
+            [1., 0.],
+            [2., 0.],
+            [3., 0.],
+            [3., 1.],
+            [3., 2.],
+            [3., 3.],
+            [2., 3.],
+            [1., 3.],
+            [0., 3.],
+            [0., 2.],
+            [0., 1.],
+        ];
+        let mut words = [0; 16];
+        for (i, point) in points.into_iter().enumerate() {
+            words[i] = h.store(256 + i * 8, point.map(f32::to_le_bytes).as_flattened());
+        }
+        words.copy_within(8..12, 12);
+        let frame = frame(&mut h, 512, &words, None);
+        let done = ready(p.invoke_export(
+            &mut h,
+            &mut gpu,
+            Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch,
+            frame,
+        ))
+        .unwrap();
+        assert_eq!(done.value, ReturnValue::Void);
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 64 } else { 0 }
+        );
+        assert_eq!(
+            memory::read::<32>(&h, words[12]).unwrap(),
+            [1f32, 1., 2., 1., 1., 2., 2., 2.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+    }
+}

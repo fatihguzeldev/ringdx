@@ -3998,8 +3998,8 @@ fn guest_sampled_bindings_keep_native_identity_and_stage_ownership() {
 }
 
 fn frame(host: &mut Guest, stack: usize, args: &[u64], float: Option<usize>) -> Frame {
-    let mut contents = [0; 128];
     let bytes = memory::pointer_bytes(host);
+    let mut contents = vec![0; (args.len() + 1) * bytes];
     if bytes == 4 {
         for (index, value) in args.iter().enumerate() {
             contents[(index + 1) * bytes..][..bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);

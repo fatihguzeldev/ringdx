@@ -23,7 +23,7 @@ mod mapped_guest {
     }
     pub(super) struct Guest {
         pub(super) host: super::super::FeatureLevelGuest,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         src: Rc<Data>,
         result: Rc<Data>,
     }
@@ -74,16 +74,18 @@ mod mapped_guest {
                     interfaces: vec![],
                     window: None,
                 },
-                bytecode: &[],
+                bytecode: vec![],
                 src: Rc::new(Data(RefCell::new(source.to_vec()))),
                 result: Rc::new(Data(RefCell::new(vec![0; result_bytes]))),
             }
         }
 
         // Keep large DXIL containers outside the guest's 2 KiB scratch page.
-        pub(super) fn map_shader(&mut self, bytes: &'static [u8]) -> u64 {
-            self.bytecode = bytes;
-            BYTECODE
+        pub(super) fn map_shader(&mut self, bytes: &[u8]) -> u64 {
+            let offset = self.bytecode.len().next_multiple_of(8);
+            self.bytecode.resize(offset, 0);
+            self.bytecode.extend_from_slice(bytes);
+            BYTECODE + offset as u64
         }
 
         fn shader_bytes(&self, ptr: u64, len: usize) -> Option<&[u8]> {

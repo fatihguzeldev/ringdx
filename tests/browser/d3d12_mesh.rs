@@ -4,8 +4,11 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const MESH: &[u8] = include_bytes!("../support/dxil/triangle.ms.dxil");
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
+    const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
+    const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
+    const RESULT_BYTES: u32 = 1536 + 7 * 256 + 32;
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 1056);
+    let mut h = mapped_guest::Guest::new(&[], RESULT_BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(68)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -57,9 +60,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     );
     let root = create!(RootSignature12, 16, 0, 128, 68);
     let ms = h.map_shader(MESH);
-    let ps = h.host.memory.len() - PIXEL.len();
-    assert!(ps >= 264);
-    h.host.memory[ps..].copy_from_slice(PIXEL);
+    let ps = h.map_shader(PIXEL);
     h.host.memory[96..176].copy_from_slice(bytemuck::cast_slice(&[
         152u64,
         112,
@@ -69,12 +70,22 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         ms,
         MESH.len() as u64,
         2,
-        ps as u64,
+        ps,
         PIXEL.len() as u64,
     ]));
     h.host.words(176, &[10, 3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     h.host.words(224, &[15, 28, 0, 0, 0, 0, 0, 0, 0, 1]);
     let pso = create!(PipelineState12, 47, 96);
+    let child = h.map_shader(CHILD);
+    let amplify = h.map_shader(AMPLIFY);
+    h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
+    h.host.memory[136..152].copy_from_slice(bytemuck::cast_slice(&[child, CHILD.len() as u64]));
+    h.host.memory[264..288].copy_from_slice(bytemuck::cast_slice(&[
+        24,
+        amplify,
+        AMPLIFY.len() as u64,
+    ]));
+    let amplified = create!(PipelineState12, 47, 96);
     h.host.memory[96..].fill(0);
     let queue = create!(CommandQueue12, 8, 128);
     let alloc = create!(CommandAllocator12, 9, 0);
@@ -89,8 +100,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let color = create!(Resource12, 27, 160, 0, 192, 4, 0);
     call!(dev, 20, &[color, 0, rtv]);
     h.host.words(160, &[3]);
-    h.host
-        .words(192, &[1, 0, 0, 0, 1056, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+    h.host.words(
+        192,
+        &[1, 0, 0, 0, RESULT_BYTES, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0],
+    );
     let result = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     h.host
         .words(256, &[0., 0., 8., 8., 0., 1.].map(f32::to_bits));
@@ -103,14 +116,16 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[328..336].copy_from_slice(&color.to_le_bytes());
     h.host.memory[352..360].copy_from_slice(&result.to_le_bytes());
     h.host.memory[400..408].copy_from_slice(&color.to_le_bytes());
-    h.host.words(448, &[0, 0, 0, 8, 1, 1]);
-    for groups in 0..=2 {
+    for (offset, groups, rows) in [(0, 0, 1), (512, 1, 1), (1024, 2, 1), (1536, 2, 8)] {
+        if rows == 8 {
+            call!(list, 25, &[amplified]);
+        }
+        h.host.words(448, &[0, 0, 0, 8, rows, 1]);
         call!(list, 48, &[rtv, 304, 0, 0]);
         call!(list, 79, &[groups, 1, 1]);
         h.host.words(336, &[u32::MAX, 4, 0x800]);
         call!(list, 26, &[1, 320]);
-        h.host
-            .words(360, &[1, 0, groups as u32 * 512, 0, 28, 8, 1, 1, 256]);
+        h.host.words(360, &[1, 0, offset, 0, 28, 8, rows, 1, 256]);
         call!(list, 16, &[352, 0, 0, 0, 400, 448]);
         h.host.words(336, &[u32::MAX, 0x800, 4]);
         call!(list, 26, &[1, 320]);
@@ -139,6 +154,28 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
                 &h.bytes()[at..at + 32]
             )));
         }
+    }
+    // Parent 0 emits a single child. Parent 1 emits two. The top
+    // row separates all three children. In the bottom row parent 1
+    // must overwrite parent 0 at x=2,3. Sibling order at x=4,5 is free.
+    let first = [64u8, 0, 255, 255];
+    let second = [96, 0, 255, 255];
+    let third = [96, 32, 255, 255];
+    let black = [0, 0, 0, 255];
+    let expected = [first, first, second, second, third, third, black, black];
+    let bottom = 1536 + 7 * 256;
+    if h.bytes()[1536..1568] != expected.as_flattened()[..]
+        || h.bytes()[bottom..bottom + 16] != expected.as_flattened()[..16]
+        || !h.bytes()[bottom + 16..bottom + 24]
+            .chunks_exact(4)
+            .all(|pixel| pixel == second || pixel == third)
+        || h.bytes()[bottom + 24..] != expected.as_flattened()[16..24]
+    {
+        return Err(js(format!(
+            "Amplification shader top {:?}, bottom {:?}",
+            &h.bytes()[1536..1568],
+            &h.bytes()[bottom..]
+        )));
     }
     call!(result, 9, &[0, 0]);
     Ok(())

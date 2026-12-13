@@ -35,18 +35,15 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let initial = api::ResourceState(a.u32(1));
+        let layout = resource::layout(&desc);
+        device.validate_reserved_resource(layout, at(48), at(36))?;
         let object = match at(0) {
             1 if heap::buffer(&desc) && a[2] == 0 => {
                 Object::Buffer(device.create_reserved_buffer(at(16), initial, at(48) == 4)?)
             }
             3 | 4 if at(44) == 2 => {
                 resource::validate_clear(host, &desc, a[2])?;
-                Object::Texture(device.create_reserved_texture(
-                    resource::layout(&desc),
-                    at(36),
-                    at(48),
-                    initial,
-                )?)
+                Object::Texture(device.create_reserved_texture(layout, at(36), at(48), initial)?)
             }
             3 | 4 if at(44) == 3 => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_ARGUMENT),

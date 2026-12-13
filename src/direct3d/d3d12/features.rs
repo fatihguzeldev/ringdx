@@ -1,6 +1,6 @@
 //! D3D12 device queries use the capabilities frozen when the device was bound.
 mod qualification;
-use super::{Device, Error, Result};
+use super::{Device, Error, Result, texture::layout::Layout};
 use crate::graphics::{
     PixelFormat, TypedFormat,
     modern::{pixel_format, stages::stream_output_format, vertex_format_for_dxgi},
@@ -18,7 +18,39 @@ fn tiled_flag(caps: &Capabilities, pixel: PixelFormat) -> u32 {
     u32::from(caps.supports_tiled(pixel, 1)) * FORMAT_SUPPORT2_TILED
 }
 
+fn reserved_supported(caps: &Capabilities, layout: Layout, flags: u32, samples: u32) -> bool {
+    let tier = caps.qualification.tiled_resources_tier;
+    match layout.dimension {
+        1 => return tier != 0,
+        3 if tier != 0 => {}
+        4 if tier >= 3 => {}
+        _ => return false,
+    }
+    let format = if flags & 2 != 0 {
+        layout.depth_format()
+    } else {
+        layout.format
+    };
+    pixel_format(format).is_some_and(|pixel| caps.supports_tiled(pixel, samples))
+}
+
 impl Device {
+    /// Public creation must agree with the adapter's published tier. A host
+    /// can also bind an unqualified device for individual capability probes.
+    pub(crate) fn validate_reserved_resource(
+        &self,
+        layout: Layout,
+        flags: u32,
+        samples: u32,
+    ) -> Result<()> {
+        if self.feature_level().is_some()
+            && !reserved_supported(self.capabilities(), layout, flags, samples)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+
     pub fn format_support(&self, format: u32) -> Result<[u32; 2]> {
         self.check_live()?;
         if !valid_format(format) {
@@ -176,9 +208,44 @@ fn tiled_format_support_requires_a_tier_a_renderer_grant_and_a_real_tile_shape()
         }
     }
     let mut caps = Capabilities::query(&Profile);
+    let layout = Layout {
+        dimension: 3,
+        width: 128,
+        height: 128,
+        layers: 1,
+        mips: 1,
+        format: 28,
+    };
+    let buffer = Layout {
+        dimension: 1,
+        format: 0,
+        height: 1,
+        ..layout
+    };
+    let volume = Layout {
+        dimension: 4,
+        ..layout
+    };
     caps.qualification.tiled_resources_tier = 0;
     assert_eq!(tiled_flag(&caps, PixelFormat::Abgr8888), 0);
+    assert!(!reserved_supported(&caps, buffer, 0, 1));
+    assert!(!reserved_supported(&caps, layout, 0, 1));
     caps.qualification.tiled_resources_tier = 2;
+    assert!(reserved_supported(&caps, buffer, 0, 1));
+    assert!(reserved_supported(&caps, layout, 0, 4));
+    assert!(!reserved_supported(
+        &caps,
+        Layout {
+            format: 61,
+            ..layout
+        },
+        0,
+        1
+    ));
+    assert!(!reserved_supported(&caps, layout, 0, 8));
+    assert!(!reserved_supported(&caps, volume, 0, 1));
+    caps.qualification.tiled_resources_tier = 3;
+    assert!(reserved_supported(&caps, volume, 0, 1));
     assert_eq!(tiled_flag(&caps, PixelFormat::Abgr8888), 0x200);
     assert_eq!(tiled_flag(&caps, PixelFormat::R8Unorm), 0);
     assert_eq!(

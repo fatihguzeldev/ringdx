@@ -112,6 +112,9 @@ async function run() {
     }
     if (profiles[0xb100].supported) {
       await check("D3D11.1 guest execution", () => candidate.verify_d3d11_level_11_1_creation());
+      await check("D3D11.1 extended buffer UAVs", () => candidate.verify_d3d11_extended_uav_slots(false));
+      await check("D3D11.1 extended typed UAVs", () => candidate.verify_d3d11_wide_typed_uavs(false, true));
+      await check("D3D11.1 preraster UAVs", () => candidate.verify_d3d11_preraster_texture_uavs());
       await check("D3D11 unprotected video", () => candidate.verify_d3d11_shared_video_planes());
     }
     const level = profiles[0xb100].supported ? 0xb100 : 0xb000;

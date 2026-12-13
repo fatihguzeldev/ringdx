@@ -6,9 +6,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
-    const RESULT_BYTES: u32 = 1536 + 7 * 256 + 32;
+    const RESULT_BYTES: u32 = 4096 + 32;
+    // Count one of two records. With [1,2,1] both groups see x=0.
+    // The second dispatch draws on the right only when issued separately.
+    let arguments = [1u32, 1, 2, 1, 2, 1, 1];
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], RESULT_BYTES as usize);
+    let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&arguments), RESULT_BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(68)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -107,6 +110,20 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         &[1, 0, 0, 0, RESULT_BYTES, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0],
     );
     let result = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
+    h.host.words(160, &[2]);
+    h.host.words(208, &[28]);
+    let upload = create!(Resource12, 27, 160, 0, 192, 0xac3, 0);
+    call!(upload, 8, &[0, 32, 64]);
+    call!(upload, 9, &[0, 0]);
+    h.host.words(160, &[1]);
+    let args = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
+    h.host.words(640, &[12, 1, 672, 0, 0, 0]);
+    h.host.words(672, &[10, 0, 0, 0]);
+    let signature = create!(CommandSignature12, 41, 640, 0);
+    call!(list, 15, &[args, 0, upload, 0, 28]);
+    h.host.memory[328..336].copy_from_slice(&args.to_le_bytes());
+    h.host.words(336, &[u32::MAX, 0x400, 0x200]);
+    call!(list, 26, &[1, 320]);
     h.host
         .words(256, &[0., 0., 8., 8., 0., 1.].map(f32::to_bits));
     h.host.words(288, &[0, 0, 8, 8]);
@@ -118,7 +135,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[328..336].copy_from_slice(&color.to_le_bytes());
     h.host.memory[352..360].copy_from_slice(&result.to_le_bytes());
     h.host.memory[400..408].copy_from_slice(&color.to_le_bytes());
-    for (offset, groups, rows) in [(0, 0, 1), (512, 1, 1), (1024, 2, 1), (1536, 2, 8)] {
+    for (offset, groups, rows) in [
+        (0, 0, 1),
+        (512, 1, 1),
+        (1024, 2, 1),
+        (3584, 1, 1),
+        (4096, 2, 1),
+        (1536, 2, 8),
+    ] {
         if rows == 8 {
             call!(list, 25, &[amplified]);
         }
@@ -128,7 +152,11 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             call!(list, 52, &[visibility, 1, 0]);
             call!(list, 52, &[visibility, 0, 1]);
         }
-        call!(list, 79, &[groups, 1, 1]);
+        match offset {
+            3584 => call!(list, 59, &[signature, 2, args, 4, args, 0]),
+            4096 => call!(list, 59, &[signature, 1, args, 16, 0, 0]),
+            _ => call!(list, 79, &[groups, 1, 1]),
+        };
         if rows == 8 {
             call!(list, 53, &[visibility, 0, 1]);
             call!(list, 53, &[visibility, 1, 0]);
@@ -175,6 +203,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             )));
         }
     }
+    for (offset, direct) in [(3584, 512), (4096, 1024)] {
+        if h.bytes()[offset..offset + 32] != h.bytes()[direct..direct + 32] {
+            return Err(js(format!(
+                "Indirect mesh draw at {offset} produced {:?}",
+                &h.bytes()[offset..offset + 32]
+            )));
+        }
+    }
     // Parent 0 emits a single child. Parent 1 emits two. The top
     // row separates all three children. In the bottom row parent 1
     // must overwrite parent 0 at x=2,3. Sibling order at x=4,5 is free.
@@ -189,12 +225,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         || !h.bytes()[bottom + 16..bottom + 24]
             .chunks_exact(4)
             .all(|pixel| pixel == second || pixel == third)
-        || h.bytes()[bottom + 24..] != expected.as_flattened()[16..24]
+        || h.bytes()[bottom + 24..bottom + 32] != expected.as_flattened()[16..24]
     {
         return Err(js(format!(
             "Amplification shader top {:?}, bottom {:?}",
             &h.bytes()[1536..1568],
-            &h.bytes()[bottom..]
+            &h.bytes()[bottom..bottom + 32]
         )));
     }
     call!(result, 9, &[0, 0]);

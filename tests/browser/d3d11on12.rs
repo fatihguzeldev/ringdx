@@ -4,8 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d::d3d12::{Devices, HeapType, QueueType, ResourceState as S, Transition},
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
-                TextureResource, on12::ResourceFlags,
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, MapMode, TextureResource,
+                on12::ResourceFlags,
             },
             dxgi::{AdapterDesc, Factory, Output, SwapChainDesc, SwapEffect},
             graphics::SignedRect,
@@ -28,9 +28,17 @@ impl Probe {
         source
             .write(0, bytemuck::bytes_of(&[u32::MAX, 0, 1, 1]))
             .map_err(js)?;
-        let args = native
-            .create_buffer(HeapType::Default, 16, S::COMMON)
+        // All three views share one physical buffer. Neither the GPU-written
+        // dispatch arguments nor the atomic destination starts at heap zero.
+        let heap = native
+            .create_buffer_heap(HeapType::Default, 3 * 65536)
             .map_err(js)?;
+        let placed = |base| {
+            native
+                .create_placed_buffer(&heap, base, 16, S::COMMON)
+                .map_err(js)
+        };
+        let args = placed(65536)?;
         let allocator = native
             .create_command_allocator(QueueType::Direct)
             .map_err(js)?;
@@ -40,7 +48,19 @@ impl Probe {
             usage: BufferUsage::Default,
         };
         let result = device
-            .create_storage_buffer(desc, BufferLayout::Structured { stride: 4 }, None)
+            .create_wrapped_buffer(
+                &placed(2 * 65536)?,
+                ResourceFlags {
+                    bind: BufferBind::UNORDERED_ACCESS.0,
+                    misc: 0x40,
+                    stride: 4,
+                    ..Default::default()
+                },
+                S::UNORDERED_ACCESS,
+                S::COMMON,
+            )
+            .map_err(js)?;
+        ctx.update_buffer_with_renderer(renderer, &result, bytemuck::bytes_of(&[0u32, 7, 8, 9]))
             .map_err(js)?;
         let output = device
             .create_buffer_unordered_access_view(&result, 0..1)
@@ -106,20 +126,31 @@ impl Probe {
                 .acquire_wrapped_resources(&[TextureResource::Buffer(indirect.clone())])
                 .map_err(js)?;
             ctx.dispatch_indirect(renderer, indirect, 4).map_err(js)?;
-            device.release_wrapped_resources(None).map_err(js)?;
+            device
+                .release_wrapped_resources(Some(&[TextureResource::Buffer(indirect.clone())]))
+                .map_err(js)?;
             ctx.flush(renderer).map_err(js)?;
         }
+        let copied = device
+            .create_wrapped_buffer(&placed(0)?, Default::default(), S::COPY_DEST, S::COMMON)
+            .map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &copied, &result)
+            .map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &copied)
+            .map_err(js)?;
+        device.release_wrapped_resources(None).map_err(js)?;
+        ctx.flush(renderer).map_err(js)?;
         if before != (maps()?, renderer.statistics().readbacks) {
             return Err(js("On12 read the GPU-produced argument stream"));
         }
-        ctx.copy_buffer_with_renderer(renderer, &staging, &result)
-            .map_err(js)?;
         let map = ctx
             .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
             .await
             .map_err(js)?;
-        if map.bytes().unwrap()[..4] != (10u32 * 13).to_le_bytes() {
-            return Err(js("On12 did not observe both GPU indirect widths"));
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[10u32 * 13, 7, 8, 9]) {
+            return Err(js(
+                "On12 did not preserve placed argument and output ranges",
+            ));
         }
         map.unmap().map_err(js)?;
 

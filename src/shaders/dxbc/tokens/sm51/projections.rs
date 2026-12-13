@@ -60,7 +60,7 @@ impl Usage {
             .declarations
             .get_mut(&(file, id))
             .ok_or_else(|| ShaderError::invalid(at, "SM5.1 undeclared resource"))?;
-        // Check the original ID before adjacent scalar declarations can
+        // Check the original ID before adjacent fixed declarations can
         // share a wider physical range.
         if !(declaration.low..=declaration.high).contains(&index) {
             return Err(ShaderError::invalid(
@@ -87,12 +87,12 @@ impl Usage {
 
     // Only the overflow retry pays for ordering separate declarations by
     // register. A gap or a change of table, space or exact layout ends a run.
-    fn pack_scalars(&self, dynamic: &mut Dynamic, link: &StageLink<'_>, excess: u32) -> u32 {
-        let mut scalars = Vec::new();
+    fn pack_adjacent(&self, dynamic: &mut Dynamic, link: &StageLink<'_>, excess: u32) -> u32 {
+        let mut spans = Vec::new();
         for (&(file, id), d) in &self.declarations {
             if file != File::Srv
-                || d.fixed != 1
-                || d.low != d.high
+                || d.fixed == 0
+                || d.high.checked_sub(d.low) != Some(d.fixed - 1)
                 || d.high == u32::MAX
                 || dynamic.ids.contains(&(file, id))
                 || dynamic.native_srvs.contains(&id)
@@ -104,33 +104,36 @@ impl Usage {
                 visibility,
                 table_end: Some(end),
             } = (link.lookup)(file, d.space, d.low)
-                && d.low <= end
+                && d.high <= end
             {
                 let layout = (visibility, end, d.token, d.layout);
-                scalars.push((d.space, d.low, layout, id));
+                spans.push((d.space, d.low, d.high, layout, id));
             }
         }
-        scalars.sort_unstable();
-        let mut runs: Vec<_> = scalars
-            .chunk_by(|a, b| a.0 == b.0 && a.1 + 1 == b.1 && a.2 == b.2)
-            .filter(|run| run.len() > 2)
+        spans.sort_unstable();
+        let mut runs: Vec<_> = spans
+            .chunk_by(|a, b| a.0 == b.0 && a.2 + 1 == b.1 && a.3 == b.3)
+            .filter_map(|run| {
+                let width = run[run.len() - 1].2 - run[0].1 + 1;
+                (run.len() > 1 && width > 2).then_some((width, run))
+            })
             .collect();
-        runs.sort_unstable_by_key(|run| run.len());
+        runs.sort_unstable_by_key(|&(width, _)| width);
         let mut saved = 0;
-        for run in runs.into_iter().rev() {
-            let bounds = (run[0].1, run[run.len() - 1].1);
+        for (width, run) in runs.into_iter().rev() {
+            let bounds = (run[0].1, run[run.len() - 1].2);
             let status = run
                 .iter()
                 .any(|&(.., id)| dynamic.status_buffers.contains(&id));
             for &(.., id) in run {
-                dynamic.scalars.insert(id, bounds);
+                dynamic.joined_srvs.insert(id, bounds);
                 dynamic.ids.insert((File::Srv, id));
                 dynamic.finite_srvs.insert(id);
                 if status {
                     dynamic.status_buffers.insert(id);
                 }
             }
-            saved += run.len() as u32 - 2;
+            saved += width - 2;
             if saved >= excess {
                 break;
             }
@@ -235,9 +238,23 @@ impl Usage {
         // metadata slot. On the wide layout, pack the fewest eligible ranges
         // needed to fit. Each packed range costs two SRVs.
         let mut needed = reserved[srv].saturating_add(tails[srv] + sampler_arrays.len() as u32);
+        // Keep independently bound views whenever packing the original
+        // ranges alone suffices. Never charge a joined span a second time.
+        if dynamic.pack_srvs
+            && needed > File::Srv.limit() as u32
+            && finite.iter().map(|&(width, _)| width - 2).sum::<u32>()
+                < needed - File::Srv.limit() as u32
+        {
+            let saved = self.pack_adjacent(dynamic, link, needed - File::Srv.limit() as u32);
+            reserved[srv] -= saved;
+            needed -= saved;
+        }
         if needed > File::Srv.limit() as u32 {
             finite.sort_unstable();
             for (width, id) in finite.into_iter().rev() {
+                if dynamic.joined_srvs.contains_key(&id) {
+                    continue;
+                }
                 dynamic.finite_srvs.insert(id);
                 if dynamic.pack_srvs {
                     dynamic.ids.insert((File::Srv, id));
@@ -248,9 +265,6 @@ impl Usage {
                     break;
                 }
             }
-        }
-        if dynamic.pack_srvs && needed > File::Srv.limit() as u32 {
-            reserved[srv] -= self.pack_scalars(dynamic, link, needed - File::Srv.limit() as u32);
         }
         // Two open ranges retain the compact 128 x 16 fallback. A finite
         // wide sampler would multiply every projected texture by up to 2048
@@ -326,6 +340,50 @@ fn scalar_srvs_keep_declared_id_bounds_root_tables_and_strides() {
         }
         words[first_index] = 18; // t18 exists, but belongs to another ID.
         assert!(lower(&words).is_err());
+    }
+}
+
+#[test]
+fn adjacent_fixed_spans_share_slots_without_filling_unreferenced_gaps() {
+    for (width, step) in [(2, 2), (3, 3), (2, 3)] {
+        let mut words = vec![0x0005_0051, 0];
+        for id in 0..65 {
+            let low = 17 + id * step;
+            words.extend([0x0600_00a1, 0x0030_7000, id, low, low + step - 1, 5]);
+        }
+        words.extend([0x0200_0068, 1, 0x0400_009b, 1, 1, 1]);
+        for id in 0..65 {
+            for r in 0..width {
+                words.extend([
+                    0x0600_0079,
+                    0x0010_0012,
+                    0,
+                    0x0020_7e46,
+                    id,
+                    17 + id * step + r,
+                ]);
+            }
+        }
+        words.push(0x0100_003e);
+        words[1] = words.len() as u32;
+        let result = lower_linked(
+            &words,
+            0,
+            &mut StageLink {
+                shared: &mut RegisterLink::layered(),
+                lookup: &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(16 + 65 * step),
+                },
+            },
+        );
+        if width < step {
+            assert!(result.is_err());
+        } else {
+            let (_, regs) = result.unwrap();
+            assert_eq!(regs.buffers.len(), 1);
+            assert_eq!(regs.buffers[0].count, width * 65);
+        }
     }
 }
 

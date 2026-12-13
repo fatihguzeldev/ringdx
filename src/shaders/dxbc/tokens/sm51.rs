@@ -340,7 +340,7 @@ struct Dynamic {
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
     finite_srvs: BTreeSet<u32>,
-    scalars: BTreeMap<u32, (u32, u32)>,
+    joined_srvs: BTreeMap<u32, (u32, u32)>,
     pack_srvs: bool,
     open_srvs: bool,
     widths: [u32; 4],
@@ -506,7 +506,7 @@ fn lower_linked(
                 return Err(ShaderError::unsupported(at, "SM5.1 descriptor range count"));
             }
             if file == File::Srv
-                && let Some(&bounds) = dynamic.scalars.get(&id)
+                && let Some(&bounds) = dynamic.joined_srvs.get(&id)
             {
                 (low, high) = bounds;
                 // All original operands were checked against their own IDs.

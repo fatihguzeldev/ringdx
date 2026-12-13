@@ -303,7 +303,9 @@ pub trait Host {
         false
     }
 
-    /// Optional guest XML streams for Direct2D document creation and serialization.
+    /// Together with image services, providing guest XML streams enables
+    /// Factory6, Device5 and DeviceContext5 for newly created factories.
+    /// A null input stream creates an empty SVG without calling the reader.
     fn d2d_svg_streams(&mut self) -> Option<&mut dyn D2dSvgStreams> {
         None
     }

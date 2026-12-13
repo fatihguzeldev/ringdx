@@ -23,35 +23,24 @@ impl D2dSvgStreams for Guest {
 #[test]
 fn guest_streams_mutate_one_ordered_svg_tree_and_draw_from_immutable_snapshots() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let (mut h, mut p, mut gpu, ctx, target) = drawable_profile(width, true, true);
         let out = h.base + 64;
         let scratch = h.base + 96;
         let xml=br#"<svg><rect id="r" x="1" y="2" width="5" height="3" style="fill:red;stroke:inherit"/></svg>"#;
         let viewport = u64::from(16f32.to_bits()) | (u64::from(12f32.to_bits()) << 32);
         let create = [100, viewport, out];
-        // Keep Context5 private until all attribute overloads are available.
-        let Object::Canvas(value) = p.object(h.interface(ctx).unwrap()).unwrap().clone() else {
-            panic!()
-        };
-        macro_rules! context {
-            ($s:expr,$a:expr) => {{
-                let args = memory::Arguments::new($a);
-                args.count(Interface::D2dDeviceContext5.signature($s).unwrap().args as usize - 1)
-                    .unwrap();
-                p.drawing_call(&mut h, &mut gpu, &value, $s, args)
-            }};
-        }
         macro_rules! call {
             ($o:expr,$s:expr,$a:expr) => {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        assert_eq!(context!(115, &create), Err(NOT_IMPLEMENTED));
+        h.svg_stream = None;
+        assert_eq!(call!(ctx, 115, &create), Err(NOT_IMPLEMENTED));
         h.svg_stream = Some(xml.to_vec());
         let invalid = [100, viewport, 0];
-        assert!(context!(115, &invalid).is_err());
+        assert!(call!(ctx, 115, &invalid).is_err());
         assert_eq!(h.svg_stream.as_deref(), Some(xml.as_slice()));
-        context!(115, &create).unwrap();
+        call!(ctx, 115, &create).unwrap();
         let doc = memory::pointer(&h, out).unwrap();
         assert_eq!(call!(doc, 5, &[scratch]), Ok(scratch));
         assert_eq!(
@@ -75,9 +64,9 @@ fn guest_streams_mutate_one_ordered_svg_tree_and_draw_from_immutable_snapshots()
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
         let draw = [doc];
-        context!(116, &draw).unwrap();
+        call!(ctx, 116, &draw).unwrap();
         call!(rect, 29, &[fill, 0, blue]).unwrap();
-        context!(116, &draw).unwrap();
+        call!(ctx, 116, &draw).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.first().unwrap().color, [1., 0., 0., 1.]);
         assert_eq!(gpu.0.last().unwrap().color, [0., 0., 1., 1.]);
@@ -175,7 +164,7 @@ fn guest_streams_mutate_one_ordered_svg_tree_and_draw_from_immutable_snapshots()
 #[test]
 fn attribute_views_bind_once_follow_live_edits_and_keep_detached_clones_independent() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let (mut h, mut p, mut gpu, ctx, target) = drawable_profile(width, true, true);
         let out = h.base + 64;
         let scratch = h.base + 96;
         h.svg_stream = Some(
@@ -188,17 +177,7 @@ fn attribute_views_bind_once_follow_live_edits_and_keep_detached_clones_independ
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        let Object::Canvas(value) = p.object(h.interface(ctx).unwrap()).unwrap().clone() else {
-            panic!()
-        };
-        p.drawing_call(
-            &mut h,
-            &mut gpu,
-            &value,
-            115,
-            memory::Arguments::new(&[100, viewport, out]),
-        )
-        .unwrap();
+        call!(ctx, 115, &[100, viewport, out]).unwrap();
         let doc = memory::pointer(&h, out).unwrap();
         call!(doc, 7, &[out]).unwrap();
         let root = memory::pointer(&h, out).unwrap();
@@ -238,7 +217,14 @@ fn attribute_views_bind_once_follow_live_edits_and_keep_detached_clones_independ
             Err(Error::INVALID_ARGUMENT)
         );
         call!(poly, 27, &[fill, clone]).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 116, &[doc]).unwrap();
         call!(paint, 8, &[blue]).unwrap();
+        call!(ctx, 116, &[doc]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0[0].color, [1., 0., 0., 1.]);
+        assert!(gpu.0.iter().any(|v| v.color == [0., 0., 1., 1.]));
         call!(path, 31, &[fill, 1, scratch, 16]).unwrap();
         assert_eq!(
             memory::read::<16>(&h, scratch).unwrap(),
@@ -321,6 +307,5 @@ fn attribute_views_bind_once_follow_live_edits_and_keep_detached_clones_independ
             xml.contains("M 2 3L 6 5L 2 3") && xml.contains("stroke-dasharray=\"1 2\""),
             "{xml}"
         );
-        call!(ctx, 74, &[target]).unwrap();
     }
 }

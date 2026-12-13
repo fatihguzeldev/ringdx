@@ -283,7 +283,7 @@ impl Process {
         };
         let factory = Rc::new(Canvas::Drawing(
             d2::Factory::new(kind, host.d2d_desktop_dpi()?)?,
-            DrawingProfile::new(host.d2d_image_services()),
+            DrawingProfile::capture(host),
         ));
         self.drawing_device(
             host,

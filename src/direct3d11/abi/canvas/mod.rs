@@ -54,8 +54,15 @@ pub(super) struct DrawingProfile {
 }
 
 impl DrawingProfile {
-    fn new(images: bool) -> Self {
-        if images {
+    fn capture(host: &mut impl Host) -> Self {
+        let images = host.d2d_image_services();
+        if images && host.d2d_svg_streams().is_some() {
+            Self {
+                factory: I::D2dFactory6,
+                device: I::D2dDevice5,
+                context: I::D2dDeviceContext5,
+            }
+        } else if images {
             Self {
                 factory: I::D2dFactory5,
                 device: I::D2dDevice4,
@@ -423,17 +430,26 @@ impl Process {
     ) -> Result<u64> {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
-        let profile = DrawingProfile::new(!writing && host.d2d_image_services());
-        let primary = if writing {
-            I::WriteFactory8
-        } else {
-            profile.factory
-        };
+        let drawing = (!writing).then(|| DrawingProfile::capture(host));
+        let primary = drawing.map_or(I::WriteFactory8, |profile| profile.factory);
         let Some(requested) = requested.filter(|iid| primary.derives(*iid)) else {
             self.output_optional(host, out, None, I::Unknown)?;
             return Err(NO_INTERFACE);
         };
-        let value = if writing {
+        let value = if let Some(profile) = drawing {
+            if options != 0 && u32::from_le_bytes(memory::read(host, options)?) > 3 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let kind = match kind {
+                0 => d2::FactoryType::SingleThreaded,
+                1 => d2::FactoryType::MultiThreaded,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
+            Rc::new(Canvas::Drawing(
+                d2::Factory::new(kind, host.d2d_desktop_dpi()?)?,
+                profile,
+            ))
+        } else {
             let kind = match kind {
                 0 => dw::FactoryType::Shared,
                 1 => dw::FactoryType::Isolated,
@@ -452,19 +468,6 @@ impl Process {
             } else {
                 create()
             }
-        } else {
-            if options != 0 && u32::from_le_bytes(memory::read(host, options)?) > 3 {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            let kind = match kind {
-                0 => d2::FactoryType::SingleThreaded,
-                1 => d2::FactoryType::MultiThreaded,
-                _ => return Err(Error::INVALID_ARGUMENT),
-            };
-            Rc::new(Canvas::Drawing(
-                d2::Factory::new(kind, host.d2d_desktop_dpi()?)?,
-                profile,
-            ))
         };
         self.output(host, out, Object::Canvas(value), requested)?;
         Ok(0)

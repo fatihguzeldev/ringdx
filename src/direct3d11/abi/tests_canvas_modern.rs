@@ -422,7 +422,7 @@ fn lookup_table_guest_property_retains_native_identity_and_draws_after_release()
 fn factory_captures_image_services_once_for_all_device_and_context_views() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         for enabled in [false, true] {
-            let (mut h, mut p, mut gpu, ctx, _) = drawable_profile(width, enabled);
+            let (mut h, mut p, mut gpu, ctx, _) = drawable_profile(width, enabled, false);
             let out = h.base + 64;
             macro_rules! call {
                 ($o:expr,$s:expr,$a:expr) => {
@@ -506,6 +506,96 @@ fn factory_captures_image_services_once_for_all_device_and_context_views() {
                         Interface::D2dDeviceContext4
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn svg_views_require_both_services_and_preserve_factory_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (images, streams) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (mut h, mut p, mut gpu, ctx, _) = drawable_profile(width, images, streams);
+            let supported = images && streams;
+            let out = h.base + 64;
+            macro_rules! call {
+                ($o:expr,$s:expr,$a:expr) => {
+                    ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+                };
+            }
+            let iid = h.store(128, &Interface::D2dFactory6.iid());
+            let create = frame(&mut h, 512, &[0, iid, 0, out], None);
+            let result =
+                ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateFactory, create))
+                    .unwrap();
+            assert_eq!(
+                result.value,
+                ReturnValue::HResult(if supported { 0 } else { NO_INTERFACE.0 })
+            );
+            let export = memory::pointer(&h, out).unwrap();
+            assert_eq!(export != 0, supported);
+            call!(ctx, 73, &[out]).unwrap();
+            let device = memory::pointer(&h, out).unwrap();
+            call!(ctx, 3, &[out]).unwrap();
+            let factory = memory::pointer(&h, out).unwrap();
+            h.svg_stream = (!streams).then(Vec::new);
+            h.image_services = !images;
+            for (obj, iid) in [
+                (ctx, Interface::D2dDeviceContext5),
+                (device, Interface::D2dDevice5),
+                (factory, Interface::D2dFactory6),
+            ] {
+                let query = h.store(128, &iid.iid());
+                let result = call!(obj, 0, &[query, out]);
+                let view = memory::pointer(&h, out).unwrap();
+                if supported {
+                    result.unwrap();
+                    assert_eq!(h.interface(obj).unwrap().id, h.interface(view).unwrap().id);
+                    assert_eq!(h.interface(view).unwrap().interface(), iid);
+                    call!(view, 2, &[]).unwrap();
+                } else {
+                    assert_eq!(result, Err(NO_INTERFACE));
+                    assert_eq!(view, 0);
+                }
+            }
+            if supported {
+                call!(device, 14, &[out]).unwrap();
+                let dxgi = memory::pointer(&h, out).unwrap();
+                call!(export, 31, &[dxgi, out]).unwrap();
+                let device = memory::pointer(&h, out).unwrap();
+                assert_eq!(
+                    h.interface(device).unwrap().interface(),
+                    Interface::D2dDevice5
+                );
+                call!(device, 19, &[0, out]).unwrap();
+                let context = memory::pointer(&h, out).unwrap();
+                assert_eq!(
+                    h.interface(context).unwrap().interface(),
+                    Interface::D2dDeviceContext5
+                );
+                let viewport = u64::from(16f32.to_bits()) | (u64::from(12f32.to_bits()) << 32);
+                let input = if width == PointerWidth::Bits32 {
+                    frame(
+                        &mut h,
+                        512,
+                        &[context, 0, viewport & 0xffff_ffff, viewport >> 32, out],
+                        None,
+                    )
+                } else {
+                    frame(&mut h, 512, &[context, 0, viewport, out], None)
+                };
+                let result = ready(p.invoke_frame(&mut h, &mut gpu, 115, input)).unwrap();
+                assert_eq!(result.value, ReturnValue::HResult(0));
+                assert_eq!(
+                    result.x86_stack_argument_bytes,
+                    if width == PointerWidth::Bits32 { 20 } else { 0 }
+                );
+                let doc = memory::pointer(&h, out).unwrap();
+                call!(doc, 3, &[out]).unwrap();
+                assert_eq!(memory::pointer(&h, out).unwrap(), export);
+                call!(doc, 7, &[out]).unwrap();
+                let root = memory::pointer(&h, out).unwrap();
+                assert_eq!(call!(root, 6, &[]), Ok(3));
             }
         }
     }

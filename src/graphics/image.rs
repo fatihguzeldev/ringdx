@@ -274,6 +274,17 @@ impl PixelFormat {
             _ => None,
         }
     }
+    /// Scalar comparison SRVs quantize the reference to this UNORM width.
+    /// Floating-point views preserve the reference unchanged.
+    pub(crate) fn comparison_unorm_bits(self) -> Option<u32> {
+        match self {
+            Self::Z16 | Self::Typed(TypedFormat::R16Unorm) => Some(16),
+            Self::Z24S8 => Some(24),
+            Self::Z32Float | Self::Z32FloatS8 | Self::Typed(TypedFormat::R32Float) => Some(0),
+            _ => None,
+        }
+    }
+
     pub const fn is_depth(self) -> bool {
         self.attachment_depth() || self.lockable_plane()
     }

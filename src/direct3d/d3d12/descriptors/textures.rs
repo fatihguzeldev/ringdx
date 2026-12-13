@@ -101,6 +101,7 @@ impl ShaderTable {
             }
         };
         let mut mixed = false;
+        let mut mixed_aspect = false;
         let mut variable_mips = false;
         let mut max_mips = base.levels;
         let mut count = plane_count(base);
@@ -113,8 +114,8 @@ impl ShaderTable {
             variable_mips |= next.levels != base.levels;
             max_mips = max_mips.max(next.levels);
             count += plane_count(next);
-            if next.aspect != base.aspect
-                || texture.sample_count() != samples
+            mixed_aspect |= next.aspect != base.aspect;
+            if texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
                 || ((mixed || variable_mips || next.format != base.format)
                     && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
@@ -124,6 +125,20 @@ impl ShaderTable {
             if oversized {
                 texels += footprint(w, h, next);
             }
+        }
+        if mixed_aspect {
+            // Depth and color planes share the ordinary resource tracker.
+            // A scalar color view can be sampled beside a depth SRV. A
+            // stencil view requires its own tracker and UINT declaration.
+            if !declared.indexed
+                || layers.iter().any(|(_, range)| {
+                    range.aspect == TextureAspect::Stencil
+                        || range.format.comparison_unorm_bits().is_none()
+                })
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            base.aspect = TextureAspect::Depth;
         }
         // Budget a single atlas sheet for views beyond the native layer limit.
         // Equal rectangles must fit whole rows. Mixed placement is determined

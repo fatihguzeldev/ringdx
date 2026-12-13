@@ -1346,6 +1346,28 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         PixelFormat::Z24S8,
         PixelFormat::Z32Float,
     ]));
+    // R16_UNORM and R32_FLOAT expose the same scalar sampling interface
+    // whether the storage is a color target or a depth attachment.
+    for (slot, format) in [(0, TypedFormat::R16Unorm), (128, TypedFormat::R32Float)] {
+        let color = device
+            .create_texture_2d(
+                [1, 1],
+                PixelFormat::Typed(format),
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap();
+        write(slot, &color);
+        let snapshot = table.snapshot().unwrap();
+        let view = snapshot.textures[1].as_ref().unwrap();
+        assert_eq!(view.aspect, crate::graphics::modern::TextureAspect::Depth);
+        assert_eq!(view.levels.len(), 3);
+        assert_eq!(view.levels[1].format(), PixelFormat::Z24S8);
+        write(slot, &depths[if slot == 0 { 0 } else { 2 }]);
+    }
+    write(0, &a);
+    assert!(matches!(table.snapshot(), Err(Error::UNSUPPORTED)));
 }
 
 #[test]

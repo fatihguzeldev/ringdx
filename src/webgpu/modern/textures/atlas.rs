@@ -629,6 +629,15 @@ struct PlaneKey {
 }
 
 impl Plane<'_> {
+    // Indexed comparison tables may combine scalar color and depth SRVs.
+    fn aspect(&self) -> TextureAspect {
+        if self.image.format().attachment_depth() {
+            self.view.aspect
+        } else {
+            TextureAspect::Color
+        }
+    }
+
     fn size(&self) -> (u32, u32) {
         if let Some(tile) = &self.sparse {
             return (
@@ -647,7 +656,7 @@ impl Plane<'_> {
         PlaneKey {
             image: self.image.id(),
             format: self.image.format(),
-            aspect: self.view.aspect,
+            aspect: self.aspect(),
             srgb: self.srgb,
             component: self.component,
             sample: self.sample,
@@ -713,7 +722,7 @@ impl SparseAlias {
         Ok(Some(Self {
             page: memory.id(),
             format,
-            aspect: plane.view.aspect,
+            aspect: plane.aspect(),
             srgb: plane.srgb,
             component: plane.component,
             sample: plane.sample,
@@ -956,7 +965,7 @@ fn border_rows(
         };
         let image = view.levels[plane].format();
         let format = image.sampling_format(true);
-        let bits = super::comparison_precision(view.aspect, image).unwrap_or(0);
+        let bits = image.comparison_unorm_bits().unwrap_or(0);
         let offset = match ranges.entry((format, bits)) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
@@ -1589,7 +1598,7 @@ impl Renderer {
         span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
     ) -> Result<()> {
         let format = plane.image.format();
-        let projection = sparse_projection(format, plane.view.aspect, plane.srgb)
+        let projection = sparse_projection(format, plane.aspect(), plane.srgb)
             .ok_or(RenderError::Unsupported)?;
         let [bytes, samples] = [format.bytes_per_pixel(), plane.image.sample_count()];
         let pipeline = self
@@ -1698,7 +1707,7 @@ impl Renderer {
     fn sampled_atlas_plane(&mut self, plane: &Plane<'_>) -> Result<wgpu::TextureView> {
         let image = plane.image;
         let samples = image.sample_count();
-        if plane.view.aspect == TextureAspect::Color && samples == 1 {
+        if plane.aspect() == TextureAspect::Color && samples == 1 {
             return self.sampled_planes(
                 wgpu::TextureViewDimension::D2,
                 std::slice::from_ref(image),
@@ -1707,6 +1716,7 @@ impl Renderer {
             );
         }
         let single = TextureView {
+            aspect: plane.aspect(),
             levels: Rc::from([image.clone()]),
             layer_mips: None,
             srgb: plane.srgb,

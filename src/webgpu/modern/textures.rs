@@ -866,26 +866,14 @@ fn supports_comparison(view: &TextureView) -> bool {
                 .levels
                 .iter()
                 .take(view.depth_or_array_layers as usize)
-                .all(|image| comparison_precision(view.aspect, image.format()).is_some()))
+                .all(|image| image.format().comparison_unorm_bits().is_some()))
 }
 
 fn comparison_bits(view: &TextureView) -> Option<u32> {
-    comparison_precision(view.aspect, view.levels.first()?.format())
-}
-
-fn comparison_precision(aspect: TextureAspect, format: PixelFormat) -> Option<u32> {
-    match (aspect, format) {
-        (TextureAspect::Depth, PixelFormat::Z16)
-        | (TextureAspect::Color, PixelFormat::Typed(crate::graphics::TypedFormat::R16Unorm)) => {
-            Some(16)
-        }
-        (TextureAspect::Depth, PixelFormat::Z24S8) => Some(24),
-        (TextureAspect::Depth, PixelFormat::Z32Float | PixelFormat::Z32FloatS8)
-        | (TextureAspect::Color, PixelFormat::Typed(crate::graphics::TypedFormat::R32Float)) => {
-            Some(0)
-        }
-        _ => None,
+    if view.aspect == TextureAspect::Stencil {
+        return None;
     }
+    view.levels.first()?.format().comparison_unorm_bits()
 }
 
 fn validate_sample_format(
@@ -1013,12 +1001,18 @@ fn validate_depth_view(
             binding.component == TextureComponent::Float
                 && (!filter || features.contains(wgpu::Features::FLOAT32_FILTERABLE))
         }
-        TextureAspect::Stencil => {
-            binding.component == TextureComponent::Uint && !filter && first.format().has_stencil()
-        }
+        TextureAspect::Stencil => binding.component == TextureComponent::Uint && !filter,
         TextureAspect::Color => false,
     };
-    if !compatible_aspect || !first.format().attachment_depth() {
+    // A mixed indexed view must contain a depth attachment. An all-color
+    // view uses the ordinary color path even if all its formats are scalar.
+    if !compatible_aspect
+        || !view
+            .levels
+            .iter()
+            .take(layers)
+            .any(|image| image.format().attachment_depth())
+    {
         return Err(RenderError::InvalidCall);
     }
     for (subresource, level) in view.levels.iter().enumerate() {
@@ -1031,10 +1025,22 @@ fn validate_depth_view(
         } else {
             first
         };
-        if level.format() != first.format()
-            && (!binding.indexed
-                || !level.format().attachment_depth()
-                || view.aspect == TextureAspect::Stencil && !level.format().has_stencil())
+        let format = level.format();
+        if subresource == 0 || format != first.format() {
+            if format.attachment_depth() {
+                if view.aspect == TextureAspect::Stencil && !format.has_stencil() {
+                    return Err(RenderError::InvalidCall);
+                }
+            } else if binding.indexed
+                && view.aspect == TextureAspect::Depth
+                && format.comparison_unorm_bits().is_some()
+            {
+                validate_sample_format(binding.component, format, filter, features)?;
+            } else {
+                return Err(RenderError::InvalidCall);
+            }
+        }
+        if !binding.indexed && format != first.format()
             || level.sample_count() != samples
             // The atlas checks each variable-length chain against its own base.
             || uniform && (level.format() != base.format()

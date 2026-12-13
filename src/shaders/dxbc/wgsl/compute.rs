@@ -84,11 +84,22 @@ pub(super) fn storage_load(
         }
         if slots & (1u128 << buffer.slot) != 0 {
             let row = source_bits(sources[0], registers);
-            // Homogeneous and structured rows use element indices. A mixed
-            // typed row instead names the byte offset in the physical SRV.
-            let physical = format!(
-                "select(0xffffffffu, {row}.x + {row}.w * max(1u, {row}.z & 31u), {row}.w < {row}.y)"
-            );
+            let (physical, offset) = if buffer.kind == StorageKind::Raw {
+                // Clamp before component routing so a .z selector cannot
+                // read past the final word into a neighboring descriptor.
+                let word = format!("({row}.w >> 2u)");
+                let remaining = format!("{row}.y - min({word}, {row}.y)");
+                (format!("(({row}.x + {word}) << 2u)"), remaining)
+            } else {
+                // Homogeneous and structured rows use element indices. A
+                // mixed typed row instead names a byte in the physical SRV.
+                (
+                    format!(
+                        "select(0xffffffffu, {row}.x + {row}.w * max(1u, {row}.z & 31u), {row}.w < {row}.y)"
+                    ),
+                    offset,
+                )
+            };
             return format!(
                 "select(vec4u(0u), cs_read{binding}({physical}, {offset}, {read}u, {row}.z), {row}.y != 0u).{swizzle}"
             );
@@ -786,7 +797,7 @@ fn emit_access_layout(
     }
     // A linked table can reuse the ordinary per-view decoder. Only a mixed
     // table needs a third metadata word, supplying channels in bits 13..15.
-    let views = !writable && !matches!(kind, StorageKind::Raw);
+    let views = !writable;
     let layout = if views {
         "view".to_owned()
     } else {
@@ -920,21 +931,35 @@ fn emit_access_layout(
     if views {
         // Ordinary calls always pass a literal zero and fold to the native
         // view. The physical byte bounds also guard all indexed accesses.
+        // Raw loads have no byte-offset operand. Use that argument for
+        // the number of words left in the selected descriptor.
+        let ordinary_offset = if kind == StorageKind::Raw {
+            "4u"
+        } else {
+            "offset"
+        };
         writeln!(
             result,
-            "    return cs_read{binding}(address, offset, mask, 0u);
+            "    return cs_read{binding}(address, {ordinary_offset}, mask, 0u);
 }}
 fn cs_read{binding}(address: u32, offset: u32, mask: u32, descriptor: u32) -> {BITS} {{
     let view = select({bounds}.w, descriptor, descriptor != 0u);"
         )
         .unwrap();
-        if matches!(kind, StorageKind::Typed { .. }) {
+        if kind == StorageKind::Raw {
+            writeln!(
+                result,
+                "    let physical = cs_range{binding}(address, 0u);
+    let span = vec2u(physical.x, min(offset, physical.y));"
+            )
+            .unwrap();
+        } else if matches!(kind, StorageKind::Typed { .. }) {
             writeln!(result,"    let channels = select({bounds}.z & 255u, (descriptor >> 13u) & 7u, descriptor != 0u);
     let physical = cs_range{binding}(address, offset);
     let span = vec2u(physical.x, select(0u, channels, physical.y != 0u));").unwrap();
         }
     }
-    if !views || !matches!(kind, StorageKind::Typed { .. }) {
+    if !views || matches!(kind, StorageKind::Structured { .. }) {
         writeln!(result, "    let span = cs_range{binding}(address, offset);").unwrap();
     }
     writeln!(

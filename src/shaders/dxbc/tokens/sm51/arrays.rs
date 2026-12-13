@@ -9,7 +9,7 @@ impl Registers {
         let mask = self
             .1
             .iter()
-            .filter(|a| a.payload && a.kind != StorageKind::Raw)
+            .filter(|a| a.payload)
             .fold(0, |mask, a| mask | (1u128 << (a.slot + 1)));
         if mask == 0 {
             BindingModel::Linked
@@ -37,7 +37,10 @@ impl BufferArray {
     pub(super) fn declare(self, result: &mut Vec<u32>, layout: u32) {
         result.extend([0x0400_00a2, 0x0010_7000, self.slot, 8]);
         let (token, element) = match self.kind {
-            StorageKind::Raw => (0x0400_00a2, 4),
+            StorageKind::Raw => {
+                result.extend([0x0300_00a1, 0x0010_7000, self.slot + 1]);
+                return;
+            }
             StorageKind::Structured { stride } => (0x0400_00a2, stride),
             StorageKind::Typed { .. } => (0x0400_0858, layout),
         };
@@ -159,7 +162,6 @@ impl Load<'_> {
         let token = self.resource[0];
         let meta = self.temps;
         let index = meta + 1;
-        let valid = meta + 2;
         let mut op = |code: u32, operands: &[&[u32]]| {
             let start = body.len();
             body.push(code);
@@ -176,7 +178,7 @@ impl Load<'_> {
             temps: self.temps,
             at,
         }
-        .fetch(&mut op, if raw || query { 0x30 } else { 0x70 }, query)?;
+        .fetch(&mut op, if query { 0x30 } else { 0x70 }, query)?;
         if query {
             if raw {
                 op(41, &[dst, &[Y, meta, IMM, 2]]);
@@ -187,53 +189,21 @@ impl Load<'_> {
         }
         let address = &prefix[d..addr];
         let data = self.array.slot + 1;
-        if !raw {
-            // The linker identifies these payload slots to the decoder.
-            // Pass (base, count, optional layout, logical index) together
-            // so a partial load still checks the original element bounds.
-            op(54, &[&[WRITE | 0x10, index], address]);
-            op(54, &[&[WRITE | 0x80, meta], &[X, index]]);
-            op(
-                opcode | (prefix[0] & 0x8000_0000),
-                &[
-                    &prefix[1..header],
-                    dst,
-                    &[XYZW, meta],
-                    &prefix[addr..],
-                    &[0x0010_7000 | (token & 0xfff), data],
-                ],
-            );
-            return Ok(());
-        }
-        // Raw loads may straddle the end of a view. Check individual
-        // words before reading so a neighboring view cannot leak data.
-        op(85, &[&[WRITE | 0x10, index], address, &[IMM, 2]]);
-        op(30, &[&[WRITE | 0xf0, index, X, index, 0x4002, 0, 1, 2, 3]]);
-        let write = WRITE | 0xf0;
-        op(79, &[&[write, valid, XYZW, index, Y, meta]]);
-        op(30, &[&[write, index, XYZW, index, X, meta]]);
+        // The linker identifies these payload slots to the decoder.
+        // Pass (base, count, optional layout, logical index) together
+        // so a partial load still checks the original element bounds.
+        op(54, &[&[WRITE | 0x10, index], address]);
+        op(54, &[&[WRITE | 0x80, meta], &[X, index]]);
         op(
-            55,
-            &[&[write, index, XYZW, valid, XYZW, index, IMM, u32::MAX]],
+            opcode | (prefix[0] & 0x8000_0000),
+            &[
+                &prefix[1..header],
+                dst,
+                &[XYZW, meta],
+                &prefix[addr..],
+                &[0x0010_7000 | (token & 0xfff), data],
+            ],
         );
-        for lane in 0..4 {
-            if dst[0] & (16 << lane) != 0 {
-                let source = (token >> (4 + lane * 2)) & 3;
-                op(
-                    167,
-                    &[&[
-                        (dst[0] & !0xf0) | (16 << lane),
-                        dst[1],
-                        X | (source << 4),
-                        index,
-                        IMM,
-                        0,
-                        0x0010_7006,
-                        data,
-                    ]],
-                );
-            }
-        }
         Ok(())
     }
 }
@@ -272,7 +242,7 @@ fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
                 table_end: Some(u32::MAX),
             })
             .unwrap();
-        let shader = ComputeShader::parse(&code).unwrap();
+        let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
         let slot = if feedback {
             assert_eq!(regs.projection(File::Srv, 0), Some(126));
             assert_eq!(shader.storage_buffers().len(), 128);

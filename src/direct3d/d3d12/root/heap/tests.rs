@@ -140,6 +140,37 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
         });
         assert_eq!(ids[0], ids[1]);
     }
+    // Two raw words end the first view. A remapped .z must not fetch
+    // the first word of the second view, even with a shared payload.
+    let remapped = Descriptor::buffer(
+        Some(&a),
+        Some(ComponentMapping::new(0x1a82).unwrap()),
+        0,
+        2,
+        0,
+        39,
+        true,
+    )
+    .unwrap();
+    heap.write(3, Rc::new(remapped)).unwrap();
+    let mixed = table.snapshot().unwrap();
+    for stage in mixed.iter().flatten() {
+        let rows = stage.reads[0]
+            .as_ref()
+            .unwrap()
+            .buffer
+            .cpu_contents()
+            .unwrap();
+        assert_eq!(rows.len(), 256 * 12);
+        assert_eq!(
+            &rows[..12],
+            [0u32, 2, 0x0c0a_0000].map(u32::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            &rows[255 * 12..],
+            [2u32, 2, 0].map(u32::to_le_bytes).as_flattened()
+        );
+    }
     let writes = device
         .create_compute_pipeline(&crate::test_dxbc::compute_fill_shader())
         .unwrap()

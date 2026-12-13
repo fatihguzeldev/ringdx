@@ -224,7 +224,15 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 (true, 999_999) => 42, // R32_UINT
                 _ => format,
             };
-            let identity = mixed && slot != 0 || input == Structured && slot == 127;
+            let mapping = if raster && slot == 0 {
+                // Route the first lane from .z, past the two-word view.
+                // The next word in the gathered payload must stay hidden.
+                0x1a82
+            } else if mapped && !(mixed && slot != 0 || input == Structured && slot == 127) {
+                0x1a81
+            } else {
+                0x1688
+            };
             let (stride, count, first) = match input {
                 Raw => (0, 2, 2 * element),
                 Structured => (8, 1, element),
@@ -237,7 +245,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 &[
                     format,
                     1,
-                    if mapped && !identity { 0x1a81 } else { 0x1688 },
+                    mapping,
                     0,
                     first,
                     0,
@@ -277,7 +285,9 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         } else if mapped && input == Structured {
             expected[4..8].copy_from_slice(&[21, 22, 0, 0]);
         }
-        if !raster {
+        if raster {
+            expected[..4].copy_from_slice(&[0, 11, 0, 1]);
+        } else {
             // BUFINFO returns byte lengths for raw views, element counts
             // otherwise, and zero for the null view selected by thread 3.
             for lane in [0, 1, 2, 4, 5] {

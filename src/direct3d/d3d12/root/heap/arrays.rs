@@ -134,7 +134,11 @@ impl Sources {
             return table.bind_buffer_descriptor(
                 slot,
                 self.mapping,
-                if self.format.is_none() { stride } else { 0 },
+                if matches!(array.kind, StorageKind::Structured { .. }) {
+                    stride
+                } else {
+                    0
+                },
                 self.format,
                 Some((buffer, range.clone())),
                 None,
@@ -238,9 +242,6 @@ impl Heap {
             };
             let buffer = buffer.upgrade()?;
             if array.payload {
-                if array.kind == StorageKind::Raw && *mapping != ComponentMapping::default() {
-                    return Err(Error::UNSUPPORTED);
-                }
                 if !sources.mixed {
                     if sources.mapping.is_none() {
                         sources.mapping = Some(*mapping);

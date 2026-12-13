@@ -243,6 +243,30 @@ mod tests {
     }
 
     #[test]
+    fn large_texture_loads_use_one_layered_view_and_one_index_buffer() {
+        use crate::shaders::dxbc::{BindingRange, ComputeShader, RegisterLink, TextureDimension};
+        for end in [1_000_016, u32::MAX] {
+            let mut linker = RegisterLink::default();
+            let (tokens, slots) = linker
+                .shader(fixture!("large_textures.cs"), &|_, _, _| {
+                    BindingRange::Root {
+                        visibility: 0,
+                        table_end: Some(end),
+                    }
+                })
+                .unwrap();
+            let shader = ComputeShader::parse(&tokens).unwrap();
+            assert_eq!(shader.textures().len(), 1);
+            assert_eq!(shader.textures()[0].dimension, TextureDimension::D2Array);
+            let count = if end == u32::MAX { u32::MAX } else { 1_000_000 };
+            assert_eq!(slots.texture_array(0), Some((0, count)));
+            assert_eq!(slots.texture_array(1), Some((0, count)));
+            assert_eq!(shader.storage_buffers().len(), 2);
+            validate(shader.source());
+        }
+    }
+
+    #[test]
     fn lane_dependent_wave_loop_validates_with_group_wide_exit() {
         use crate::shaders::dxbc::{ComputeShader, registers};
         for (bytes, lanes) in [

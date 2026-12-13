@@ -157,7 +157,7 @@ struct Input {
     region: usize,
     offset: u32,
     size: u32,
-    projection: Option<u32>,
+    projection: Option<heap::Projection>,
     array: Option<dxbc::BufferArray>,
 }
 
@@ -194,7 +194,9 @@ impl Pipeline {
             inputs.push(link.input(File::Uav, t.slot, 0)?);
         }
         for t in shader.textures() {
-            inputs.push(link.input(File::Srv, t.slot, 0)?);
+            if link.registers.texture_array(t.slot).is_none() {
+                inputs.push(link.input(File::Srv, t.slot, 0)?);
+            }
         }
         for s in shader.samplers() {
             inputs.push(link.input(File::Sampler, s.slot, 0)?);
@@ -282,7 +284,9 @@ impl Pipeline {
                 }
             }
             for t in textures.iter().filter(|t| t.stage == stage) {
-                inputs.push(link.input(File::Srv, t.slot, 0)?);
+                if link.registers.texture_array(t.slot).is_none() {
+                    inputs.push(link.input(File::Srv, t.slot, 0)?);
+                }
             }
             for s in samplers.iter().filter(|s| s.stage == stage) {
                 inputs.push(link.input(File::Sampler, s.slot, 0)?);
@@ -339,7 +343,10 @@ impl Link<'_> {
             region,
             offset,
             size,
-            projection: self.registers.projection(file, slot),
+            projection: self
+                .registers
+                .projection(file, slot)
+                .map(heap::Projection::Tail),
             array: None,
         })
     }
@@ -361,6 +368,12 @@ impl Link<'_> {
             if array.is_none_or(|a| a.slot == b.slot) {
                 let mut input = self.buffer(b)?;
                 input.array = array;
+                if b.access == StorageAccess::ReadOnly
+                    && let Some((base, count)) = self.registers.texture_array(b.slot)
+                {
+                    debug_assert_eq!(b.slot, base);
+                    input.projection = Some(heap::Projection::Layers(count));
+                }
                 inputs.push(input);
             }
         }

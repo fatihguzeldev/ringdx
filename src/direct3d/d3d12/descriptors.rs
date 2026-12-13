@@ -1,4 +1,5 @@
 mod arrays;
+mod textures;
 use super::{
     Buffer, Error, GraphicsPipeline, HeapType, ResourceState as S, Result, Texture, device::Owner,
     state::GroupStates, texture::Color,
@@ -778,25 +779,7 @@ impl ShaderTable {
             .find(|v| v.stage == stage && v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let (view, retain) = if let Some((t, range)) = texture {
-            if !self.0.device.same_device(&t.color.device)
-                || t.lease.as_ref().is_some_and(|b| !b.shader_input())
-                || t.flags() & 8 != 0
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            let range = t.sample_range(range)?;
-            check_texture(declared, t, range)?;
-            let planes = t.sample_planes(range)?;
-            let view = TextureView {
-                levels: planes.iter().map(|p| p.image.clone()).collect(),
-                aspect: range.aspect,
-                dimension: range.dimension,
-                depth_or_array_layers: range.layers,
-                srgb: t.format().is_srgb(),
-                components: range.components,
-                resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
-                sample_pattern: t.sample_pattern(),
-            };
+            let (view, planes) = self.sampled_planes(declared, t, range)?;
             (Some(view), Some(Retained::Texture(planes)))
         } else {
             (None, None)

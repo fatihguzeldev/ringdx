@@ -41,6 +41,10 @@ pub struct Device(Rc<State>, Rc<Scheduler>);
 pub(super) struct Owner(Rc<State>);
 
 impl Owner {
+    pub(super) fn texture_array_layers(&self) -> u32 {
+        self.0.caps.limits.texture_array_layers
+    }
+
     pub(super) fn buffer_limit(&self) -> u64 {
         self.0.caps.limits.buffer_bytes
     }

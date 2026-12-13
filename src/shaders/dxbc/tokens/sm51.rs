@@ -4,6 +4,7 @@ mod arrays;
 pub(crate) use arrays::BufferArray;
 mod legacy;
 mod projections;
+mod textures;
 use super::{
     CUSTOM_DATA, MAX_CONSTANT_SLOTS, MAX_INSTRUCTIONS, ShaderError, instruction_length,
     raw::{extended_end, operand_end},
@@ -14,6 +15,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
+use textures::TextureArray;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum File {
@@ -44,7 +46,7 @@ impl File {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers([Vec<Register>; 4], Vec<BufferArray>);
+pub(crate) struct Registers([Vec<Register>; 4], Vec<BufferArray>, Vec<TextureArray>);
 
 #[derive(Default, Clone, Copy)]
 struct Register {
@@ -126,6 +128,12 @@ fn standalone(_: File, _: u32, _: u32) -> BindingRange {
     BindingRange::Unlinked
 }
 
+#[derive(Clone, Copy)]
+enum Indexed {
+    Buffer(usize),
+    Texture(TextureArray),
+}
+
 struct Range<'a> {
     file: File,
     space: u32,
@@ -134,7 +142,7 @@ struct Range<'a> {
     declaration: &'a [u32],
     insert: usize,
     used: BTreeMap<u32, u32>,
-    array: Option<usize>,
+    array: Option<Indexed>,
 }
 
 impl Range<'_> {
@@ -283,7 +291,7 @@ struct Dynamic {
 }
 
 impl Dynamic {
-    fn pack_buffer(&self, id: u32, low: u32, high: u32) -> bool {
+    fn pack_srv(&self, id: u32, low: u32, high: u32) -> bool {
         (high == u32::MAX || high.saturating_sub(low) >= File::Srv.limit() as u32)
             && !self.native_srvs.contains(&id)
     }
@@ -316,10 +324,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
                     // Residency feedback needs the original per-view mapping.
-                    if file == File::Srv
-                        && usage.is_some()
-                        && !matches!(opcode, 45 | 121 | 165 | 167)
-                    {
+                    if file == File::Srv && !matches!(opcode, 45 | 121 | 165 | 167) {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
                             return Err(invalid());
@@ -439,15 +444,25 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
-                if arrays::is_buffer(packet[0])
+                if (arrays::is_buffer(packet[0]) || textures::is_2d(packet[0]))
                     && matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low
-                    && dynamic.pack_buffer(id, low, high)
+                    && dynamic.pack_srv(id, low, high)
                 {
                     let slot = registers.0[File::Srv as usize].len() as u32;
                     if slot as usize + 2 > file.limit() {
-                        return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer slots"));
+                        return Err(ShaderError::unsupported(at, "SM5.1 indexed SRV slots"));
+                    }
+                    let count = if projected { u32::MAX } else { high - low + 1 };
+                    registers.set(file, slot, low, space);
+                    registers.set(file, slot + 1, low, space);
+                    if textures::is_2d(packet[0]) {
+                        let array = TextureArray { slot, count };
+                        registers.2.push(array);
+                        range.array = Some(Indexed::Texture(array));
+                        ranges.push(range);
+                        continue;
                     }
                     let kind = match opcode {
                         88 => StorageKind::Typed {
@@ -468,12 +483,10 @@ fn lower_linked(
                     let array = BufferArray {
                         slot,
                         payload: false,
-                        count: if projected { u32::MAX } else { high - low + 1 },
+                        count,
                         kind,
                     };
-                    registers.set(file, slot, low, space);
-                    registers.set(file, slot + 1, low, space);
-                    range.array = Some(registers.1.len());
+                    range.array = Some(Indexed::Buffer(registers.1.len()));
                     registers.1.push(array);
                     ranges.push(range);
                     continue;
@@ -512,7 +525,7 @@ fn lower_linked(
             ranges.push(range);
             continue;
         }
-        if opcode == 104 && !registers.1.is_empty() {
+        if opcode == 104 && (!registers.1.is_empty() || !registers.2.is_empty()) {
             if packet.len() != 2 || packet[1] > 4093 || temps.replace(packet[1]).is_some() {
                 return Err(ShaderError::unsupported(
                     at,
@@ -549,7 +562,22 @@ fn lower_linked(
                 let first = extended_end(packet, pos).ok_or_else(invalid)?;
                 let id = *packet.get(first).ok_or_else(invalid)?;
                 let range = &mut ranges[*ids.get(&(file, id)).ok_or_else(invalid)?];
-                if let Some(index) = range.array {
+                if let Some(Indexed::Texture(array)) = range.array {
+                    if end != length || !selectors.is_empty() {
+                        return Err(invalid());
+                    }
+                    let selector = arrays::Selector {
+                        operand: &packet[pos..end],
+                        low: range.low,
+                        count: array.count,
+                        slot: array.slot,
+                        temps: temps.ok_or_else(invalid)?,
+                        at,
+                    };
+                    textures::load(&mut body, start, selector)?;
+                    continue 'packets;
+                }
+                if let Some(Indexed::Buffer(index)) = range.array {
                     // BUFINFO uses only descriptor counts. Do not gather
                     // payloads until a load also references this range.
                     let array = &mut registers.1[index];
@@ -642,8 +670,12 @@ fn lower_linked(
     for range in &mut ranges {
         result.extend_from_slice(&body[pos..range.insert]);
         pos = range.insert;
-        if let Some(index) = range.array {
-            registers.1[index].declare(&mut result, range.declaration[5]);
+        if let Some(array) = range.array {
+            let layout = range.declaration[5];
+            match array {
+                Indexed::Buffer(index) => registers.1[index].declare(&mut result, layout),
+                Indexed::Texture(texture) => texture.declare(&mut result, layout),
+            }
             continue;
         }
         // A dense declaration is only required for dynamically selected arrays.

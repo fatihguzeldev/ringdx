@@ -2,6 +2,7 @@
 //! identifies a heap generation. Submission retains only its consumed views.
 mod arrays;
 mod clear;
+mod textures;
 use super::super::{
     Buffer, Error, HeapType, Result, ShaderTable, Texture,
     resources::WeakBuffer,
@@ -423,12 +424,18 @@ impl Bound {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Projection {
+    Tail(u32),
+    Layers(u32),
+}
+
 pub(in crate::direct3d::d3d12) struct Link {
     pub(super) table: Rc<Bound>,
     pub(super) offset: u32,
     pub(super) file: File,
     pub(super) slot: u32,
-    pub(super) projection: Option<u32>,
+    pub(super) projection: Option<Projection>,
     pub(super) array: Option<crate::shaders::dxbc::BufferArray>,
 }
 
@@ -473,7 +480,9 @@ impl Link {
                     cache.insert(key, table.array_view(array.slot));
                 }
             }
-        } else if let Some(remaining) = self.projection {
+        } else if let Some(Projection::Layers(count)) = self.projection {
+            heap.bind_texture_array(table, index, self.slot, count)?;
+        } else if let Some(Projection::Tail(remaining)) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live
             // descriptor when a volatile table grows after command recording.

@@ -13,7 +13,7 @@ struct Declaration {
     low: u32,
     high: u32,
     space: u32,
-    buffer: bool,
+    packable: bool,
 }
 
 impl Usage {
@@ -33,7 +33,7 @@ impl Usage {
                 low: packet[3],
                 high: packet[4],
                 space: packet[packet.len() - 1],
-                buffer: arrays::is_buffer(packet[0]),
+                packable: arrays::is_buffer(packet[0]) || textures::is_2d(packet[0]),
             },
         );
         Ok(())
@@ -63,7 +63,7 @@ impl Usage {
                 low,
                 high,
                 space,
-                buffer,
+                packable,
             },
         ) in &self.declarations
         {
@@ -98,9 +98,9 @@ impl Usage {
                     .range((file, id, 0)..=(file, id, u32::MAX))
                     .count();
                 reserved[i] = reserved[i].saturating_add(refs.max(1) as u32);
-            } else if buffer
+            } else if packable
                 && matches!(binding, BindingRange::Root { .. })
-                && dynamic.pack_buffer(id, low, end)
+                && dynamic.pack_srv(id, low, end)
             {
                 reserved[i] = reserved[i].saturating_add(2);
             } else if end == u32::MAX {

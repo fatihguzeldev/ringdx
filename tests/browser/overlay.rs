@@ -245,6 +245,94 @@ impl Probe {
             }
         }
 
+        // A quarter turn turns two side-by-side tiles into a horizontal
+        // seam. Compare nearest ownership and interpolation across it after
+        // releasing the live cache and source before EndDraw.
+        {
+            use std::rc::Rc;
+            struct Wic;
+            impl d2::WicSource for Wic {
+                fn description(&self) -> d2::Result<d2::WicDescription> {
+                    Ok(d2::WicDescription {
+                        size: [4, 2],
+                        format: PixelFormat::Abgr8888,
+                        alpha: d2::AlphaMode::Premultiplied,
+                    })
+                }
+                fn copy_pixels(
+                    &self,
+                    [l, t, r, b]: [u32; 4],
+                    pitch: u32,
+                    data: &mut [u8],
+                ) -> d2::Result<()> {
+                    for y in t..b {
+                        for x in l..r {
+                            let i = ((y - t) * pitch + (x - l) * 4) as usize;
+                            data[i..i + 4].copy_from_slice(&[
+                                (x * 32) as u8,
+                                (y * 64) as u8,
+                                0,
+                                128,
+                            ]);
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            let source = device
+                .create_image_source_from_wic(Rc::new(Wic), d2::ImageLoading::OnDemand, None)
+                .map_err(js)?;
+            source.ensure_cached(Some([0, 0, 2, 2])).map_err(js)?;
+            let view = device
+                .create_transformed_image_source(
+                    &source,
+                    d2::ImageTransform {
+                        orientation: 8,
+                        scale: [2.; 2],
+                        ..Default::default()
+                    },
+                )
+                .map_err(js)?;
+            let image = device
+                .create_bitmap(
+                    [8, 8],
+                    PixelFormat::Abgr8888,
+                    d2::AlphaMode::Premultiplied,
+                    [96.; 2],
+                    None,
+                )
+                .map_err(js)?;
+            let mut context = device.create_render_target(&image).map_err(js)?;
+            context.begin_draw();
+            context.clear([0.; 4]);
+            context.draw_image_source(&view, [0.; 2], None, d2::Interpolation::Nearest);
+            context.draw_image_source(&view, [4., 0.], None, d2::Interpolation::Linear);
+            source.trim_cache(None).map_err(js)?;
+            drop(view);
+            drop(source);
+            context.end_draw(renderer).map_err(js)?;
+            let bytes = image.read_pixels(renderer).await.map_err(js)?;
+            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+                let x = i % 8;
+                let y = i / 8;
+                let expected = if x < 4 {
+                    [(y / 2 * 32) as u8, ((1 - x / 2) * 64) as u8, 0, 128]
+                } else {
+                    [
+                        (y * 16).saturating_sub(8).min(96) as u8,
+                        [64, 48, 16, 0][x - 4],
+                        0,
+                        128,
+                    ]
+                };
+                if pixel.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                    return Err(js(format!(
+                        "WIC rotation ({x},{y}) {pixel:?} expected {expected:?}"
+                    )));
+                }
+            }
+        }
+
         let mut samples = Vec::new();
         for (kind, n) in [(0, 10_000), (1, 1000), (2, 500), (3, 1)] {
             let size = if kind == 3 { [3840, 2160] } else { [512, 512] };

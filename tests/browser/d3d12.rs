@@ -263,6 +263,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/pairs.cs.dxil"),
     include_bytes!("../support/dxil/swizzle.cs.dxil"),
     DXIL_WIDE_BUFFER,
+    DXIL_INDEXED_CB,
     include_bytes!("../support/dxil/wide_bits.cs.dxil"),
     include_bytes!("../support/dxil/wide.cs.dxil"),
     include_bytes!("../support/dxil/wide_div.cs.dxil"),
@@ -293,6 +294,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/lookup.cs.dxil"),
 ];
 const DXIL_WIDE_BUFFER: &[u8] = include_bytes!("../support/dxil/wide_buffer.cs.dxil");
+const DXIL_INDEXED_CB: &[u8] = include_bytes!("../support/dxil/indexed_cb.cs.dxil");
 const WIDE_FACTORS: [[u64; 2]; 4] = [
     [u64::MAX, 0x7fff_ffff_0000_0003],
     [0x8000_0000_0000_0043, 7],
@@ -428,6 +430,20 @@ async fn verify_dxil_control_flow(
             .wrapping_mul(b)
             .wrapping_sub(n);
         expected.extend([r as u32, (r >> 32) as u32]);
+    }
+    // The low bit selects b3 or b4 and the next two select the row.
+    // Each of the eight combinations has a distinct hash of the four input words.
+    for i in 0..8 {
+        let index = (i ^ input[0]) as usize & 7;
+        let pair = WIDE_FACTORS[index >> 1];
+        let a = pair[index & 1];
+        let b = pair[(index & 1) ^ 1];
+        expected.push(
+            a as u32
+                ^ ((a >> 32) as u32).wrapping_mul(3)
+                ^ (b as u32).wrapping_mul(5)
+                ^ ((b >> 32) as u32).wrapping_mul(7),
+        );
     }
     for (i, &word) in input.iter().enumerate() {
         let n = if i == 1 {
@@ -751,10 +767,16 @@ async fn dispatch_dxil_control_flow(
     for (i, (shader, format)) in shaders.enumerate() {
         let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
         let table = device.create_compute_pipeline(shader)?.create_table()?;
-        if shader == DXIL_WIDE_BUFFER {
+        if shader == DXIL_WIDE_BUFFER || shader == DXIL_INDEXED_CB {
             let cb = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
             cb.write(0, bytemuck::cast_slice(&WIDE_FACTORS))?;
             table.write_cbv(0, Some((&cb, 0..256)))?;
+            if shader == DXIL_INDEXED_CB {
+                let cb = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
+                let reversed = WIDE_FACTORS.map(|[a, b]| [b, a]);
+                cb.write(0, bytemuck::cast_slice(&reversed))?;
+                table.write_cbv(1, Some((&cb, 0..256)))?;
+            }
         }
         if let Some(format) = format {
             table.write_typed_srv(0, format, Some((&source, 0..32)))?;

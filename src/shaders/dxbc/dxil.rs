@@ -583,6 +583,19 @@ mod tests {
     }
 
     #[test]
+    fn indexed_cbv_and_row_keep_separate_selectors_and_declared_extents() {
+        use crate::shaders::dxbc::{BindingFile, ComputeShader, registers};
+        let (tokens, slots) = registers(fixture!("indexed_cb.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.constant_buffers().len(), 2);
+        for cb in shader.constant_buffers() {
+            assert_eq!(slots.location(BindingFile::Cbv, cb.slot), (3 + cb.slot, 0));
+            assert_eq!(cb.registers, 4);
+        }
+        validate(shader.source());
+    }
+
+    #[test]
     fn wide_constant_rows_hold_exactly_two_values() {
         use crate::shaders::dxbc::container::Parts;
         let parts = Parts::parse(fixture!("wide_buffer.cs")).unwrap();

@@ -306,6 +306,10 @@ impl Body {
                     Handle { class, index }
                 }
             }
+            (82, "discard", &[condition]) if self.sig.stage == 0 => {
+                self.instruction(13 | 1 << 18, &[], &[condition.mask(at)?])?;
+                return Ok(None);
+            }
             (174..=177, _, _) => {
                 self.write_feedback(op, name, args)?;
                 return Ok(None);

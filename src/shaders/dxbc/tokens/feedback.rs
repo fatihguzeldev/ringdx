@@ -133,6 +133,7 @@ mod tests {
             &include_bytes!("../../../../tests/support/dxil/write_feedback_level.cs.dxil")[..],
             include_bytes!("../../../../tests/support/dxil/write_feedback_grad.cs.dxil"),
             include_bytes!("../../../../tests/support/dxil/write_feedback_array.cs.dxil"),
+            include_bytes!("../../../../tests/support/dxil/write_feedback_anisotropic.cs.dxil"),
         ] {
             let (bytes, _) = registers(bytes).unwrap();
             assert!(ComputeShader::parse(&bytes).is_err());
@@ -142,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn feedback_linked_pixel_implicit_and_bias() {
+    fn feedback_linked_pixel_implicit_bias_and_discard() {
         let (vs, _) = registers(include_bytes!(
             "../../../../tests/support/dxil/passthrough.vs.dxil"
         ))
@@ -152,6 +153,7 @@ mod tests {
         for bytes in [
             &include_bytes!("../../../../tests/support/dxil/write_feedback.ps.dxil")[..],
             include_bytes!("../../../../tests/support/dxil/write_feedback_bias.ps.dxil"),
+            include_bytes!("../../../../tests/support/dxil/write_feedback_discard.ps.dxil"),
         ] {
             let (ps, _) = registers(bytes).unwrap();
             let pixel =

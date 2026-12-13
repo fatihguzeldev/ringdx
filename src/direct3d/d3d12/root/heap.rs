@@ -740,7 +740,27 @@ mod tests {
             (payload.typed_format, payload.offset, payload.size),
             (Some(TypedFormat::Rg8Uint), 2, 2)
         );
-        set(0, Some(&b), TypedFormat::Rg8Uint, 0, 2);
+        // Round down the start of one range and up the end of the
+        // other. Neither logical view includes its neighboring half-word.
+        set(0, Some(&b), TypedFormat::Rg8Uint, 0, 1);
+        let halves = ShaderTable::snapshot(&table).unwrap();
+        assert_eq!(halves.reads[1].as_ref().unwrap().size, 8);
+        let rows = halves.reads[0]
+            .as_ref()
+            .unwrap()
+            .buffer
+            .cpu_contents()
+            .unwrap();
+        assert_eq!(&rows[..8], [0u32, 1].map(u32::to_le_bytes).as_flattened());
+        assert_eq!(
+            &rows[128 * 8..129 * 8],
+            [3u32, 1].map(u32::to_le_bytes).as_flattened()
+        );
+
+        let short = device
+            .create_buffer(HeapType::Default, 6, ResourceState::COMMON)
+            .unwrap();
+        set(128, Some(&short), TypedFormat::Rg8Uint, 2, 1);
         assert!(matches!(
             ShaderTable::snapshot(&table),
             Err(Error::UNSUPPORTED)
@@ -756,6 +776,21 @@ mod tests {
             (payload.typed_format, payload.size),
             (Some(TypedFormat::Rg8Uint), 8)
         );
+        let identity = Descriptor::buffer(
+            Some(&a),
+            Some(ComponentMapping::default()),
+            0,
+            2,
+            0,
+            TypedFormat::Rg8Uint as u32,
+            false,
+        )
+        .unwrap();
+        heap.write(128, Rc::new(identity)).unwrap();
+        assert!(matches!(
+            ShaderTable::snapshot(&table),
+            Err(Error::UNSUPPORTED)
+        ));
         set(128, Some(&a), TypedFormat::Rg16Uint, 0, 2);
         assert!(matches!(
             ShaderTable::snapshot(&table),

@@ -57,7 +57,7 @@ impl Sources {
         Ok(())
     }
 
-    fn bind(self, table: &ShaderTable, array: BufferArray, records: &mut [u8]) -> Result<()> {
+    fn bind(mut self, table: &ShaderTable, array: BufferArray, records: &mut [u8]) -> Result<()> {
         let slot = array.slot + 1;
         // The payload occupies a private, initially unbound slot in
         // this snapshot. All-null arrays need only their zero-count rows.
@@ -98,10 +98,17 @@ impl Sources {
             .try_reserve_exact(self.buffers.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         let mut bytes = 0u32;
-        for (_, range) in &self.buffers {
-            // Bulk GPU copies require word-aligned source and destination.
-            if !range.start.is_multiple_of(4) || !range.end.is_multiple_of(4) {
-                return Err(Error::UNSUPPORTED);
+        for (buffer, range) in &mut self.buffers {
+            // Subword typed views can start or end inside a GPU copy word.
+            // Expand the transfer only within this resource. The original
+            // element counts still bound every indexed load and BUFINFO.
+            if stride < 4 {
+                range.start &= !3;
+                range.end = range
+                    .end
+                    .checked_next_multiple_of(4)
+                    .filter(|end| *end <= buffer.size())
+                    .ok_or(Error::UNSUPPORTED)?;
             }
             starts.push(bytes / stride);
             bytes = bytes

@@ -88,11 +88,7 @@ impl Descriptor {
             (0, 4..=2048, false) if stride.is_multiple_of(4) => (stride, None),
             (39, 0, true) => (4, None),
             (n, 0, false) if n != 0 => {
-                let typed = TypedFormat::BUFFER_VIEWS
-                    .iter()
-                    .map(|&(t, ..)| t)
-                    .find(|t| *t as u32 == n)
-                    .ok_or(Error::UNSUPPORTED)?;
+                let typed = TypedFormat::buffer_format(n).ok_or(Error::UNSUPPORTED)?;
                 if write && !typed.buffer_view().is_some_and(|layout| layout.writable()) {
                     return Err(Error::UNSUPPORTED);
                 }
@@ -504,6 +500,133 @@ mod tests {
             .enum_adapter(0)
             .unwrap();
         Devices::default().create(1, adapter, gpu).unwrap()
+    }
+
+    #[test]
+    fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
+        use crate::direct3d::d3d12::{BufferLease, state::GroupStates};
+        use crate::shaders::dxbc::{BindingRange, RegisterLink};
+        use std::task::{Context, Poll, Waker};
+        struct Upload;
+        impl BufferLease for Upload {
+            fn read(&self, start: u32, bytes: &mut [u8]) -> Result<()> {
+                assert_eq!((start, bytes.len()), (16, 24));
+                bytes.fill(0xa5);
+                Ok(())
+            }
+            fn write(&self, _: u32, _: &[u8]) -> Result<()> {
+                unreachable!()
+            }
+        }
+        let mut gpu = Gpu::default();
+        let device = device(&gpu);
+        let shader = crate::test_dxbc::compute_large_srv_array(false, 1_000_000);
+        let (code, regs) = RegisterLink::default()
+            .shader(&shader, &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            })
+            .unwrap();
+        let table = device
+            .compile_compute(&code)
+            .unwrap()
+            .create_table()
+            .unwrap();
+        let heap = Heap::new(false, 1_000_000, None).unwrap();
+        table.link(Link {
+            table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+            offset: 0,
+            file: File::Srv,
+            slot: 0,
+            projection: None,
+            array: Some(regs.buffer_array(0).unwrap()),
+        });
+        let placed = device.create_buffer_heap(HeapType::Upload, 131072).unwrap();
+        let a = device
+            .create_placed_buffer(&placed, 65536, 64, ResourceState::GENERIC_READ)
+            .unwrap();
+        let Poll::Ready(Ok(_map)) = std::pin::pin!(a.map(&mut gpu, Some(0..0), Rc::new(Upload)))
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("upload map");
+        };
+        let b = device
+            .create_buffer(HeapType::Default, 64, ResourceState::COMMON)
+            .unwrap();
+        let descriptor = |buffer, first| {
+            Rc::new(
+                Descriptor::buffer(
+                    buffer,
+                    Some(ComponentMapping::default()),
+                    first,
+                    1,
+                    8,
+                    0,
+                    false,
+                )
+                .unwrap(),
+            )
+        };
+        heap.write(0, descriptor(Some(&a), 2)).unwrap();
+        heap.write(127, descriptor(Some(&b), 4)).unwrap();
+        heap.write(128, descriptor(Some(&a), 4)).unwrap();
+        heap.write(999_998, descriptor(None, 0)).unwrap();
+        heap.write(999_999, descriptor(Some(&b), 2)).unwrap();
+        let rows = || {
+            let views = ShaderTable::snapshot(&table).unwrap();
+            let mut states = GroupStates::default();
+            views
+                .validate(&mut states, ResourceState::NON_PIXEL_SHADER_RESOURCE)
+                .unwrap();
+            states.uploads.capture().unwrap();
+            let data = views.reads[0]
+                .as_ref()
+                .unwrap()
+                .buffer
+                .cpu_contents()
+                .unwrap();
+            (data, views.reads[1].as_ref().unwrap().size)
+        };
+        let (first, size) = rows();
+        let data = a.memory().cpu_contents().unwrap();
+        assert_eq!(&data[65536 + 16..65536 + 40], &[0xa5; 24]);
+        assert_eq!(size, 48);
+        assert_eq!(first.len(), 8_000_000);
+        assert_eq!(
+            &first[127 * 8..129 * 8],
+            [5u32, 1, 2, 1].map(u32::to_le_bytes).as_flattened()
+        );
+        heap.write(999_999, descriptor(None, 0)).unwrap();
+        let (next, size) = rows();
+        assert_eq!(size, 32);
+        assert_eq!(&next[999_998 * 8..], &[0; 16]);
+        assert_eq!(
+            &first[999_998 * 8..],
+            [0u32, 0, 3, 1].map(u32::to_le_bytes).as_flattened()
+        );
+        heap.write(127, descriptor(None, 0)).unwrap();
+        let (single, size) = rows();
+        assert_eq!(size, 24);
+        assert_eq!(
+            &single[128 * 8..129 * 8],
+            [2u32, 1].map(u32::to_le_bytes).as_flattened()
+        );
+
+        // Materialization must not hide simultaneous UAV use of a source.
+        heap.write(127, descriptor(Some(&b), 4)).unwrap();
+        table.write_uav(0, Some((&b, 0..64))).unwrap();
+        let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.set_compute_table(&table);
+        list.dispatch([1; 3]);
+        list.close().unwrap();
+        let queue = device
+            .create_command_queue(QueueType::Direct, 0, 0)
+            .unwrap();
+        queue.execute_command_lists(&[&list]).unwrap();
+        assert_eq!(device.submit(&mut gpu), Err(Error::UNSUPPORTED));
+        assert_eq!(gpu.0, 0);
     }
 
     #[test]

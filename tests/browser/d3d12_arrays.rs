@@ -55,7 +55,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             })
         }
     }
-    for raw in [false, true] {
+    for (raw, multiple) in [(false, false), (true, false), (false, true)] {
         let before = renderer.statistics().readbacks;
         let mut h = Guest {
             host: super::FeatureLevelGuest {
@@ -157,6 +157,18 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(src, 8, &[0, 32, 64]);
         call!(src, 9, &[0, 0]);
         h.host.words(384, &[1]);
+        let second = if multiple {
+            // Populate bytes 8..24 on the GPU, before the same list reads
+            // them in reverse element order through distant descriptors.
+            let second = create!(Resource12, 27, 384, 0, 416, 0x400, 0);
+            call!(list, 15, &[second, 8, src, 0, 16]);
+            h.host.memory[520..528].copy_from_slice(&second.to_le_bytes());
+            h.host.words(528, &[u32::MAX, 0x400, 0x40]);
+            call!(list, 26, &[1, 512]);
+            second
+        } else {
+            src
+        };
         h.host.words(432, &[96]);
         h.host.words(464, &[4]);
         let dst = create!(Resource12, 27, 384, 0, 416, 8, 0);
@@ -176,6 +188,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(list, 15, &[result, 0, dst, 0, 96]);
         call!(list, 9, &[]);
         for (slot, element) in [(0, 0), (127, 1), (128, 2), (999_998, 0), (999_999, 3)] {
+            let (buffer, element) = match slot {
+                999_998 => (0, 0),
+                127 if multiple => (second, 2),
+                999_999 if multiple => (second, 1),
+                _ => (src, element),
+            };
             let (format, stride, words) = if raw { (39, 0, 2) } else { (0, 8, 1) };
             h.host.words(
                 560,
@@ -191,20 +209,22 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                     u32::from(raw),
                 ],
             );
-            let buffer = if slot == 999_998 { 0 } else { src };
             call!(dev, 18, &[buffer, 560, cpu + slot * step]);
         }
         h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
         call!(q, 10, &[1, 608]);
         call!(result, 8, &[0, 0, 64]);
-        let expected: [u32; 24] = [
+        let mut expected: [u32; 24] = [
             11, 12, 0, 0, 21, 22, 0, 0, 31, 32, 0, 0, 0, 0, 0, 0, 41, 42, 0, 0, 31, 32, 0, 0,
         ];
+        if multiple {
+            expected[16..18].copy_from_slice(&[11, 12]);
+        }
         if h.result.0.borrow().as_slice() != bytemuck::cast_slice::<u32, u8>(&expected)
             || renderer.statistics().readbacks != before + 1
         {
             return Err(js(format!(
-                "Large descriptor table raw={raw} returned {:?}",
+                "Large descriptor table raw={raw} multiple={multiple} returned {:?}",
                 h.result.0.borrow()
             )));
         }

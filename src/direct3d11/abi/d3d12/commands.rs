@@ -192,6 +192,13 @@ impl Process {
                 list.reset(&self.allocator12(h, a[0])?.value)?;
                 *state = initial;
             }
+            11 => match self.initial_pipeline12(h, &child.device, list.kind(), a[0]) {
+                Ok(initial) => {
+                    list.clear_state();
+                    *state = initial;
+                }
+                Err(error) => list.defer_error(api::Error(error.0)),
+            },
             12 => list.draw_instanced(interval(a.u32(2), a.u32(0))?, interval(a.u32(3), a.u32(1))?),
             13 => list.draw_indexed_instanced(
                 interval(a.u32(2), a.u32(0))?,

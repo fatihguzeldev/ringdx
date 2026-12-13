@@ -355,6 +355,13 @@ pub(super) struct Graphics<'a> {
 }
 
 impl<'a> Graphics<'a> {
+    pub(super) fn cleared() -> Self {
+        Self {
+            blend: Some([0.; 4]),
+            ..Self::default()
+        }
+    }
+
     pub fn bind(
         &mut self,
         binding: &'a Binding,

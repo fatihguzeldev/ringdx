@@ -139,6 +139,8 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
         let allocator = create!(9, &[0, allocator_iid, out]);
         let list = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
         ready(p.invoke(&mut h, &mut Backend, list, 30, &[root])).unwrap();
+        ready(p.invoke(&mut h, &mut Backend, list, 11, &[pipeline])).unwrap();
+        ready(p.invoke(&mut h, &mut Backend, list, 30, &[root])).unwrap();
         let dispatch = frame(&mut h, 512, &[list, 2, 1, 1], None);
         let done = ready(p.invoke_frame(&mut h, &mut Backend, 79, dispatch)).unwrap();
         assert_eq!(
@@ -146,6 +148,16 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
             if width == PointerWidth::Bits32 { 16 } else { 0 }
         );
         ready(p.invoke(&mut h, &mut Backend, list, 9, &[])).unwrap();
+
+        // ClearState optionally restores the PSO, never the root arguments.
+        let cleared = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
+        ready(p.invoke(&mut h, &mut Backend, cleared, 30, &[root])).unwrap();
+        ready(p.invoke(&mut h, &mut Backend, cleared, 11, &[pipeline])).unwrap();
+        ready(p.invoke(&mut h, &mut Backend, cleared, 79, &[1, 1, 1])).unwrap();
+        assert_eq!(
+            ready(p.invoke(&mut h, &mut Backend, cleared, 9, &[])),
+            Err(Error::INVALID_ARGUMENT)
+        );
 
         // Buffer and signature are valid. Only the pipeline family is wrong.
         let signature_iid = h.store(320, &Interface::CommandSignature12.iid());

@@ -122,6 +122,7 @@ impl Resource {
 pub(super) enum Command {
     Query(super::queries::Operation),
     Bundle(Rc<Stream>),
+    ClearState,
     Graphics(super::draw::Binding),
     Draw(super::draw::Draw),
     Indirect(super::indirect::Indirect),
@@ -247,6 +248,14 @@ impl CommandList {
         } else {
             Err(Error::INVALID_ARGUMENT)
         }
+    }
+
+    pub fn clear_state(&mut self) {
+        self.record(match self.kind() {
+            QueueType::Direct | QueueType::Compute => Ok(Command::ClearState),
+            QueueType::Bundle => Err(Error::FAIL),
+            QueueType::Copy => Err(Error::INVALID_ARGUMENT),
+        });
     }
 
     pub fn execute_bundle(&mut self, bundle: &CommandList) {

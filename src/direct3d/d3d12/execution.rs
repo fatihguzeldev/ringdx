@@ -126,6 +126,12 @@ impl Group {
             let mut bindings = Bindings::default();
             for command in &stream.commands {
                 match command {
+                    Command::ClearState => {
+                        // Active BeginQuery/EndQuery pairs survive a binding reset.
+                        bindings.compute = None;
+                        bindings.graphics = Graphics::cleared();
+                        bindings.queries.predicate = None;
+                    }
                     Command::Compute(_) => {
                         bindings.compute = tables.next();
                         bindings.graphics.pipeline = None;
@@ -187,7 +193,9 @@ impl Command {
         pending: &mut super::queries::Pending,
     ) -> Result<()> {
         match self {
-            Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::ClearState | Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => {
+                unreachable!()
+            }
             Self::Query(operation) => operation.validate(renderer, states, pending),
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
@@ -311,7 +319,9 @@ impl Command {
         deliver: &mut impl FnMut(BlitCompletion),
     ) -> Result<()> {
         match self {
-            Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::ClearState | Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => {
+                unreachable!()
+            }
             Self::Query(operation) => operation.encode(renderer, &mut bindings.queries, deliver)?,
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}

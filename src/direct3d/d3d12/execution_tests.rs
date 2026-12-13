@@ -523,6 +523,34 @@ fn bundle_state_flows_in_both_directions_and_retains_accepted_generations() {
 }
 
 #[test]
+fn clear_state_drops_draw_bindings_and_fails_bundle_close() {
+    let (mut gpu, device, direct) = setup();
+    let allocator = device.create_command_allocator(QueueType::Bundle).unwrap();
+    let mut bundle = device.create_command_list(0, &allocator).unwrap();
+    bundle.clear_state();
+    assert_eq!(bundle.close(), Err(Error::FAIL));
+
+    let target = device
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .unwrap();
+    let mut list = device.create_command_list(0, &direct).unwrap();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.draw_instanced(0..3, 0..1);
+    list.clear_state();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.draw_instanced(0..3, 0..1);
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert!(gpu.draws.is_empty());
+}
+
+#[test]
 fn split_barrier_cannot_be_ended_by_another_direct_queue() {
     let (mut gpu, device, allocator) = setup();
     let first = device

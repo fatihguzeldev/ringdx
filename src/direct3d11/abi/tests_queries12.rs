@@ -101,6 +101,7 @@ fn guest_queries_validate_pairs_resolve_and_reissue_timestamp_generations() {
         let timing = make!(39, &[query_desc, hiid, out]);
         call!(list, 52, &[occlusion, 0, 0]).unwrap();
         call!(list, 52, &[occlusion, 1, 1]).unwrap();
+        call!(list, 11, &[0]).unwrap();
         call!(list, 53, &[occlusion, 0, 0]).unwrap();
         call!(list, 53, &[occlusion, 1, 1]).unwrap();
         call!(list, 54, &[occlusion, 0, 0, 1, b, 0]).unwrap();

@@ -27,6 +27,7 @@ pub(super) enum Value {
         float: bool,
     },
     Vertex {
+        file: u32,
         vertex: u32,
         index: u32,
         lane: u32,
@@ -141,18 +142,19 @@ impl Value {
             Self::Predicate(index) => words.extend([0x0010_000a, index]),
             Self::Constant(bits, _) => words.extend([0x4001, bits]),
             Self::Vertex {
+                file,
                 vertex,
                 index,
                 lane,
                 ..
             } => {
-                words.extend([0x0020_100a | lane << 4, vertex, index]);
+                words.extend([0x0020_000a | file << 12 | lane << 4, vertex, index]);
             }
             Self::Scalar {
                 file, index, lane, ..
             } => {
                 let operand = file << 12 | lane << 4 | 10;
-                if matches!(file, 32..=34 | 36) {
+                if matches!(file, 28 | 32..=34 | 36) {
                     words.push(operand);
                 } else {
                     words.extend([operand | 1 << 20, index]);

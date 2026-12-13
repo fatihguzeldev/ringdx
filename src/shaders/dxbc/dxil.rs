@@ -4,6 +4,7 @@ mod bitcode;
 mod declarations;
 mod lower;
 mod metadata;
+mod signature;
 mod values;
 use values::Value;
 
@@ -30,7 +31,7 @@ fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     let minor = model & 15;
-    if !matches!(model >> 16, 0..=2 | 5)
+    if !matches!(model >> 16, 0..=2 | 4 | 5)
         || model & 0xfff0 != 0x60
         || minor > 5
         || chunk.word(12)? != 0x100 + minor
@@ -108,6 +109,17 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn domain_loads_packed_patch_constants_and_vertex_coordinates() {
+        use crate::shaders::dxbc::{DomainShader, TessellationDomain, registers};
+        let (tokens, _) = registers(fixture!("triangle.ds")).unwrap();
+        let domain = DomainShader::parse(&tokens).unwrap();
+        assert_eq!(domain.domain(), TessellationDomain::Triangle);
+        assert_eq!(domain.control_point_count(), 3);
+        assert_eq!(domain.patch_read_masks(), &[0, 0, 0, 1]);
+        validate(domain.source());
     }
 
     #[test]

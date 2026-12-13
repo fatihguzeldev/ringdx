@@ -1,0 +1,138 @@
+//! DXIL addresses an element by ID, then by row and column within the
+//! element. Container signatures flatten rows into individual registers.
+use super::{Result, ShaderError, Value, metadata::Metadata};
+use crate::shaders::dxbc::{ComponentType, Input, SystemValue, TessellationDomain};
+
+#[derive(Default)]
+pub(super) struct Signature(Vec<Element>);
+struct Element {
+    first: u32,
+    rows: u32,
+    col: u32,
+    cols: u32,
+    float: bool,
+}
+
+impl Signature {
+    pub fn location(
+        &self,
+        id: Value,
+        row: Value,
+        col: Value,
+        at: usize,
+    ) -> Result<(u32, u32, bool)> {
+        let invalid = || ShaderError::invalid(at, "DXIL signature access");
+        let element = self.0.get(id.number(at)? as usize).ok_or_else(invalid)?;
+        let row = row.number(at)?;
+        let col = col.number(at)?;
+        if row >= element.rows || col >= element.cols {
+            return Err(invalid());
+        }
+        Ok((element.first + row, element.col + col, element.float))
+    }
+
+    pub fn declare(
+        md: &Metadata<'_>,
+        id: u64,
+        mut slots: &[Input],
+        at: usize,
+        mut emit: impl FnMut(&Input, u32) -> Result<()>,
+    ) -> Result<Self> {
+        let invalid = || ShaderError::invalid(at, "DXIL signature disagrees with container");
+        let mut elements = Vec::new();
+        for (i, &node) in md.node(id)?.iter().enumerate() {
+            let [index, name, _, _, indices, mode, rows, cols, first, col, ..] = *md.node(node)?
+            else {
+                return Err(invalid());
+            };
+            let (rows, cols, first, col) = (
+                md.number(rows)?,
+                md.number(cols)?,
+                md.number(first)?,
+                md.number(col)?,
+            );
+            if md.number(index)? as usize != i
+                || rows == 0
+                || rows as usize > slots.len()
+                || !(1..=4).contains(&cols)
+                || col > 4 - cols
+            {
+                return Err(invalid());
+            }
+            let (group, rest) = slots.split_at(rows as usize);
+            slots = rest;
+            let indices = md.node(indices)?;
+            let name = md.text(name)?;
+            if indices.len() != group.len() {
+                return Err(invalid());
+            }
+            for (row, (slot, &semantic)) in group.iter().zip(indices).enumerate() {
+                if first.checked_add(row as u32) != Some(slot.location)
+                    || ((1u32 << cols) - 1) << col != slot.mask as u32
+                    || !name.eq_ignore_ascii_case(&slot.semantic)
+                    || md.number(semantic)? != slot.semantic_index
+                    || group[0].component_type != slot.component_type
+                {
+                    return Err(invalid());
+                }
+                emit(slot, md.number(mode)?)?;
+            }
+            elements.push(Element {
+                first,
+                rows,
+                col,
+                cols,
+                float: group[0].component_type == ComponentType::Float,
+            });
+        }
+        if !slots.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self(elements))
+    }
+}
+
+pub(super) fn declare_register(
+    words: &mut Vec<u32>,
+    slot: &Input,
+    code: u32,
+    file: u32,
+    width: Option<u32>,
+    domain: Option<TessellationDomain>,
+    at: usize,
+) -> Result<()> {
+    let system = match slot.system_value {
+        SystemValue::Arbitrary | SystemValue::Target => 0,
+        SystemValue::Position => 1,
+        SystemValue::ClipDistance => 2,
+        SystemValue::CullDistance => 3,
+        SystemValue::RenderTargetArrayIndex => 4,
+        SystemValue::ViewportArrayIndex => 5,
+        SystemValue::VertexId => 6,
+        SystemValue::PrimitiveId => 7,
+        SystemValue::InstanceId => 8,
+        SystemValue::FrontFace => 9,
+        SystemValue::SampleIndex => 10,
+        SystemValue::TessFactor | SystemValue::InsideTessFactor => {
+            let domain =
+                domain.ok_or_else(|| ShaderError::invalid(at, "missing tessellation domain"))?;
+            (11..=22)
+                .find(|&value| {
+                    domain.factor_system(value) == Some((slot.system_value, slot.semantic_index))
+                })
+                .ok_or_else(|| ShaderError::invalid(at, "invalid tessellation factor"))?
+        }
+        _ => return Err(ShaderError::unsupported(at, "DXIL system semantic")),
+    };
+    let dimensions = 1 + u32::from(width.is_some());
+    let reg = dimensions << 20 | 2 | file << 12 | (slot.mask as u32) << 4;
+    let length = 2 + dimensions + u32::from(system != 0);
+    let opcode = if system == 0 { code } else { code + 2 };
+    words.extend([opcode | length << 24, reg]);
+    words.extend(width);
+    words.push(slot.location);
+    if system != 0 {
+        words.push(system);
+    }
+    Ok(())
+}

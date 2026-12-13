@@ -15,7 +15,7 @@ use super::{
     metadata::Metadata,
     values::{HandleIndex, Values},
 };
-use crate::shaders::dxbc::{ComponentType, Input, container::Parts};
+use crate::shaders::dxbc::container::Parts;
 
 struct Body {
     code: Vec<u32>,
@@ -30,21 +30,6 @@ struct Body {
 
 fn invalid(at: usize) -> ShaderError {
     ShaderError::invalid(at, "invalid DXIL instruction")
-}
-
-fn location(sig: &[Input], id: Value, col: Value, at: usize) -> Result<(u32, u32, bool)> {
-    let row = sig
-        .get(id.number(at)? as usize)
-        .ok_or_else(|| invalid(at))?;
-    let col = col.number(at)?;
-    if col >= row.mask.count_ones() {
-        return Err(invalid(at));
-    }
-    Ok((
-        row.location,
-        row.mask.trailing_zeros() + col,
-        row.component_type == ComponentType::Float,
-    ))
 }
 
 impl Values {
@@ -157,14 +142,12 @@ impl Body {
         let name = values.intrinsic(id, at)?;
         let reads_status = values.needs_feedback();
         let result = match (op, name, args) {
-            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, vertex])
-                if row.number(at)? == 0 =>
-            {
-                let (index, lane, float) = location(&self.sig.input, id, col, at)?;
+            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, vertex]) => {
+                let (index, lane, float) = self.sig.input.location(id, row, col, at)?;
                 if name.ends_with("f32") != float {
                     return Err(bad());
                 }
-                match (self.sig.geometry_width, vertex) {
+                match (self.sig.width, vertex) {
                     (None, Undef) => Scalar {
                         file: 1,
                         index,
@@ -172,6 +155,7 @@ impl Body {
                         float,
                     },
                     (Some(width), Constant(vertex, false)) if vertex < width => Vertex {
+                        file: if self.sig.domain.is_some() { 25 } else { 1 },
                         vertex,
                         index,
                         lane,
@@ -180,20 +164,45 @@ impl Body {
                     _ => return Err(bad()),
                 }
             }
-            (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value])
-                if row.number(at)? == 0 =>
-            {
-                let (index, lane, float) = location(&self.sig.output, id, col, at)?;
+            (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value]) => {
+                let (index, lane, float) = self.sig.output.location(id, row, col, at)?;
                 if value.float(at)? != float || name.ends_with("f32") != float {
                     return Err(bad());
                 }
                 self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
                 return Ok(None);
             }
+            (104, "loadPatchConstant.f32" | "loadPatchConstant.i32", &[id, row, col])
+                if self.sig.domain.is_some() =>
+            {
+                let (index, lane, float) = self.sig.patch.location(id, row, col, at)?;
+                if name.ends_with("f32") != float {
+                    return Err(bad());
+                }
+                Scalar {
+                    file: 27,
+                    index,
+                    lane,
+                    float,
+                }
+            }
+            (105, "domainLocation.f32", &[Constant(lane, false)])
+                if self
+                    .sig
+                    .domain
+                    .is_some_and(|d| lane < d.coordinates() as u32) =>
+            {
+                Scalar {
+                    file: 28,
+                    index: 0,
+                    lane,
+                    float: true,
+                }
+            }
             (97, "emitStream", &[Constant(0, false)])
             | (98, "cutStream", &[Constant(0, false)])
             | (99, "emitThenCutStream", &[Constant(0, false)])
-                if self.sig.geometry_width.is_some() =>
+                if self.sig.width.is_some() && self.sig.domain.is_none() =>
             {
                 self.instruction(
                     match op {

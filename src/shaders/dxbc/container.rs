@@ -136,9 +136,7 @@ impl<'a> Container<'a> {
             aon9: parts.aon9.map(|(part, _)| part),
             input: parts.input_signature()?,
             output: parts.output_signature()?,
-            patch: parts
-                .patch
-                .map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))?,
+            patch: parts.patch_signature()?,
         })
     }
 }
@@ -201,7 +199,7 @@ impl<'a> Parts<'a> {
                 b"Aon9" => &mut parsed.aon9,
                 b"ISGN" | b"ISG1" => &mut parsed.input,
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut parsed.output,
-                b"PCSG" => &mut parsed.patch,
+                b"PCSG" | b"PSG1" => &mut parsed.patch,
                 b"IFCE" => &mut parsed.interfaces,
                 b"RTS0" => &mut parsed.root,
                 _ => continue,
@@ -262,6 +260,11 @@ impl<'a> Parts<'a> {
         Ok(output)
     }
 
+    pub(super) fn patch_signature(&self) -> Result<Vec<Input>, ShaderError> {
+        self.patch
+            .map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))
+    }
+
     pub(super) fn input_signature(&self) -> Result<Vec<Input>, ShaderError> {
         let (input, tag) = self
             .input
@@ -296,8 +299,8 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
             "invalid DXBC signature header",
         ));
     }
-    let extra = usize::from(matches!(tag, b"OSG5" | b"ISG1" | b"OSG1")) * 4;
-    let precision = usize::from(matches!(tag, b"ISG1" | b"OSG1")) * 4;
+    let extra = usize::from(matches!(tag, b"OSG5" | b"ISG1" | b"OSG1" | b"PSG1")) * 4;
+    let precision = usize::from(matches!(tag, b"ISG1" | b"OSG1" | b"PSG1")) * 4;
     let stride = 24 + extra + precision;
     let names = offset
         .checked_add(count * stride)
@@ -366,8 +369,8 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
             7 => SystemValue::PrimitiveId,
             9 => SystemValue::FrontFace,
             10 => SystemValue::SampleIndex,
-            11 | 13 | 15 | 16 if tag == b"PCSG" => SystemValue::TessFactor,
-            12 | 14 if tag == b"PCSG" => SystemValue::InsideTessFactor,
+            11 | 13 | 15 | 16 if matches!(tag, b"PCSG" | b"PSG1") => SystemValue::TessFactor,
+            12 | 14 if matches!(tag, b"PCSG" | b"PSG1") => SystemValue::InsideTessFactor,
             64 => SystemValue::Target,
             65 => SystemValue::Depth,
             66 => SystemValue::Coverage,

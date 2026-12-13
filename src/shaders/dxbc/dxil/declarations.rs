@@ -1,11 +1,14 @@
+use super::signature::{Signature, declare_register};
 use super::{Result, ShaderError, Value, metadata::Metadata};
-use crate::shaders::dxbc::{GeometryInput, Input, SystemValue, container::Parts};
+use crate::shaders::dxbc::{GeometryInput, TessellationDomain, container::Parts};
 
 pub(super) struct Signatures {
-    pub geometry_width: Option<u32>,
+    pub width: Option<u32>,
+    pub domain: Option<TessellationDomain>,
+    pub patch: Signature,
     pub threads: u32,
-    pub input: Vec<Input>,
-    pub output: Vec<Input>,
+    pub input: Signature,
+    pub output: Signature,
     pub feedback: std::collections::BTreeMap<u32, bool>,
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
@@ -62,6 +65,7 @@ pub(super) fn declarations(
             0 => "ps",
             1 => "vs",
             2 => "gs",
+            4 => "ds",
             _ => "cs",
         }
         || [md.number(major)?, md.number(minor)?] != [6, version]
@@ -83,7 +87,26 @@ pub(super) fn declarations(
     }
     let input = parts.input_signature()?;
     let output = parts.output_signature()?;
-    let geometry_width = if stage == 2 {
+    let mut domain = None;
+    let width = if stage == 4 {
+        let [kind, points] = *md.property(properties, 2)? else {
+            return Err(invalid());
+        };
+        let kind = md.number(kind)?;
+        let shape = TessellationDomain::decode(kind, at)?;
+        let points = md.number(points)?;
+        if !(1..=32).contains(&points) {
+            return Err(invalid());
+        }
+        words.extend([
+            0x0100_0093 | points << 11,
+            0x0100_0095 | kind << 11,
+            0x0200_005f,
+            0x0001_c002 | (((1 << shape.coordinates()) - 1) << 4),
+        ]);
+        domain = Some(shape);
+        Some(points)
+    } else if stage == 2 {
         let [primitive, vertices, streams, topology, instances] = *md.property(properties, 1)?
         else {
             return Err(invalid());
@@ -107,7 +130,7 @@ pub(super) fn declarations(
         None
     };
     let mut threads = 0;
-    if stage == 5 {
+    let (input, output, patch) = if stage == 5 {
         if !input.is_empty() || !output.is_empty() || signature != 0 {
             return Err(invalid());
         }
@@ -122,65 +145,41 @@ pub(super) fn declarations(
             .filter(|n| (1..=1024).contains(n))
             .ok_or_else(invalid)?;
         words.extend(size);
+        Default::default()
     } else {
-        let [ins, outs, 0] = *md.node(signature)? else {
+        let [ins, outs, patches] = *md.node(signature)? else {
             return Err(invalid());
         };
-        for (rows, id, file) in [(&input, ins, 1u32), (&output, outs, 2)] {
-            let elements = md.node(id)?;
-            if elements.len() != rows.len() {
-                return Err(ShaderError::unsupported(at, "DXIL multi-row signature"));
-            }
-            for (i, (&node, slot)) in elements.iter().zip(rows).enumerate() {
-                let [id, name, _, _, _, mode, rows, cols, row, col, ..] = *md.node(node)? else {
-                    return Err(invalid());
-                };
-                let count = md.number(cols)?;
-                let start = md.number(col)?;
-                if md.number(id)? as usize != i
-                    || md.number(rows)? != 1
-                    || md.number(row)? != slot.location
-                    || !(1..=4).contains(&count)
-                    || start > 4 - count
-                    || ((1u32 << count) - 1) << start != slot.mask as u32
-                    || !md.text(name)?.eq_ignore_ascii_case(&slot.semantic)
-                {
+        let input = Signature::declare(md, ins, &input, at, |slot, mode| {
+            let code = if stage == 0 {
+                if mode > 7 {
                     return Err(invalid());
                 }
-                let code = match (stage, file) {
-                    (0, 1) => {
-                        let interpolation = md.number(mode)?;
-                        if interpolation > 7 {
-                            return Err(invalid());
-                        }
-                        98 | interpolation << 11
-                    }
-                    (_, 1) => 95,
-                    _ => 101,
-                };
-                let system = match slot.system_value {
-                    SystemValue::Arbitrary | SystemValue::Target => 0,
-                    SystemValue::Position => 1,
-                    SystemValue::VertexId => 6,
-                    SystemValue::InstanceId => 8,
-                    SystemValue::FrontFace => 9,
-                    SystemValue::SampleIndex => 10,
-                    _ => return Err(ShaderError::unsupported(at, "DXIL system semantic")),
-                };
-                let width = geometry_width.filter(|_| file == 1);
-                let dimensions = 1 + u32::from(width.is_some());
-                let reg = dimensions << 20 | 2 | file << 12 | (slot.mask as u32) << 4;
-                let length = 2 + dimensions + u32::from(system != 0);
-                let opcode = if system == 0 { code } else { code + 2 };
-                words.extend([opcode | length << 24, reg]);
-                words.extend(width);
-                words.push(slot.location);
-                if system != 0 {
-                    words.push(system);
-                }
-            }
+                98 | mode << 11
+            } else {
+                95
+            };
+            declare_register(
+                words,
+                slot,
+                code,
+                if stage == 4 { 25 } else { 1 },
+                width,
+                None,
+                at,
+            )
+        })?;
+        let output = Signature::declare(md, outs, &output, at, |slot, _| {
+            declare_register(words, slot, 101, 2, None, None, at)
+        })?;
+        if domain.is_none() && patches != 0 {
+            return Err(invalid());
         }
-    }
+        let patch = Signature::declare(md, patches, &parts.patch_signature()?, at, |slot, _| {
+            declare_register(words, slot, 95, 27, None, domain, at)
+        })?;
+        (input, output, patch)
+    };
     let mut feedback = std::collections::BTreeMap::new();
     let mut typed_buffers = std::collections::BTreeMap::new();
     if resources != 0 {
@@ -285,7 +284,9 @@ pub(super) fn declarations(
     }
     Ok(Signatures {
         feedback,
-        geometry_width,
+        domain,
+        width,
+        patch,
         typed_buffers,
         input,
         output,

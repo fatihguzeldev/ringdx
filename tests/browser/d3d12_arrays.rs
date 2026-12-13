@@ -9,6 +9,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         (Structured, 0, true, false),
         (Raw, 39, true, true),
         (Uint, 17, false, false),
+        (Uint, 17, true, false),
         (Uint, 36, true, false),
         (Uint, 50, true, false),
     ] {
@@ -17,8 +18,14 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         // Keep the same eight-byte spacing. R8G8 starts two bytes into
         // the first word, so neither side of the view may include padding.
         let mapped = multiple && input != Raw;
-        for pair in source.chunks_exact_mut(2) {
-            pair[0] = match format {
+        let mixed = format == 17 && multiple;
+        for (index, pair) in source.chunks_exact_mut(2).enumerate() {
+            let row_format = match (mixed, index) {
+                (true, 1) => 36,
+                (true, 2) => 50,
+                _ => format,
+            };
+            pair[0] = match row_format {
                 36 => pair[0] | (pair[1] << 16),
                 50 => 0xcafe | (pair[0] << 16) | (pair[1] << 24),
                 _ => continue,
@@ -211,11 +218,18 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 999_999 if multiple => (second, 1),
                 _ => (src, element),
             };
+            let format = match (mixed, slot) {
+                (true, 127) => 36,     // R16G16_UINT
+                (true, 128) => 50,     // R8G8_UINT at a half-word offset
+                (true, 999_999) => 42, // R32_UINT
+                _ => format,
+            };
+            let identity = mixed && slot != 0 || input == Structured && slot == 127;
             let (stride, count, first) = match input {
                 Raw => (0, 2, 2 * element),
                 Structured => (8, 1, element),
                 Uint if format == 50 => (0, 1, 4 * element + 1),
-                Uint if format == 36 => (0, 1, 2 * element),
+                Uint if matches!(format, 36 | 42) => (0, 1, 2 * element),
                 Uint => (0, 1, element),
             };
             h.host.words(
@@ -223,7 +237,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 &[
                     format,
                     1,
-                    if mapped { 0x1a81 } else { 0x1688 },
+                    if mapped && !identity { 0x1a81 } else { 0x1688 },
                     0,
                     first,
                     0,
@@ -252,6 +266,16 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 }
                 expected[lane * 4 + 3] = 1;
             }
+        }
+        // The same descriptor index is used twice. Both loads must see
+        // its own channel order, regardless of the preceding register.
+        if mixed {
+            for lane in [1, 2, 4, 5] {
+                expected.swap(lane * 4, lane * 4 + 1);
+            }
+            expected[17] = 0;
+        } else if mapped && input == Structured {
+            expected[4..8].copy_from_slice(&[21, 22, 0, 0]);
         }
         if !raster {
             // BUFINFO returns byte lengths for raw views, element counts

@@ -951,3 +951,26 @@ fn bound_clear_targets_compacted_pass_slots_and_preflights_all_selected_views() 
         }
     }
 }
+
+#[test]
+fn bound_clear_requires_both_region_arrays_and_allows_null_entries() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let value = f.words(320, &[1f32.to_bits(); 4]);
+        let count = f.words(344, &[2]);
+        let pointer = f.ptr(360, 0);
+        for (counts, pointers) in [(count, 0), (0, pointer)] {
+            let list = bound_list(&mut f, 0);
+            f.call(list, 95, &[1, value, counts, pointers]).unwrap();
+            assert_eq!(f.call(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
+        let list = bound_list(&mut f, 0);
+        let target = f.texture(28, 1, 1, 4);
+        let view = f.descriptor(target, 2);
+        let views = f.ptr(384, view);
+        f.call(list, 46, &[1, views, 0, 0]).unwrap();
+        f.call(list, 95, &[1, value, count, pointer]).unwrap();
+        f.submit(list).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+    }
+}

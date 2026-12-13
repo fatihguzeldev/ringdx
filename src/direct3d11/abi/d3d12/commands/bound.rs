@@ -39,7 +39,7 @@ pub(super) fn record(
             regions: regions(h, a.u32(3), a[4])?,
         });
     } else {
-        if mask > 255 || a[2] == 0 && a[3] != 0 {
+        if mask > 255 || a[2] == 0 && a[3] != 0 || mask != 0 && a[2] != 0 && a[3] == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let count = (u32::BITS - mask.leading_zeros()) as usize;

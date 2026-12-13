@@ -80,6 +80,7 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dCommandList => const { &[h(2), h(1)] },
             Self::D2dImage => const { &[] },
             Self::D2dBitmap => {
                 const {

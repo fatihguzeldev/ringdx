@@ -114,6 +114,7 @@ impl Canvas {
     pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
+            | Self::Commands { factory, .. }
             | Self::Bitmap { factory, .. }
             | Self::Stops { factory, .. }
             | Self::Brush { factory, .. } => Ok(factory),
@@ -288,6 +289,20 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::Commands { list, .. } => {
+                match slot {
+                    4 => {
+                        if a[0] == 0 {
+                            return Err(POINTER);
+                        }
+                        let mut sink = host.d2d_command_sink(a[0])?;
+                        list.stream(&mut *sink).map_err(|e| e.error)?;
+                    }
+                    5 => list.close()?,
+                    _ => return Err(NOT_IMPLEMENTED),
+                }
+                Ok(0)
+            }
             Canvas::DrawingDevice { .. } if slot == 4 => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
@@ -787,6 +802,16 @@ impl Process {
             59 | 63 | 65 | 70 | 71 | 83 | 87..=90 => {
                 return self.context_effect_call(host, target, slot, a);
             }
+            67 => {
+                return self.canvas_output(
+                    host,
+                    a[0],
+                    Canvas::Commands {
+                        factory: target.device.factory()?.clone(),
+                        list: Rc::new(ctx.device().create_command_list()),
+                    },
+                );
+            }
             68 => return Ok(format(a.u32(0)).is_ok().into()),
             69 => return Ok(matches!(a.u32(0), 1 | 4).into()),
             73 => return self.canvas_reference(host, a[0], &target.device),
@@ -794,8 +819,15 @@ impl Process {
                 let view = if a[0] == 0 {
                     None
                 } else {
-                    Some(self.canvas_value(host, a[0], I::D2dBitmap)?)
+                    Some(self.canvas_value(host, a[0], I::D2dImage)?)
                 };
+                if let Some(Canvas::Commands { list, .. }) = view.as_deref() {
+                    match ctx.set_command_target(list) {
+                        Ok(()) => target.view = view,
+                        Err(error) => ctx.fail(error),
+                    }
+                    return Ok(0);
+                }
                 if let Some(value) = &view
                     && !matches!(value.as_ref(),Canvas::Bitmap{bitmap,..} if bitmap.options() & TARGET != 0)
                 {
@@ -806,7 +838,7 @@ impl Process {
                 ctx.set_target(bitmap);
                 if match (ctx.target(), bitmap) {
                     (Some(actual), Some(requested)) => actual.same_object(requested),
-                    (None, None) => true,
+                    (None, None) => ctx.command_target().is_none(),
                     _ => false,
                 } {
                     target.view = view

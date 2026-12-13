@@ -59,6 +59,10 @@ pub(super) enum Canvas {
         device: d2::Device,
     },
     Target(Box<RefCell<drawing::Target>>),
+    Commands {
+        factory: Rc<Canvas>,
+        list: Rc<d2::CommandList>,
+    },
     Bitmap {
         factory: Rc<Canvas>,
         bitmap: d2::Bitmap,
@@ -136,6 +140,7 @@ impl Canvas {
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice,
             Self::Target(_) => I::D2dDeviceContext,
+            Self::Commands { .. } => I::D2dCommandList,
             Self::Color { .. } => I::D2dColorContext,
             Self::Properties { .. } => I::D2dProperties,
             Self::Effect { .. } => I::D2dEffect,
@@ -397,6 +402,7 @@ impl Process {
             | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
             Canvas::DrawingDevice { .. }
             | Canvas::Target(_)
+            | Canvas::Commands { .. }
             | Canvas::Bitmap { .. }
             | Canvas::Stops { .. }
             | Canvas::Brush { .. } => self.drawing_call(host, renderer, &value, slot, args),

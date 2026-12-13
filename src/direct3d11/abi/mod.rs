@@ -227,6 +227,14 @@ pub trait Host {
     fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
         Ok(Default::default())
     }
+    /// Retain the guest sink only for this synchronous CommandList::Stream call.
+    fn d2d_command_sink(
+        &mut self,
+        _sink: u64,
+    ) -> Result<Box<dyn crate::direct2d::CommandSink + '_>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     fn d2d_desktop_dpi(&self) -> Result<[f32; 2]> {
         Ok([96.; 2])
     }

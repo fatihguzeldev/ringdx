@@ -1881,3 +1881,105 @@ fn gradient_brush_properties_round_trip_and_republish_the_same_stops() {
         );
     }
 }
+
+pub(super) struct Sink<'a>(pub(super) &'a mut Vec<&'static str>, pub(super) bool);
+impl crate::direct2d::CommandSink for Sink<'_> {
+    fn begin_draw(&mut self) -> crate::direct2d::Result<()> {
+        self.0.push("begin");
+        Ok(())
+    }
+    fn command(&mut self, command: &crate::direct2d::Command) -> crate::direct2d::Result<()> {
+        if let crate::direct2d::Command::Fill(_, _, brush) = command {
+            assert_eq!(brush.opacity(), 1.);
+            self.0.push("fill");
+            brush.set_opacity(0.);
+            if self.1 {
+                return Err(crate::direct2d::Error::INVALID_ARGUMENT);
+            }
+        }
+        Ok(())
+    }
+    fn end_draw(&mut self) -> crate::direct2d::Result<()> {
+        self.0.push("end");
+        Ok(())
+    }
+}
+
+#[test]
+fn command_list_stream_is_scoped_and_replay_uses_the_frozen_brush() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut gpu = OverlayBackend::default();
+        let factory = factory();
+        let mut p = Process::new(factory.clone());
+        let out = h.base + 64;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+        p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
+            .unwrap();
+        let dxgi = memory::pointer(&h, out).unwrap();
+        let create = frame(&mut h, 512, &[dxgi, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(device, 4, &[0, out]).unwrap();
+        let ctx = memory::pointer(&h, out).unwrap();
+        let props = h.store(
+            192,
+            [87u32, 1, 0, 0, 1, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 57, &[16 | 12u64 << 32, 0, 0, props, out]).unwrap();
+        let bitmap = memory::pointer(&h, out).unwrap();
+        call!(ctx, 67, &[out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        let wrong: Error = crate::direct2d::Error::WRONG_STATE.into();
+        assert_eq!(call!(list, 4, &[19]), Err(wrong));
+        assert!(h.d2d_commands.is_empty());
+        call!(ctx, 74, &[list]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(list).unwrap().id
+        );
+        let color = h.store(256, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        let rect = h.store(288, [1f32, 1., 7., 8.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 17, &[rect, brush]).unwrap();
+        call!(brush, 4, &[0]).unwrap();
+        call!(brush, 2, &[]).unwrap();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        assert_eq!(call!(list, 5, &[]), Err(wrong));
+        call!(ctx, 49, &[0, 0]).unwrap();
+        call!(list, 5, &[]).unwrap();
+        assert_eq!(call!(list, 5, &[]), Err(wrong));
+        assert!(gpu.0.is_empty());
+        assert_eq!(call!(list, 4, &[20]), Err(Error::INVALID_ARGUMENT));
+        call!(list, 4, &[19]).unwrap();
+        assert_eq!(h.d2d_commands, ["begin", "fill", "begin", "fill", "end"]);
+        let offset = h.store(336, [2f32, 3.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[list, offset, 0, 1, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+        assert_eq!(gpu.0[0].bounds, [3., 4., 9., 11.]);
+        assert_eq!(gpu.0[0].color, [1., 0., 0., 1.]);
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 74, &[list]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(bitmap).unwrap().id
+        );
+        assert_eq!(
+            call!(ctx, 49, &[0, 0]),
+            Err(crate::direct2d::Error::INVALID_TARGET.into())
+        );
+    }
+}

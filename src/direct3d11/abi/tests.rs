@@ -152,6 +152,7 @@ struct Guest {
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
+    d2d_commands: Vec<&'static str>,
     text_runs: Vec<(u64, Vec<u16>)>,
     text_inline: Vec<(u64, Option<u64>)>,
     text_refs: Rc<std::cell::Cell<u32>>,
@@ -165,6 +166,7 @@ impl Guest {
             width,
             guest_thread: 0,
             core_events: Default::default(),
+            d2d_commands: Vec::new(),
             text_runs: Vec::new(),
             text_inline: Vec::new(),
             text_refs: Default::default(),
@@ -299,6 +301,16 @@ impl Host for Guest {
         }
         self.text_refs.set(self.text_refs.get() + 1);
         Ok(())
+    }
+
+    fn d2d_command_sink(
+        &mut self,
+        sink: u64,
+    ) -> Result<Box<dyn crate::direct2d::CommandSink + '_>> {
+        if !matches!(sink, 19 | 20) {
+            return Err(POINTER);
+        }
+        Ok(Box::new(canvas::Sink(&mut self.d2d_commands, sink == 20)))
     }
 
     fn dwrite_renderer(

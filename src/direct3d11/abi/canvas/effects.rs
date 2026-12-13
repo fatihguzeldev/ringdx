@@ -371,7 +371,7 @@ impl Process {
                 memory::bytes(host, a[1], bounds.map(f32::to_le_bytes).as_flattened())
             }
             83 => {
-                let input = self.effect_input(host, a[0])?;
+                let image = self.canvas_value(host, a[0], I::D2dImage)?;
                 let offset = if a[1] == 0 {
                     [0.; 2]
                 } else {
@@ -397,15 +397,24 @@ impl Process {
                     }
                 };
                 ctx.set_primitive_blend(blend);
-                match input {
-                    Input::Effect(effect) => {
-                        ctx.draw_effect(&effect, offset, source, interpolation)
+                match image.as_ref() {
+                    Canvas::Commands { list, .. } => ctx.draw_commands(list, offset, source),
+                    Canvas::Output { effect, .. } => {
+                        ctx.draw_effect(effect, offset, source, interpolation)
                     }
-                    Input::Bitmap(bitmap) => {
+                    value => {
+                        let bitmap = match value.drawable_bitmap() {
+                            Ok(bitmap) => bitmap,
+                            Err(error) => {
+                                ctx.fail(error);
+                                ctx.set_primitive_blend(previous);
+                                return Ok(0);
+                            }
+                        };
                         let [x, y] = offset;
                         let [w, h] =
                             source.map_or_else(|| bitmap.size(), |[l, t, r, b]| [r - l, b - t]);
-                        ctx.draw_bitmap(&bitmap, [x, y, x + w, y + h], source, 1., interpolation);
+                        ctx.draw_bitmap(bitmap, [x, y, x + w, y + h], source, 1., interpolation);
                     }
                 }
                 ctx.set_primitive_blend(previous);

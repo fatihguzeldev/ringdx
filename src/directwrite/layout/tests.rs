@@ -426,3 +426,27 @@ fn bottom_to_top_rotates_latin_upward_and_advances_upright_cells_from_the_bottom
         assert_eq!(layout.hit_test_point(p).unwrap(), (h, true, true));
     }
 }
+
+#[test]
+fn final_line_wrap_and_optical_edges_preserve_measured_clusters() {
+    let (factory, mut format) = setup();
+    format.wrapping = Wrapping::Character;
+    let text = utf16("HHHH");
+    let plain = factory.text_layout(&text, &format, 1000., 1000.).unwrap();
+    let w = plain.metrics().width;
+    let h = plain.metrics().height;
+    let mut layout = factory.text_layout(&text, &format, w * 0.55, h).unwrap();
+    assert_eq!(layout.metrics().line_count, 2);
+    format.last_line_wrapping = false;
+    format.optical_alignment = true;
+    layout.reflow(&format, [w * 0.55, h]).unwrap();
+    assert_eq!(layout.metrics(), plain.metrics());
+    assert_eq!(
+        layout.hit_test_position(0, false).unwrap().1.width,
+        plain.hit_test_position(0, false).unwrap().1.width
+    );
+    assert!(layout.overhang_metrics().unwrap().left.abs() < 1e-4);
+    format.alignment = Alignment::Trailing;
+    layout.reflow(&format, [w * 0.55, h]).unwrap();
+    assert!(layout.overhang_metrics().unwrap().right.abs() < 1e-4);
+}

@@ -23,14 +23,13 @@ impl Ink {
             None => [left, top, right, bottom],
         })
     }
-}
-impl TextRenderer for Ink {
-    fn draw_glyph_run(
+    fn measure(
         &mut self,
         [mut x, y]: [f32; 2],
         run: &GlyphRun,
-        desc: &RunDescription<'_>,
-    ) -> Result<()> {
+        vertical: bool,
+        counter_clockwise: bool,
+    ) {
         let origin = [x, y];
         let font = run.face.font_ref();
         let metrics = font.glyph_metrics(Size::new(run.em_size), run.face.location());
@@ -50,12 +49,12 @@ impl TextRenderer for Ink {
                     if run.sideways {
                         (x, y) = (y, -x);
                     }
-                    if desc.counter_clockwise {
+                    if counter_clockwise {
                         [
                             origin[0] + (v + y - origin[1]),
                             origin[1] - (u + x - origin[0]),
                         ]
-                    } else if desc.vertical {
+                    } else if vertical {
                         [
                             origin[0] - (v + y - origin[1]),
                             origin[1] + u + x - origin[0],
@@ -69,6 +68,16 @@ impl TextRenderer for Ink {
                 self.include([l.min(r), t.min(b), l.max(r), t.max(b)]);
             }
         }
+    }
+}
+impl TextRenderer for Ink {
+    fn draw_glyph_run(
+        &mut self,
+        origin: [f32; 2],
+        run: &GlyphRun,
+        desc: &RunDescription<'_>,
+    ) -> Result<()> {
+        self.measure(origin, run, desc.vertical, desc.counter_clockwise);
         Ok(())
     }
     fn draw_decoration(&mut self, [x, y]: [f32; 2], d: &Decoration) -> Result<()> {
@@ -91,6 +100,47 @@ impl TextRenderer for Ink {
 }
 
 impl TextLayout {
+    /// Optical margins reposition ink without rewriting advances, cluster
+    /// intervals or the width used to determine line breaks.
+    pub(super) fn optical_origin(&self, line: &Line) -> f32 {
+        let vertical = self.format.vertical_flow.is_some();
+        let upward = vertical && self.format.bottom_to_top;
+        let mut ink = Ink::default();
+        for span in &line.spans {
+            if let Some(run) = &span.run {
+                let ccw = upward && !run.sideways;
+                let reverse = (run.bidi_level & 1 != 0) ^ ccw;
+                let pos = if reverse {
+                    span.left + span.width
+                } else {
+                    span.left
+                };
+                ink.measure(
+                    if vertical { [0., pos] } else { [pos, 0.] },
+                    run,
+                    vertical,
+                    ccw,
+                );
+            } else if span.inline.is_some() {
+                let end = span.left + span.width;
+                ink.include(if vertical {
+                    [0., span.left, 1., end]
+                } else {
+                    [span.left, 0., end, 1.]
+                });
+            }
+        }
+        let Some([l, t, r, b]) = ink.0 else {
+            return line.metrics.left;
+        };
+        let (start, end) = if vertical { (t, b) } else { (l, r) };
+        match (self.format.alignment, self.format.rtl ^ upward) {
+            (Alignment::Center, _) => (self.width - start - end) * 0.5,
+            (Alignment::Leading, true) | (Alignment::Trailing, false) => self.width - end,
+            _ => -start,
+        }
+    }
+
     pub fn overhang_metrics(&self) -> Result<OverhangMetrics> {
         *self.ink.get_or_init(|| {
             let mut ink = Ink::default();

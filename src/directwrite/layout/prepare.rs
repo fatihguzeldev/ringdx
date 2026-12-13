@@ -35,7 +35,7 @@ pub(super) struct Span {
 }
 pub(super) struct Line {
     pieces: Range<usize>,
-    metrics: LineMetrics,
+    pub(super) metrics: LineMetrics,
     pub spans: Vec<Span>,
     pub hits: Vec<Hit>,
     pub logical: Vec<usize>,
@@ -434,21 +434,37 @@ impl TextLayout {
             .peekable();
         while let Some((paragraph, line)) = iter.next() {
             let next = total + line.metrics.height;
-            let hide = self.format.trimming.is_some()
-                && iter
-                    .peek()
-                    .is_some_and(|(_, l)| next + l.metrics.height > self.height);
-            let line = if hide {
+            let last = iter
+                .peek()
+                .is_some_and(|(_, l)| next + l.metrics.height > self.height);
+            let hide = self.format.trimming.is_some() && last;
+            let join = last
+                && !self.format.last_line_wrapping
+                && total < self.height
+                && line.pieces.end < paragraph.pieces.len();
+            let line = if hide || join {
+                let mut pieces = line.pieces.clone();
+                if join {
+                    // Keep explicit paragraph breaks even if the last visible
+                    // line can no longer wrap within its available height.
+                    pieces.end = paragraph.pieces.len();
+                    while iter.peek().is_some_and(|(p, _)| Rc::ptr_eq(p, paragraph)) {
+                        iter.next();
+                    }
+                }
                 Rc::new(self.line(
-                    &paragraph.pieces[line.pieces.clone()],
-                    line.pieces.clone(),
+                    &paragraph.pieces[pieces.clone()],
+                    pieces,
                     paragraph.range.start,
-                    Some(self.text.len()),
+                    hide.then_some(self.text.len()),
                 ))
             } else {
                 line.clone()
             };
             let mut metrics = line.metrics.clone();
+            if self.format.optical_alignment {
+                metrics.left = self.optical_origin(&line);
+            }
             metrics.top = total;
             total += metrics.height;
             lines.push(Placed { metrics, line });

@@ -55,14 +55,26 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             })
         }
     }
-    for (raw, multiple, raster) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, true, true),
+    use modern_shader_bytes::ArrayInput::{Raw, Structured, Uint};
+    for (input, multiple, raster) in [
+        (Structured, false, false),
+        (Raw, false, false),
+        (Structured, true, false),
+        (Raw, true, true),
+        (Uint, false, false),
+        (Uint, true, false),
     ] {
         let before = renderer.statistics().readbacks;
         let mut source = vec![11u32, 12, 21, 22, 31, 32, 41, 42];
+        // Keep the same 8-byte spacing across both layouts. The packed
+        // R16G16 view must not expose the unused word in each pair.
+        let packed = input == Uint && multiple;
+        if packed {
+            for pair in source.chunks_exact_mut(2) {
+                pair[0] |= pair[1] << 16;
+                pair[1] = 0xdead_beef;
+            }
+        }
         if raster {
             source.extend([-1f32, -1., -1., 3., 3., -1.].map(f32::to_bits));
         }
@@ -102,7 +114,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 h.host.pointer(64).map_err(js)?
             }}
         }
-        let n = if raw { u32::MAX } else { 1_000_000 };
+        let n = if input == Structured {
+            1_000_000
+        } else {
+            u32::MAX
+        };
         // RTS0 1.0 contains a table at t17,space5 and a root UAV at u0.
         h.host.words(
             128,
@@ -163,7 +179,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             h.host.memory[256..960].fill(0);
             pso
         } else {
-            let shader = modern_shader_bytes::compute_large_srv_array(raw, n);
+            let shader = modern_shader_bytes::compute_large_srv_array(input, n);
             h.host.memory[768..768 + shader.len()].copy_from_slice(&shader);
             h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice::<u64, u8>(&[
                 root,
@@ -256,7 +272,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 999_999 if multiple => (second, 1),
                 _ => (src, element),
             };
-            let (format, stride, words) = if raw { (39, 0, 2) } else { (0, 8, 1) };
+            let (format, stride, count, step_elements) = match input {
+                Raw => (39, 0, 2, 2),
+                Structured => (0, 8, 1, 1),
+                Uint if packed => (36, 0, 1, 2),
+                Uint => (17, 0, 1, 1),
+            };
             h.host.words(
                 560,
                 &[
@@ -264,11 +285,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                     1,
                     0x1688,
                     0,
-                    element * words,
+                    element * step_elements,
                     0,
-                    words,
+                    count,
                     stride,
-                    u32::from(raw),
+                    u32::from(input == Raw),
                 ],
             );
             call!(dev, 18, &[buffer, 560, cpu + slot * step]);
@@ -282,6 +303,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         if multiple {
             expected[16..18].copy_from_slice(&[11, 12]);
         }
+        if input == Uint {
+            // R,G,0,1 for each live view. Lane three selects a null SRV.
+            for lane in [0, 1, 2, 4, 5] {
+                expected[lane * 4 + 3] = 1;
+            }
+        }
         let pixels = expected.map(|x| x as u8);
         let bytes = if raster {
             pixels.as_slice()
@@ -291,7 +318,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         if h.result.0.borrow().as_slice() != bytes || renderer.statistics().readbacks != before + 1
         {
             return Err(js(format!(
-                "Large descriptor table raw={raw} multiple={multiple} raster={raster} returned {:?}",
+                "Large descriptor table input={input:?} multiple={multiple} raster={raster} returned {:?}",
                 h.result.0.borrow()
             )));
         }

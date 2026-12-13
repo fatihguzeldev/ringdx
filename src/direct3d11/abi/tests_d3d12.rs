@@ -856,3 +856,78 @@ mod stream;
 
 #[path = "tests_buffer_rtv12.rs"]
 mod buffer_target;
+
+#[test]
+fn resolve_region_decodes_signed_rectangles_offsets_and_stencil_planes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut guest = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = guest.base + 64;
+        process
+            .bind_d3d12_device(&mut guest, &Backend, 0, out)
+            .unwrap();
+        let device = memory::pointer(&guest, out).unwrap();
+        let alloc_iid = guest.store(96, &Interface::CommandAllocator12.iid());
+        let list_iid = guest.store(112, &Interface::GraphicsCommandList12_1.iid());
+        let texture_iid = guest.store(128, &Interface::Resource12.iid());
+        let heap = guest.store(144, &1u32.to_le_bytes());
+        let desc = guest.base + 176;
+        for (off, value) in [
+            (0, 3u32),
+            (16, 8),
+            (24, 8),
+            (28, 0x10001),
+            (32, 45),
+            (36, 4),
+            (48, 2),
+        ] {
+            guest.store(176 + off, &value.to_le_bytes());
+        }
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut guest, &mut Backend, $o, $s, $a))
+            };
+        }
+        macro_rules! create {
+            ($s:expr,$a:expr) => {{
+                call!(device, $s, $a).unwrap();
+                memory::pointer(&guest, out).unwrap()
+            }};
+        }
+        let source = create!(27, &[heap, 0, desc, 0x2000, 0, texture_iid, out]);
+        guest.store(212, &1u32.to_le_bytes());
+        let dest = create!(27, &[heap, 0, desc, 0x1000, 0, texture_iid, out]);
+        let rect = guest.store(248, [2i32, 1, 7, 6].map(i32::to_le_bytes).as_flattened());
+        for (plane, x, mode, left, valid) in [
+            (1, 3, 1, 2i32, true),
+            (1, 0, 3, 2, false),
+            (0, 3, 3, 2, true),
+            (1, 4, 1, 2, false),
+            (2, 3, 1, 2, false),
+            (0, 0, 2, -1, false),
+        ] {
+            guest.store(248, &left.to_le_bytes());
+            let alloc = create!(9, &[0, alloc_iid, out]);
+            let list = create!(12, &[0, 0, alloc, 0, list_iid, out]);
+            let f = frame(
+                &mut guest,
+                800,
+                &[list, dest, plane, x, 2, source, plane, rect, 45, mode],
+                None,
+            );
+            let done = ready(process.invoke_frame(&mut guest, &mut Backend, 64, f)).unwrap();
+            assert_eq!(
+                done.x86_stack_argument_bytes,
+                if width == PointerWidth::Bits32 { 40 } else { 0 }
+            );
+            assert_eq!(
+                call!(list, 9, &[]),
+                if valid {
+                    Ok(0)
+                } else {
+                    Err(Error::INVALID_ARGUMENT)
+                }
+            );
+        }
+    }
+}

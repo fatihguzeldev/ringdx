@@ -35,6 +35,68 @@ fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> 
 }
 
 impl Process {
+    pub(in crate::direct3d11::abi::d3d12) fn resolve_region12(
+        &self,
+        h: &impl Host,
+        list: &mut api::CommandList,
+        a: Arguments<'_>,
+    ) -> Result<()> {
+        use crate::graphics::modern::{ResolveMode, TextureAspect};
+        let mode = match a.u32(8) {
+            0 => ResolveMode::Decompress,
+            1 => ResolveMode::Min,
+            2 => ResolveMode::Max,
+            3 => ResolveMode::Average,
+            4 | 5 => return Err(Error::UNSUPPORTED),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let texture = |address, subresource: u32| {
+            let Object::Texture(t) = self.explicit_object(h, address, Interface::Resource12)?
+            else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            let count = t.subresource_count();
+            let aspect = if subresource >= count && t.format().has_stencil() {
+                TextureAspect::Stencil
+            } else if t.format().is_depth() {
+                TextureAspect::Depth
+            } else {
+                TextureAspect::Color
+            };
+            let index = if aspect == TextureAspect::Stencil {
+                subresource - count
+            } else {
+                subresource
+            };
+            let format = a.u32(7);
+            if t.layout().dimension != 3
+                || format == 0
+                || format != t.attachment_format() && t.aspect(format)? != aspect
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            Ok((t.subresource(index)?, aspect))
+        };
+        let (dest, aspect) = texture(a[0], a.u32(1))?;
+        let (source, from) = texture(a[4], a.u32(5))?;
+        if aspect != from {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let region = if a[6] == 0 {
+            None
+        } else {
+            let raw = memory::read::<16>(h, a[6])?;
+            Some(Rect {
+                left: memory::at_u32(&raw, 0),
+                top: memory::at_u32(&raw, 4),
+                right: memory::at_u32(&raw, 8),
+                bottom: memory::at_u32(&raw, 12),
+            })
+        };
+        list.resolve_subresource_region(&dest, [a.u32(2), a.u32(3)], &source, region, aspect, mode);
+        Ok(())
+    }
+
     pub(in crate::direct3d11::abi::d3d12) fn resolve_subresource12(
         &self,
         h: &impl Host,

@@ -193,6 +193,24 @@ fn guest_layout_passes_utf16_runs_checks_ranges_and_publishes_complete_metrics()
         assert_eq!(memory::at_u32(&memory::read::<4>(&h, out).unwrap(), 0), 1);
         call!(layout, 58, &[name, 53, bits(0.), bits(0.)]).unwrap();
         assert_eq!(h.text_runs, [(name, "Hfi".encode_utf16().collect())]);
+        let raw = h.base + 384;
+        call!(layout, 62, &[raw, 2, out]).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(memory::read(&h, raw + 12).unwrap()), 2);
+        assert_eq!(
+            u16::from_le_bytes(memory::read(&h, raw + 14).unwrap()) & 1,
+            1
+        );
+        call!(layout, 63, &[out]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&h, out).unwrap()),
+            memory::at_u32(&metrics, 8)
+        );
+        assert_eq!(call!(layout, 74, &[0]), Ok(0));
+        assert_eq!(call!(layout, 75, &[]), Ok(0));
+        assert_eq!(call!(layout, 76, &[1]), Ok(0));
+        assert_eq!(call!(layout, 77, &[]), Ok(1));
+        assert_eq!(call!(format, 31, &[]), Ok(1));
         assert_eq!(
             call!(layout, 36, &[1, u64::MAX]),
             Err(Error::INVALID_ARGUMENT)

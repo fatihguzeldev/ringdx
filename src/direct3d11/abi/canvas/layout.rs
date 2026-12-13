@@ -517,6 +517,23 @@ impl Process {
                         .as_flattened(),
                 )
             }
+            62 => {
+                let mut clusters = Vec::new();
+                for c in layout.clusters() {
+                    let length = u16::try_from(c.length).map_err(|_| Error::INVALID_ARGUMENT)?;
+                    let flags = u16::from(c.wrap_after)
+                        | u16::from(c.whitespace) << 1
+                        | u16::from(c.newline) << 2
+                        | u16::from(c.soft_hyphen) << 3
+                        | u16::from(c.rtl) << 4;
+                    clusters.push([
+                        c.width.to_le_bytes(),
+                        (u32::from(length) | (u32::from(flags) << 16)).to_le_bytes(),
+                    ]);
+                }
+                counted(host, a[0], a.u32(1), a[2], clusters.into_iter())
+            }
+            63 => memory::bytes(host, a[0], &layout.minimum_width().to_le_bytes()),
             64 | 65 => {
                 let (hit, values) = if slot == 64 {
                     let (hit, trailing, inside) = layout

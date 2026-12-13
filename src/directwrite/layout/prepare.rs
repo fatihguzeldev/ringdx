@@ -1,6 +1,16 @@
 use super::*;
 use unicode_bidi::{Level, utf16::BidiInfo};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClusterMetrics {
+    pub width: f32,
+    pub length: usize,
+    pub wrap_after: bool,
+    pub whitespace: bool,
+    pub newline: bool,
+    pub soft_hyphen: bool,
+    pub rtl: bool,
+}
 pub(super) struct Paragraph {
     pub range: Range<usize>,
     lines: Vec<Rc<Line>>,
@@ -70,6 +80,35 @@ impl Group<'_> {
 }
 
 impl TextLayout {
+    /// Return shaped clusters in logical UTF-16 order, independently from
+    /// reordering, line trimming, and decorations applied during drawing.
+    pub fn clusters(&self) -> impl Iterator<Item = ClusterMetrics> + '_ {
+        self.paragraphs
+            .iter()
+            .flat_map(|p| p.pieces.iter())
+            .map(|piece| ClusterMetrics {
+                width: piece.width,
+                length: piece.range.len(),
+                wrap_after: piece.break_after,
+                whitespace: piece.whitespace,
+                newline: piece.newline,
+                soft_hyphen: self.text[piece.range.start] == 0xad,
+                rtl: piece.level & 1 != 0,
+            })
+    }
+    pub fn minimum_width(&self) -> f32 {
+        let (mut total, mut minimum) = (0f32, 0f32);
+        for cluster in self.clusters() {
+            total += cluster.width;
+            if !cluster.whitespace {
+                minimum = minimum.max(total);
+            }
+            if cluster.wrap_after {
+                total = 0.;
+            }
+        }
+        minimum
+    }
     fn itemize(&self, range: Range<usize>) -> Result<Vec<Piece>> {
         let offset = range.start;
         let mut text = self.text[range].to_vec();

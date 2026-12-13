@@ -11,6 +11,7 @@ pub use ink::OverhangMetrics;
 mod hit;
 mod prepare;
 pub use hit::Hit;
+pub use prepare::ClusterMetrics;
 use prepare::{Line, Paragraph};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

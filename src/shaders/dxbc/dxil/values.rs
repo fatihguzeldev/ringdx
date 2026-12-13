@@ -240,19 +240,19 @@ impl Values {
                 (
                     8,
                     7,
-                    &[array, 3, init, 3, 0..=3, 0]
-                    | &[array, 3, init, 3, 0..=3, 0, 0, 0, 1, 0, 0, 0],
+                    &[array, 3, init, 3, align @ 0..=4, 0]
+                    | &[array, 3, init, 3, align @ 0..=4, 0, 0, 0, 1, 0, 0, 0],
                 ) => {
                     let &(element, len) = arrays.get(&array).ok_or_else(bad)?;
-                    if types[array as usize].0 != 11
-                        || !matches!(
-                            types.get(usize::try_from(element).map_err(|_| bad())?),
-                            Some((3, _) | (7, 32))
-                        )
-                    {
+                    if types[array as usize].0 != 11 {
                         return Err(bad());
                     }
-                    values.push(literals.declare(array, len, init, r.offset)?);
+                    let wide = match types.get(usize::try_from(element).map_err(|_| bad())?) {
+                        Some((3, _) | (7, 32)) if align <= 3 => false,
+                        Some((7, 64)) => true,
+                        _ => return Err(bad()),
+                    };
+                    values.push(literals.declare(array, len, wide, init, r.offset)?);
                 }
                 // Mutable external global, explicit type, address space 3.
                 (8, 7, &[ty, 14, 0, 0, align @ 0..=4, 0]) => {

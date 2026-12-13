@@ -93,27 +93,36 @@ impl Body {
             }));
         }
         if let Value::Literal { id, address } = get(first)? {
-            let (20, &[_, element, 0..=3, 0]) = (r.code, r.args.as_slice()) else {
+            let (20, &[_, element, align @ 0..=4, 0]) = (r.code, r.args.as_slice()) else {
                 return Err(bad());
             };
             let table = values.literals.table(id);
-            if values.array_layout(table.ty, at)?.0 != element {
+            if values.array_layout(table.ty, at)?.0 != element || (align == 4 && !table.wide) {
                 return Err(bad());
             }
-            let dst = self.temp()?;
-            let op = 0x0010_900a | table.lane << 4;
-            self.packet(54, |out| {
-                out.extend([0x0010_0012, dst]);
-                match address {
-                    Address::Fixed(i) => out.extend([op, table.base + i]),
-                    Address::Temp(index) => {
-                        out.extend([op | 0x00c0_0000, table.base, 0x0010_000a, index])
+            let mut load = |word: usize| -> Result<u32> {
+                let dst = self.temp()?;
+                let column = table.columns[word];
+                let op = 0x0010_900a | column.lane << 4;
+                self.packet(54, |out| {
+                    out.extend([0x0010_0012, dst]);
+                    match address {
+                        Address::Fixed(i) => out.extend([op, column.base + i]),
+                        Address::Temp(index) => {
+                            out.extend([op | 0x00c0_0000, column.base, 0x0010_000a, index])
+                        }
+                        Address::Array => return Err(bad()),
                     }
-                    Address::Array => return Err(bad()),
-                }
-                Ok(())
-            })?;
-            return Ok(Some(Self::result(dst, values.scalar_float(element, at)?)));
+                    Ok(())
+                })?;
+                Ok(dst)
+            };
+            let lo = load(0)?;
+            return Ok(Some(if table.wide {
+                Value::Wide { lo, hi: load(1)? }
+            } else {
+                Self::result(lo, values.scalar_float(element, at)?)
+            }));
         }
         if let Value::Local { bank, address } = get(first)? {
             return self.local_access(r, bank, address, get);
@@ -264,6 +273,22 @@ mod tests {
         let (tokens, _) = registers(SHARED64).unwrap();
         let shader = ComputeShader::parse(&tokens).unwrap();
         assert_eq!(shader.workgroup_storage_bytes(), 9 * 8);
+        validate(&shader);
+    }
+
+    #[test]
+    fn constant_i64_tables_support_signed_and_unsigned_comparisons() {
+        let (tokens, _) = registers(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/lookup64.cs.dxil"
+        )))
+        .unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 0);
+        validate(&shader);
+    }
+
+    fn validate(shader: &ComputeShader) {
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

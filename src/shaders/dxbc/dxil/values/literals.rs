@@ -1,5 +1,6 @@
 //! Module-scope constant arrays share the shader's immediate constant buffer.
-//! Each array occupies a column, so varying indices need no division or swizzle.
+//! Each word of an element gets its own column, so the same varying index
+//! addresses both halves of a wide array without scaling or division.
 use super::{Address, Result, ShaderError, Value, invalid};
 use crate::shaders::dxbc::tokens::{IMMEDIATE_CONSTANT_DECLARATION, MAX_IMMEDIATE_CONSTANTS};
 use std::collections::BTreeMap;
@@ -8,6 +9,12 @@ use std::collections::BTreeMap;
 pub(in crate::shaders::dxbc::dxil) struct Table {
     pub ty: u64,
     pub len: u32,
+    pub wide: bool,
+    pub columns: [Column; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::shaders::dxbc::dxil) struct Column {
     pub base: u32,
     pub lane: u32,
 }
@@ -25,6 +32,7 @@ impl Literals {
         &mut self,
         ty: u64,
         len: u32,
+        wide: bool,
         initializer: u64,
         at: usize,
     ) -> Result<Value> {
@@ -34,7 +42,7 @@ impl Literals {
             .and_then(|v| v.checked_sub(1))
             .ok_or_else(|| invalid(at))?;
         if let Some(table) = self.globals.get(&id) {
-            if table.ty != ty {
+            if table.ty != ty || table.len != len || table.wide != wide {
                 return Err(invalid(at));
             }
         } else {
@@ -43,8 +51,8 @@ impl Literals {
                 Table {
                     ty,
                     len,
-                    base: 0,
-                    lane: 0,
+                    wide,
+                    columns: [Column::default(); 2],
                 },
             );
         }
@@ -72,26 +80,37 @@ impl Literals {
         if ty != table.ty || data.is_some_and(|d| d.len() != len) {
             return Err(invalid(at));
         }
-        let lane = (0..4).min_by_key(|&i| self.heights[i]).unwrap();
-        let base = self.heights[lane];
-        let end = base + len;
-        if end > MAX_IMMEDIATE_CONSTANTS {
-            return Err(ShaderError::unsupported(
-                at,
-                "DXIL immediate constant capacity",
-            ));
+        if !table.wide && data.is_some_and(|d| d.iter().any(|&v| v > u32::MAX as u64)) {
+            return Err(invalid(at));
         }
-        self.rows.resize(self.rows.len().max(end), [0; 4]);
+        let mut heights = self.heights;
+        for word in 0..=usize::from(table.wide) {
+            let lane = (0..4).min_by_key(|&i| heights[i]).unwrap();
+            let base = heights[lane];
+            heights[lane] += len;
+            if heights[lane] > MAX_IMMEDIATE_CONSTANTS {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "DXIL immediate constant capacity",
+                ));
+            }
+            table.columns[word] = Column {
+                base: base as u32,
+                lane: lane as u32,
+            };
+        }
+        self.heights = heights;
+        self.rows.resize(*heights.iter().max().unwrap(), [0; 4]);
         // Newly reserved words have not been used in this column.
         if let Some(data) = data {
-            for (row, &value) in self.rows[base..end].iter_mut().zip(data) {
-                row[lane] = u32::try_from(value).map_err(|_| invalid(at))?;
+            for word in 0..=usize::from(table.wide) {
+                let Column { base, lane } = table.columns[word];
+                for (row, &value) in self.rows[base as usize..].iter_mut().zip(data) {
+                    row[lane as usize] = (value >> (32 * word)) as u32;
+                }
             }
         }
         self.initialized += 1;
-        self.heights[lane] = end;
-        table.base = base as u32;
-        table.lane = lane as u32;
         Ok(())
     }
 
@@ -122,9 +141,9 @@ mod tests {
     fn constant_tables_share_columns_without_duplicate_storage() {
         let mut literals = Literals::default();
         for id in 1..=5 {
-            literals.declare(6, 2, id, 0).unwrap();
+            literals.declare(6, 2, false, id, 0).unwrap();
         }
-        literals.declare(6, 2, 1, 0).unwrap();
+        literals.declare(6, 2, false, 1, 0).unwrap();
         assert!(!literals.complete());
         for i in 0..5 {
             literals
@@ -136,14 +155,14 @@ mod tests {
             literals.rows,
             [[0, 1, 2, 3], [10, 11, 12, 13], [4, 0, 0, 0], [14, 0, 0, 0]]
         );
-        assert_eq!(literals.table(4).base, 2);
+        assert_eq!(literals.table(4).columns[0].base, 2);
     }
 
     #[test]
     fn zero_initializer_preserves_other_columns() {
         let mut literals = Literals::default();
-        literals.declare(6, 1, 1, 0).unwrap();
-        literals.declare(7, 2, 2, 0).unwrap();
+        literals.declare(6, 1, false, 1, 0).unwrap();
+        literals.declare(7, 2, false, 2, 0).unwrap();
         literals.initialize(0, 6, &[42], 0).unwrap();
         assert!(literals.fill(1, 6, None, 0).is_err());
         literals.fill(1, 7, None, 0).unwrap();
@@ -152,11 +171,32 @@ mod tests {
     }
 
     #[test]
+    fn wide_constants_keep_high_bits_and_use_independent_columns() {
+        let mut literals = Literals::default();
+        for id in 1..=3 {
+            literals.declare(6, 1, false, id, 0).unwrap();
+            literals.initialize((id - 1) as usize, 6, &[id], 0).unwrap();
+        }
+        literals.declare(7, 2, true, 4, 0).unwrap();
+        literals
+            .initialize(3, 7, &[0x8000000000000001, u64::MAX], 0)
+            .unwrap();
+        assert_eq!(
+            literals.rows,
+            [
+                [1, 2, 3, 1],
+                [0x80000000, 0, 0, u32::MAX],
+                [u32::MAX, 0, 0, 0]
+            ]
+        );
+    }
+
+    #[test]
     fn constants_must_match_the_declared_array_and_word_width() {
         let mut literals = Literals::default();
-        assert!(literals.declare(6, 2, 0, 0).is_err());
-        literals.declare(6, 2, 1, 0).unwrap();
-        assert!(literals.declare(9, 2, 1, 0).is_err());
+        assert!(literals.declare(6, 2, false, 0, 0).is_err());
+        literals.declare(6, 2, false, 1, 0).unwrap();
+        assert!(literals.declare(9, 2, false, 1, 0).is_err());
         assert!(literals.initialize(0, 9, &[1, 2], 0).is_err());
         assert!(literals.initialize(0, 6, &[1], 0).is_err());
         assert!(literals.initialize(0, 6, &[1, 1 << 32], 0).is_err());

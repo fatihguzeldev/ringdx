@@ -107,11 +107,11 @@ fn shade(in: Vertex) -> vec4f {
     } else {
         coverage *= clamp(0.5-d/band,0,1);
     }
-    if coverage<=0 { discard; }
     if masked {
         let xy=vec2i(floor(local-q.rect.xy+q.offset_radii.zw));
         coverage *= textureLoad(mask,xy,0).r;
     }
+    if coverage<=0 { discard; }
     let mode=paint & 7u;
     let clampSource=(paint & 8u)==0u;
     var color=q.color;

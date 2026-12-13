@@ -12,6 +12,8 @@ use crate::{
 
 #[derive(Default)]
 struct Gpu {
+    native_waves: bool,
+    software_waves: bool,
     unsupported_region: Option<modern::ResolveMode>,
     resolve_formats: Vec<[PixelFormat; 2]>,
     events: Vec<&'static str>,
@@ -32,6 +34,12 @@ impl Renderer for Gpu {
 
     fn supports_modern_draw(&self) -> bool {
         true
+    }
+    fn supports_pixel_waves(&self) -> bool {
+        self.native_waves
+    }
+    fn supports_software_pixel_waves(&self) -> bool {
+        self.software_waves
     }
     fn supports_color_sample_positions(&self) -> bool {
         true
@@ -247,16 +255,66 @@ impl Renderer for Gpu {
     }
 }
 
-fn setup() -> (Gpu, Device, CommandList) {
-    let gpu = Gpu::default();
+fn device_for(gpu: &Gpu) -> Device {
     let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
         .unwrap()
         .enum_adapter(0)
         .unwrap();
-    let device = Devices::default().create(1, adapter, &gpu).unwrap();
+    Devices::default().create(1, adapter, gpu).unwrap()
+}
+
+fn setup() -> (Gpu, Device, CommandList) {
+    let gpu = Gpu::default();
+    let device = device_for(&gpu);
     let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
     let list = device.create_command_list(0, &allocator).unwrap();
     (gpu, device, list)
+}
+
+#[test]
+fn pixel_wave_replay_respects_renderer_and_shader_requirements() {
+    use crate::graphics::{
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let vertex = crate::test_dxbc::position_only_vertex_shader();
+    let pixel = include_bytes!("../../../../tests/support/dxil/wave.ps.dxil");
+    let sample = include_bytes!("../../../../tests/support/dxil/wave_sample.ps.dxil");
+    for (native_waves, software_waves) in [(false, false), (false, true), (true, false)] {
+        let device = device_for(&Gpu {
+            native_waves,
+            software_waves,
+            ..Default::default()
+        });
+        assert_eq!(device.supports_pixel_waves(), native_waves);
+        let compile = |shader: &[u8]| {
+            device
+                .create_graphics_pipeline(
+                    &vertex,
+                    shader,
+                    Assembly::Triangles,
+                    &[VertexAttribute {
+                        location: 0,
+                        offset: 0,
+                        format: VertexFormat::Float4,
+                    }],
+                )
+                .map(|_| ())
+        };
+        let unsupported = Err(Error::UNSUPPORTED);
+        assert_eq!(
+            compile(pixel),
+            if native_waves || software_waves {
+                Ok(())
+            } else {
+                unsupported
+            }
+        );
+        assert_eq!(
+            compile(sample),
+            if native_waves { Ok(()) } else { unsupported }
+        );
+    }
 }
 
 #[test]

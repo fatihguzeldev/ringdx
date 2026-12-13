@@ -243,11 +243,14 @@ impl Process {
     ) -> Result<u64> {
         let mut f = value.format()?;
         match slot {
-            3..=8 | 28 | 30 | 32 => {
+            3..=8 | 28 | 30 | 32 | 34 => {
                 match slot {
                     28 | 32 if a.u32(0) > 1 => return Err(Error::INVALID_ARGUMENT),
                     28 => f.stacked = a.u32(0) != 0,
                     30 => f.last_line_wrapping = a.u32(0) != 0,
+                    34 => {
+                        f.fallback = (a[0] != 0).then(|| self.fallback(host, a[0])).transpose()?
+                    }
                     32 => f.optical_alignment = a.u32(0) != 0,
                     _ => paragraph(&mut f, slot, a.u32(0))?,
                 }
@@ -264,6 +267,13 @@ impl Process {
             29 => Ok(f.stacked.into()),
             31 => Ok(f.last_line_wrapping.into()),
             33 => Ok(f.optical_alignment.into()),
+            35 => self.output_optional(
+                host,
+                a[0],
+                f.fallback
+                    .map(|fallback| Object::Canvas(Rc::new(Canvas::Fallback(fallback)))),
+                I::WriteFontFallback,
+            ),
             11 => Ok(f.alignment as u64),
             12 => Ok(f.paragraph_alignment as u64),
             13 => Ok(wrapping(f.wrapping)),
@@ -318,7 +328,7 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             };
         }
-        if matches!(slot, 72..=77) && matches!(value, Canvas::Layout(_)) {
+        if matches!(slot, 72..=79) && matches!(value, Canvas::Layout(_)) {
             return self.format_call(host, value, slot - 44, a);
         }
         if slot < 28 || matches!(value, Canvas::Format(_)) {

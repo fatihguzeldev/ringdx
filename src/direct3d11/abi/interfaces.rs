@@ -89,6 +89,8 @@ interfaces! {
     D2dEffect = ("ID2D1Effect", 0x28211a43_7d89_476f_8181_2d6159b220ad, 19, D2dProperties),
     D2dColorContext = ("ID2D1ColorContext", 0x1c4820bb_5771_4518_a581_2fe4dd0ec657, 7, D2dResource),
     WriteFactory = ("IDWriteFactory", 0xb859ee5a_d838_4b5b_a2e8_1adc7d93db48, 24, Unknown),
+    WriteFontFallback = ("IDWriteFontFallback", 0xefa008f9_f7a1_48bf_b05c_f224713cc0ff, 4, Unknown),
+    WriteFontFallbackBuilder = ("IDWriteFontFallbackBuilder", 0xfd882d06_8aba_4fb8_b849_8be8b73e14de, 6, Unknown),
     WriteFontCollection = ("IDWriteFontCollection", 0xa84cee02_3eea_4eee_a827_87c1a02a0fcc, 7, Unknown),
     WriteFontList = ("IDWriteFontList", 0x1a0d8438_1d97_4ec1_aef9_a2fb86ed6acb, 6, Unknown),
     WriteFontFamily = ("IDWriteFontFamily", 0xda20d8ef_812a_4c43_9802_62ec4abd7add, 9, WriteFontList),

@@ -814,3 +814,48 @@ fn factory_effect_metadata_matches_the_graph_and_checks_optional_output_spans() 
         assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 250.);
     }
 }
+
+#[test]
+fn fallback_builder_pins_a_collection_and_maps_only_the_matching_utf16_prefix() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let family = wide(&mut h, 96, "Sample");
+        let locale = wide(&mut h, 120, "en-US");
+        let names = h.store(
+            160,
+            &family.to_le_bytes()[..if width == PointerWidth::Bits32 { 4 } else { 8 }],
+        );
+        let ranges = h.store(200, [72u32, 72].map(u32::to_le_bytes).as_flattened());
+        let bits = |v: f32| u64::from(v.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[family, 0, 400, 0, 5, bits(12.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(f, 27, &[out]).unwrap();
+        let builder = memory::pointer(&h, out).unwrap();
+        call!(builder, 3, &[ranges, 1, names, 1, 0, locale, 0, bits(1.25)]).unwrap();
+        call!(builder, 5, &[out]).unwrap();
+        let fallback = memory::pointer(&h, out).unwrap();
+        call!(format, 34, &[fallback]).unwrap();
+        call!(format, 35, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), fallback);
+        p.refresh_system_fonts(Default::default());
+        let map = [57, 5, 3, 0, 0, 400, 0, 5, out, out + 8, out + 16];
+        call!(fallback, 3, &map).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 2);
+        assert_eq!(
+            f32::from_le_bytes(memory::read(&h, out + 16).unwrap()),
+            1.25
+        );
+        let font = memory::pointer(&h, out + 8).unwrap();
+        assert_eq!(call!(font, 4, &[]), Ok(400));
+        let mut overlap = map;
+        overlap[10] = out + 8;
+        assert_eq!(call!(fallback, 3, &overlap), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(memory::pointer(&h, out + 8).unwrap(), font);
+    }
+}

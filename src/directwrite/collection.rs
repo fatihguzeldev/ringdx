@@ -131,6 +131,7 @@ impl FontFamily {
 #[derive(Debug, Default)]
 struct Snapshot {
     families: Vec<FontFamily>,
+    by_face: HashMap<u64, (usize, usize)>,
     by_name: HashMap<String, usize>,
     paths: HashMap<String, FontFace>,
     system: Vec<FontFace>,
@@ -173,6 +174,9 @@ impl FontCollection {
                     .or_default()
                     .push((*rank, font.face.clone()));
             }
+            s.by_face
+                .entry(font.face.identity())
+                .or_insert((family, s.families[family].fonts.len()));
             s.system.push(font.face.clone());
             s.families[family].fonts.push(font);
         }
@@ -180,6 +184,13 @@ impl FontCollection {
             list.sort_by_key(|&(rank, _)| rank);
         }
         Ok(Self(Rc::new(s)))
+    }
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
+    }
+    pub(crate) fn font_for_face(&self, face: &FontFace) -> Option<(usize, &Font)> {
+        let &(i, j) = self.0.by_face.get(&face.identity())?;
+        Some((i, &self.0.families[i].fonts[j]))
     }
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)

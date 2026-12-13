@@ -103,7 +103,21 @@ pub struct BufferMapping12 {
     pub lease: Rc<dyn crate::direct3d::d3d12::BufferLease>,
 }
 
+/// A contiguous UTF-16 run within one locale from the host analysis source.
+pub struct TextSpan {
+    pub text: Vec<u16>,
+    pub locale: String,
+}
+
 pub trait Host {
+    fn dwrite_text_span(
+        &mut self,
+        _source: u64,
+        _positions: std::ops::Range<u32>,
+    ) -> Result<TextSpan> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Retain the callback for the dynamic extent of one TextLayout::Draw call.
     fn dwrite_renderer(
         &mut self,

@@ -110,27 +110,19 @@ impl Process {
                     let Canvas::Face(face) = object.as_ref() else {
                         return Err(Error::INVALID_ARGUMENT);
                     };
-                    for (index, family) in c.families().iter().enumerate() {
-                        if let Some(font) = family
-                            .fonts()
-                            .iter()
-                            .find(|font| font.face.same_object(face))
-                        {
-                            let family = Rc::new(Canvas::Family {
-                                collection: value.clone(),
-                                index,
-                            });
-                            return self.canvas_output(
-                                host,
-                                a[1],
-                                Canvas::Font {
-                                    family,
-                                    font: font.clone(),
-                                },
-                            );
-                        }
-                    }
-                    Err(dw::Error::NO_FONT.into())
+                    let (index, font) = c.font_for_face(face).ok_or(dw::Error::NO_FONT)?;
+                    let family = Rc::new(Canvas::Family {
+                        collection: value.clone(),
+                        index,
+                    });
+                    self.canvas_output(
+                        host,
+                        a[1],
+                        Canvas::Font {
+                            family,
+                            font: font.clone(),
+                        },
+                    )
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },

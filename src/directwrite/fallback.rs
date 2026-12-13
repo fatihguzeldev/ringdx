@@ -27,14 +27,16 @@ struct Mapping {
 }
 #[derive(Default)]
 pub struct FontFallbackBuilder {
-    mappings: Vec<Mapping>,
+    mappings: Vec<Rc<Mapping>>,
     system: bool,
+    snapshot: Option<FontCollection>,
 }
 #[derive(Default, Debug)]
 struct Index {
-    mappings: Vec<Mapping>,
+    mappings: Vec<Rc<Mapping>>,
     by_start: BTreeMap<u32, Vec<usize>>,
     system: bool,
+    snapshot: Option<FontCollection>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct FontFallback(Rc<Index>);
@@ -45,6 +47,12 @@ pub struct MappedCharacters {
     pub length: usize,
 }
 impl FontFallbackBuilder {
+    pub(crate) fn with_base(collection: FontCollection) -> Self {
+        Self {
+            snapshot: Some(collection),
+            ..Default::default()
+        }
+    }
     pub fn add_mapping(&mut self, record: FontMapping) -> Result<()> {
         if !record.scale.is_finite()
             || record.scale <= 0.
@@ -64,19 +72,38 @@ impl FontFallbackBuilder {
             .iter()
             .filter_map(|name| record.collection.find_family_name(name))
             .collect();
-        self.mappings.push(Mapping { record, families });
+        self.mappings.push(Rc::new(Mapping { record, families }));
         Ok(())
     }
     pub fn include_system_fallback(&mut self) {
         self.system = true;
     }
+    pub(crate) fn checked_append(&mut self, fallback: &FontFallback) -> Result<()> {
+        if self.mappings.len() + fallback.0.mappings.len() > 65536 {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        self.add_mappings(fallback);
+        Ok(())
+    }
     pub fn add_mappings(&mut self, fallback: &FontFallback) {
         self.system |= fallback.0.system;
+        if self.snapshot.is_none() {
+            self.snapshot = fallback.0.snapshot.clone();
+        }
         self.mappings.extend(fallback.0.mappings.iter().cloned());
     }
     pub fn build(&self) -> FontFallback {
+        self.index(usize::MAX).expect("available address space")
+    }
+    pub(crate) fn build_bounded(&self) -> Result<FontFallback> {
+        self.index(4 * 1024 * 1024)
+    }
+    fn index(&self, mut remaining: usize) -> Result<FontFallback> {
         let mut events = Vec::new();
         for (i, mapping) in self.mappings.iter().enumerate() {
+            remaining = remaining
+                .checked_sub(mapping.record.ranges.len() * 2)
+                .ok_or(Error::OUT_OF_MEMORY)?;
             for range in &mapping.record.ranges {
                 events.push((*range.start(), false, i));
                 events.push((range.end() + 1, true, i));
@@ -93,13 +120,17 @@ impl FontFallbackBuilder {
                     active.insert(i);
                 }
             }
+            remaining = remaining
+                .checked_sub(active.len())
+                .ok_or(Error::OUT_OF_MEMORY)?;
             by_start.insert(batch[0].0, active.iter().copied().collect());
         }
-        FontFallback(Rc::new(Index {
+        Ok(FontFallback(Rc::new(Index {
             by_start,
             mappings: self.mappings.clone(),
             system: self.system,
-        }))
+            snapshot: self.snapshot.clone(),
+        })))
     }
 }
 
@@ -124,13 +155,71 @@ impl FontFace {
     }
 }
 impl FontFallback {
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
+    }
+    pub(crate) fn base(&self) -> FontCollection {
+        self.0.snapshot.clone().unwrap_or_default()
+    }
+    pub fn system(collection: FontCollection) -> Self {
+        Self(Rc::new(Index {
+            snapshot: Some(collection),
+            system: true,
+            ..Default::default()
+        }))
+    }
+    pub(crate) fn map_prefix(
+        &self,
+        base: &FontCollection,
+        family: &str,
+        attrs: FontAttributes,
+        locale: &str,
+        text: &[u16],
+    ) -> (usize, Option<(FontCollection, FontFace)>, f32) {
+        let primary = base.face(family, attrs).ok();
+        let mut mapped: Option<(FontCollection, FontFace)> = None;
+        let mut length = 0;
+        let mut scale = 1.;
+        let system = self.0.snapshot.as_ref().unwrap_or(base);
+        for end in GraphemeClusterSegmenter::new().segment_utf16(text).skip(1) {
+            let cluster = &text[length..end];
+            let next = primary
+                .as_ref()
+                .filter(|face| face.covers(cluster))
+                .map(|f| (f.clone(), 1., base))
+                .or_else(|| self.candidate(family, attrs, locale, cluster))
+                .or_else(|| {
+                    self.0
+                        .system
+                        .then(|| {
+                            system
+                                .fallback(locale)
+                                .find(|f| f.covers(cluster))
+                                .map(|f| (f.clone(), 1., system))
+                        })
+                        .flatten()
+                });
+            if length == 0 {
+                if let Some((face, new_scale, collection)) = next {
+                    scale = new_scale;
+                    mapped = Some((collection.clone(), face));
+                }
+            } else if mapped.as_ref().map(|(_, f)| (f.identity(), scale))
+                != next.map(|(f, s, _)| (f.identity(), s))
+            {
+                break;
+            }
+            length = end;
+        }
+        (length, mapped, scale)
+    }
     fn candidate(
         &self,
         family: &str,
         attrs: FontAttributes,
         locale: &str,
         cluster: &[u16],
-    ) -> Option<(FontFace, f32)> {
+    ) -> Option<(FontFace, f32, &FontCollection)> {
         let code = scalars(cluster).next()? as u32;
         let (_, candidates) = self.0.by_start.range(..=code).next_back()?;
         for &id in candidates {
@@ -155,7 +244,7 @@ impl FontFallback {
                 let family: &FontFamily = &families[idx];
                 let face = &family.first_match(attrs).face;
                 if face.covers(cluster) {
-                    return Some((face.clone(), record.scale));
+                    return Some((face.clone(), record.scale, &record.collection));
                 }
             }
         }
@@ -169,7 +258,7 @@ impl TextFormat {
             return (Some(style.face.clone()), 1.);
         }
         if let Some(explicit) = &self.fallback {
-            if let Some((face, scale)) =
+            if let Some((face, scale, _)) =
                 explicit.candidate(&self.family, self.attributes, &style.locale, cluster)
             {
                 return (Some(face), scale);
@@ -179,7 +268,10 @@ impl TextFormat {
             }
         }
         (
-            self.collection
+            self.fallback
+                .as_ref()
+                .and_then(|f| f.0.snapshot.as_ref())
+                .unwrap_or(&self.collection)
                 .fallback(&style.locale)
                 .find(|f| f.covers(cluster))
                 .cloned(),

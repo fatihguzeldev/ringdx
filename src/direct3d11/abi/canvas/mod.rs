@@ -11,6 +11,7 @@ mod analysis;
 mod color;
 mod drawing;
 mod effects;
+mod fallback;
 mod fonts;
 mod geometry;
 mod layout;
@@ -77,6 +78,8 @@ pub(super) enum Canvas {
     Layout(RefCell<Rc<dw::TextLayout>>),
     Typography(RefCell<dw::Typography>),
     Writing(dw::Factory),
+    Fallback(dw::FontFallback),
+    Builder(RefCell<fallback::Builder>),
     Collection(dw::FontCollection),
     Family {
         collection: Rc<Canvas>,
@@ -97,6 +100,8 @@ pub(super) enum Canvas {
 impl Canvas {
     pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
         match self.as_ref() {
+            Self::Fallback(f) => f.weak_native(),
+            Self::Collection(c) => c.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
             Self::Color { context, .. } => context.weak_native(),
@@ -126,6 +131,8 @@ impl Canvas {
             Self::Drawing(_) => I::D2dFactory1,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator,
             Self::Writing(_) => I::WriteFactory2,
+            Self::Fallback(_) => I::WriteFontFallback,
+            Self::Builder(_) => I::WriteFontFallbackBuilder,
             Self::Collection(_) => I::WriteFontCollection,
             Self::Family { .. } => I::WriteFontFamily,
             Self::List { .. } => I::WriteFontList,
@@ -302,6 +309,7 @@ impl Process {
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
+                26 | 27 => self.create_fallback(host, factory, slot, args[0]),
                 28 => self.translate_color(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
                 23 | 30 => self.run_analysis(host, slot, args),
@@ -313,6 +321,8 @@ impl Process {
                 15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Fallback(f) => self.map_characters(host, f, args),
+            Canvas::Builder(b) => self.builder_call(host, b, slot, args),
             Canvas::Layers(layers) => self.layer_call(host, id, layers, slot, args[0]),
             Canvas::Analyzer(analyzer) => self.shape_call(host, analyzer, slot, args),
             Canvas::Params(p) => Ok(match slot {

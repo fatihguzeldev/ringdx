@@ -204,6 +204,19 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dwrite_text_span(
+        &mut self,
+        source: u64,
+        positions: std::ops::Range<u32>,
+    ) -> Result<TextSpan> {
+        if source != 57 || positions != (5..8) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(TextSpan {
+            text: "HH ".encode_utf16().collect(),
+            locale: "en-US".into(),
+        })
+    }
     fn dwrite_renderer(
         &mut self,
         context: u64,

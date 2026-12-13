@@ -1268,6 +1268,15 @@ impl Render for Renderer {
         self.read_stream_output_statistics(scope)
     }
 
+    fn resolve_mesh_statistics(
+        &mut self,
+        primary: &crate::graphics::modern::BufferMemory,
+        amplification: &crate::graphics::modern::BufferMemory,
+        mesh: &crate::graphics::modern::BufferMemory,
+        result: &crate::graphics::modern::BufferMemory,
+    ) -> Result<()> {
+        self.merge_mesh_statistics(primary, amplification, mesh, result)
+    }
     fn finish_pipeline_statistics(
         &mut self,
         scope: &crate::graphics::modern::BufferMemory,

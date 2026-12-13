@@ -93,6 +93,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let queue = create!(CommandQueue12, 8, 128);
     h.host.words(128, &[0, 2, 0]);
     let visibility = create!(QueryHeap12, 39, 128);
+    h.host.words(128, &[7, 2, 0]);
+    let extended = create!(QueryHeap12, 39, 128);
+    h.host.words(128, &[2, 1, 0]);
+    let legacy = create!(QueryHeap12, 39, 128);
     let alloc = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12_6, 12, 0, 0, alloc, pso);
     h.host.words(128, &[2, 1, 0, 0]);
@@ -149,6 +153,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(448, &[0, 0, 0, 8, rows, 1]);
         call!(list, 48, &[rtv, 304, 0, 0]);
         if rows == 8 {
+            call!(list, 52, &[legacy, 3, 0]);
+            call!(list, 52, &[extended, 10, 0]);
             call!(list, 52, &[visibility, 1, 0]);
             call!(list, 52, &[visibility, 0, 1]);
         }
@@ -158,6 +164,13 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             _ => call!(list, 79, &[groups, 1, 1]),
         };
         if rows == 8 {
+            call!(list, 53, &[legacy, 3, 0]);
+            call!(list, 53, &[extended, 10, 0]);
+            // A second empty slot must not inherit the preceding query.
+            call!(list, 52, &[extended, 10, 1]);
+            call!(list, 53, &[extended, 10, 1]);
+            call!(list, 54, &[extended, 10, 0, 2, result, 48]);
+            call!(list, 54, &[legacy, 3, 0, 1, result, 272]);
             call!(list, 53, &[visibility, 0, 1]);
             call!(list, 53, &[visibility, 1, 0]);
             call!(list, 54, &[visibility, 1, 0, 1, result, 32]);
@@ -183,6 +196,20 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             "mesh visibility {} samples {}",
             word(32),
             word(40)
+        )));
+    }
+    let stats: [u64; 14] = std::array::from_fn(|i| word(48 + i * 8));
+    if stats[..5] != [0; 5]
+        || stats[5] != 3
+        || stats[6] == 0
+        || stats[7] == 0
+        || stats[8..] != [0, 0, 0, 2, 9, 3]
+        || h.bytes()[48..136] != h.bytes()[272..360]
+        || h.bytes()[160..272].iter().any(|&byte| byte != 0)
+    {
+        return Err(js(format!(
+            "Mesh query counters {stats:?}, legacy {:?}",
+            &h.bytes()[272..360]
         )));
     }
     for groups in 0..=2 {

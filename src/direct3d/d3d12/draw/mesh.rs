@@ -244,7 +244,13 @@ fn dispatch<const N: usize>(
         shader,
         predicate: queries.predicate.as_ref(),
         groups,
-        pipeline_statistics: &[],
+        // Amplification publishes a payload. Mesh writes vertices, indices
+        // and draw arguments into three separate allocations.
+        pipeline_statistics: if N == 1 {
+            &queries.amplification
+        } else {
+            &queries.mesh
+        },
         constants: &[Some(constants.clone())],
         shader_resources: &[],
         unordered_access: &views,

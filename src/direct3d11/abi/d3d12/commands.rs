@@ -89,7 +89,8 @@ impl Process {
                     1 => api::QueryHeapType::Timestamp,
                     2 => api::QueryHeapType::PipelineStatistics,
                     3 => api::QueryHeapType::StreamOutput,
-                    4 | 5 | 7 | 8 => return Err(Error::UNSUPPORTED),
+                    7 => api::QueryHeapType::PipelineStatistics1,
+                    4 | 5 | 8 => return Err(Error::UNSUPPORTED),
                     _ => return Err(Error::INVALID_ARGUMENT),
                 };
                 let heap =
@@ -335,6 +336,7 @@ impl Process {
             1 => api::QueryType::BinaryOcclusion,
             2 => api::QueryType::Timestamp,
             3 => api::QueryType::PipelineStatistics,
+            10 => api::QueryType::PipelineStatistics1,
             n @ 4..=7 => api::QueryType::StreamOutput((n - 4) as u8),
             _ => return Err(Error::INVALID_ARGUMENT),
         };

@@ -182,6 +182,7 @@ pub(super) struct State {
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
     statistics_reduction: Option<wgpu::ComputePipeline>,
+    mesh_statistics: Option<wgpu::ComputePipeline>,
 }
 
 struct Capture {
@@ -1244,6 +1245,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             Some(inline::Mode::Tessellation { .. }) => {
                 include_str!("draw/resident_statistics.wgsl")
             }
+            Some(_) if key.counted => include_str!("draw/counted_statistics.wgsl"),
             Some(_) => include_str!("draw/inline_statistics.wgsl"),
             None => "",
         };
@@ -1627,6 +1629,40 @@ impl<'a> ColorBindings<'a> {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn merge_mesh_statistics(
+        &mut self,
+        primary: &BufferMemory,
+        amplification: &BufferMemory,
+        mesh: &BufferMemory,
+        result: &BufferMemory,
+    ) -> Result<()> {
+        self.flush()?;
+        let primary = self.realize_buffer_memory(primary)?;
+        let amplification = self.realize_buffer_memory(amplification)?;
+        let mesh = self.realize_buffer_memory(mesh)?;
+        let dst = self.realize_buffer_memory(result)?;
+        let pipeline = self.software.draw.mesh_statistics.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Mesh query counters",
+                include_str!("draw/merge_mesh_statistics.wgsl"),
+                "merge",
+            )
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(
+            &mut encoder,
+            &self.device,
+            pipeline,
+            &[&primary, &amplification, &mesh, &dst],
+            [1, 1],
+            None,
+        );
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(result);
+        Ok(())
+    }
+
     fn software_color_bindings<'a>(
         &mut self,
         draw: &Draw<'a>,
@@ -3193,7 +3229,9 @@ impl Renderer {
                 .encode(&mut encoder);
                 (&buffers.output, vertex_count, 0)
             };
-            let setup_groups = if measure_mesh {
+            let setup_groups = if counted.is_some() {
+                1
+            } else if measure_mesh {
                 mesh_measure_groups
             } else {
                 primitives_on_page.div_ceil(64)
@@ -3283,7 +3321,8 @@ impl Renderer {
                     setup,
                     buffers[..if inline_vertex { 2 } else { buffers.len() }]
                         .iter()
-                        .copied(),
+                        .copied()
+                        .chain(counted.map(|args| (6, args.buffer))),
                     inline_constants.iter().flatten(),
                     regions.as_ref(),
                     (inline.as_ref(), None),

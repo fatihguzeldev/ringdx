@@ -589,7 +589,11 @@ impl<'a> Graphics<'a> {
                 queries: &queries.streams,
             }),
             occlusion_counts: &queries.counts,
-            pipeline_statistics: &queries.pipeline,
+            pipeline_statistics: if generated.is_some() {
+                &queries.mesh
+            } else {
+                &queries.pipeline
+            },
             raster_enabled,
             tessellation: state
                 .tessellation

@@ -1175,6 +1175,16 @@ pub trait Renderer {
     fn supports_d3d11_1_unordered_access(&self) -> bool {
         false
     }
+    /// Project the internal mesh producer and raster counters onto a guest query.
+    fn resolve_mesh_statistics(
+        &mut self,
+        _primary: &super::modern::BufferMemory,
+        _amplification: &super::modern::BufferMemory,
+        _mesh: &super::modern::BufferMemory,
+        _result: &super::modern::BufferMemory,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_pipeline_statistics(
         &mut self,
         _scope: &super::modern::BufferMemory,

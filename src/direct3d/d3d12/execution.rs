@@ -316,7 +316,7 @@ impl Command {
                 IndirectOperation::DispatchMesh => {
                     bindings
                         .graphics
-                        .indirect_mesh(renderer, cmd, &bindings.queries)?
+                        .indirect_mesh(renderer, cmd, bindings.queries.for_mesh())?
                 }
                 IndirectOperation::Dispatch => {
                     let compute = bindings.compute()?;
@@ -361,7 +361,7 @@ impl Command {
             Self::DispatchMesh(groups) => {
                 bindings
                     .graphics
-                    .mesh(renderer, *groups, &bindings.queries)?
+                    .mesh(renderer, *groups, bindings.queries.for_mesh())?
             }
             Self::Dispatch(groups) => bindings.compute()?.dispatch(
                 renderer,

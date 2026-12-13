@@ -18,6 +18,7 @@ pub enum QueryHeapType {
     Occlusion,
     Timestamp,
     PipelineStatistics,
+    PipelineStatistics1,
     StreamOutput,
 }
 
@@ -27,6 +28,7 @@ pub enum QueryType {
     BinaryOcclusion,
     Timestamp,
     PipelineStatistics,
+    PipelineStatistics1,
     StreamOutput(u8),
 }
 
@@ -36,6 +38,7 @@ impl QueryType {
             Self::Occlusion | Self::BinaryOcclusion => QueryHeapType::Occlusion,
             Self::Timestamp => QueryHeapType::Timestamp,
             Self::PipelineStatistics => QueryHeapType::PipelineStatistics,
+            Self::PipelineStatistics1 => QueryHeapType::PipelineStatistics1,
             Self::StreamOutput(_) => QueryHeapType::StreamOutput,
         }
     }
@@ -46,6 +49,7 @@ impl QueryHeapType {
         match self {
             Self::Occlusion | Self::Timestamp => 8,
             Self::PipelineStatistics => PipelineStatistics::SIZE as u32,
+            Self::PipelineStatistics1 => PipelineStatistics::SIZE as u32 + 3 * 8,
             Self::StreamOutput => 16,
         }
     }
@@ -239,7 +243,9 @@ impl Operation {
                 let supported = match kind {
                     QueryType::Occlusion => renderer.supports_counted_occlusion(),
                     QueryType::BinaryOcclusion => renderer.supports_occlusion_predicates(),
-                    QueryType::PipelineStatistics => renderer.supports_pipeline_statistics(),
+                    QueryType::PipelineStatistics | QueryType::PipelineStatistics1 => {
+                        renderer.supports_pipeline_statistics()
+                    }
                     QueryType::StreamOutput(_) => true,
                     QueryType::Timestamp => false,
                 };
@@ -297,7 +303,7 @@ impl Operation {
                 let result = if *kind == QueryType::Timestamp {
                     renderer.timestamp_buffer()?
                 } else {
-                    active.end(heap.key(*index), *kind)?
+                    active.end(renderer, heap.key(*index), *kind)?
                 };
                 heap.0.results.borrow_mut().insert(*index, (*kind, result));
             }
@@ -349,23 +355,36 @@ pub(super) struct Active {
     pub counts: Vec<BufferMemory>,
     pub binary: Vec<BufferMemory>,
     pub pipeline: Vec<BufferMemory>,
+    // Parallel prefixes of pipeline. Materialize only on a mesh dispatch
+    // and retain each generation until its own EndQuery.
+    pub mesh: Vec<BufferMemory>,
+    pub amplification: Vec<BufferMemory>,
     pub streams: Vec<StreamOutputQueryScope>,
     pub predicate: Option<Predicate>,
 }
 
 impl Active {
+    pub(super) fn for_mesh(&mut self) -> &Self {
+        let scope = || BufferMemory::zeroed(PipelineStatistics::SIZE as u32);
+        self.mesh.resize_with(self.pipeline.len(), scope);
+        self.amplification.resize_with(self.pipeline.len(), scope);
+        self
+    }
+
     fn begin(&mut self, key: Key, kind: QueryType) {
-        let size = if kind == QueryType::BinaryOcclusion {
-            4
-        } else {
-            kind.heap().stride()
+        let size = match kind {
+            QueryType::BinaryOcclusion => 4,
+            QueryType::PipelineStatistics1 => PipelineStatistics::SIZE as u32,
+            _ => kind.heap().stride(),
         };
         let memory = BufferMemory::new(vec![0; size as usize].into());
         self.started.insert(key, memory.clone());
         match kind {
             QueryType::Occlusion => self.counts.push(memory),
             QueryType::BinaryOcclusion => self.binary.push(memory),
-            QueryType::PipelineStatistics => self.pipeline.push(memory),
+            QueryType::PipelineStatistics | QueryType::PipelineStatistics1 => {
+                self.pipeline.push(memory)
+            }
             QueryType::StreamOutput(stream) => self.streams.push(StreamOutputQueryScope {
                 memory,
                 stream: Some(stream),
@@ -374,13 +393,40 @@ impl Active {
             QueryType::Timestamp => unreachable!(),
         }
     }
-    fn end(&mut self, key: Key, kind: QueryType) -> Result<BufferMemory> {
+    fn end(
+        &mut self,
+        renderer: &mut impl Renderer,
+        key: Key,
+        kind: QueryType,
+    ) -> Result<BufferMemory> {
         let memory = self.started.remove(&key).ok_or(Error::INVALID_ARGUMENT)?;
         let keep = |m: &BufferMemory| m.id() != memory.id();
         match kind {
             QueryType::Occlusion => self.counts.retain(keep),
             QueryType::BinaryOcclusion => self.binary.retain(keep),
-            QueryType::PipelineStatistics => self.pipeline.retain(keep),
+            QueryType::PipelineStatistics | QueryType::PipelineStatistics1 => {
+                let index = self
+                    .pipeline
+                    .iter()
+                    .position(|m| !keep(m))
+                    .ok_or(Error::INVALID_ARGUMENT)?;
+                self.pipeline.remove(index);
+                if index < self.mesh.len() {
+                    let result = BufferMemory::zeroed(kind.heap().stride());
+                    renderer.resolve_mesh_statistics(
+                        &memory,
+                        &self.amplification.remove(index),
+                        &self.mesh.remove(index),
+                        &result,
+                    )?;
+                    return Ok(result);
+                }
+                if kind == QueryType::PipelineStatistics1 {
+                    let result = BufferMemory::zeroed(kind.heap().stride());
+                    renderer.copy_modern_buffer(&memory, 0, &result, 0, memory.size())?;
+                    return Ok(result);
+                }
+            }
             QueryType::StreamOutput(_) => self.streams.retain(|s| keep(&s.memory)),
             QueryType::Timestamp => unreachable!(),
         }

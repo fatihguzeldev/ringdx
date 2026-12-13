@@ -2,6 +2,12 @@ use super::signature::{Signature, declare_register};
 use super::{Result, ShaderError, Value, metadata::Metadata};
 use crate::shaders::dxbc::{GeometryInput, TessellationDomain, container::Parts};
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FeedbackMap {
+    pub array: bool,
+    pub region_used: bool,
+}
+
 pub(super) struct Signatures {
     pub width: Option<u32>,
     pub domain: Option<TessellationDomain>,
@@ -9,7 +15,8 @@ pub(super) struct Signatures {
     pub threads: u32,
     pub input: Signature,
     pub output: Signature,
-    pub feedback: std::collections::BTreeMap<u32, bool>,
+    pub feedback: std::collections::BTreeMap<u32, FeedbackMap>,
+    pub texture_arrays: std::collections::BTreeSet<u32>,
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
 
@@ -180,6 +187,7 @@ pub(super) fn declarations(
         })?;
         (input, output, patch)
     };
+    let mut texture_arrays = std::collections::BTreeSet::new();
     let mut feedback = std::collections::BTreeMap::new();
     let mut typed_buffers = std::collections::BTreeMap::new();
     if resources != 0 {
@@ -205,6 +213,14 @@ pub(super) fn declarations(
                         .ok_or_else(invalid)?
                 };
                 let (opcode, reg, param) = match (class, kind, extra) {
+                    (0, 7, [samples, component]) if md.number(*samples)? == 0 => {
+                        texture_arrays.insert(md.number(id)?);
+                        (
+                            88 | 8 << 11,
+                            0x7000,
+                            Some(texture_component(md, *component, at)?),
+                        )
+                    }
                     (0, 2 | 10, [samples, component]) if md.number(*samples)? == 0 => (
                         88 | (if kind == 10 { 1 } else { 3 }) << 11,
                         0x7000,
@@ -223,7 +239,7 @@ pub(super) fn declarations(
                             Some(texture_component(md, *component, at)?),
                         )
                     }
-                    (1, 17, [coherent, counter, rov, layout])
+                    (1, 17 | 18, [coherent, counter, rov, layout])
                         if version >= 5
                             && [
                                 md.number(*coherent)?,
@@ -237,7 +253,15 @@ pub(super) fn declarations(
                         let mode = md.number(mode)?;
                         if md.number(tag)? != 2
                             || mode > 1
-                            || feedback.insert(md.number(id)?, mode == 1).is_some()
+                            || feedback
+                                .insert(
+                                    md.number(id)?,
+                                    FeedbackMap {
+                                        array: kind == 18,
+                                        region_used: mode == 1,
+                                    },
+                                )
+                                .is_some()
                         {
                             return Err(invalid());
                         }
@@ -283,6 +307,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        texture_arrays,
         feedback,
         domain,
         width,

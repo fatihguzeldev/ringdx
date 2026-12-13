@@ -143,6 +143,7 @@ mod tests {
             (fixture!("write_feedback_bias.ps"), 0xf01),
             (fixture!("write_feedback_level.cs"), 0x702),
             (fixture!("write_feedback_grad.cs"), 0xf03),
+            (fixture!("write_feedback_array.cs"), 0x702),
         ] {
             let (container, _) = registers(bytes).unwrap();
             let program = Parts::parse(&container).unwrap().program.unwrap().0;

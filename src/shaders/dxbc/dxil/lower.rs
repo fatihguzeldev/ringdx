@@ -220,9 +220,9 @@ impl Body {
                 let id = id.number(at)?;
                 let index = self.handle_index(id, index, flag)?;
                 if class == 1
-                    && let Some(&region_used) = self.sig.feedback.get(&id)
+                    && let Some(&map) = self.sig.feedback.get(&id)
                 {
-                    Feedback { index, region_used }
+                    Feedback { index, map }
                 } else {
                     Handle { class, index }
                 }

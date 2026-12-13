@@ -41,7 +41,7 @@ pub(super) enum Value {
     },
     Feedback {
         index: HandleIndex,
-        region_used: bool,
+        map: super::declarations::FeedbackMap,
     },
     Handle {
         class: u32,

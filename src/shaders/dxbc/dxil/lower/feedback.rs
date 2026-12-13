@@ -5,10 +5,7 @@ impl Body {
         use Value::{Feedback, Handle, Undef};
         let at = self.at;
         let [
-            Feedback {
-                index: map,
-                region_used,
-            },
+            Feedback { index, map },
             Handle {
                 class: 0,
                 index: texture,
@@ -19,22 +16,29 @@ impl Body {
             },
             u,
             v,
-            Undef,
+            layer,
             Undef,
             ref tail @ ..,
         ] = *args
         else {
             return Err(invalid(at));
         };
-        if self.sig.typed_buffers.contains_key(&(0, texture.id())) {
+        if self.sig.typed_buffers.contains_key(&(0, texture.id()))
+            || self.sig.texture_arrays.contains(&texture.id()) != map.array
+            || matches!(layer, Undef) == map.array
+        {
             return Err(invalid(at));
         }
-        let uv = self.vector(&[u, v], true)?;
+        let coords = if map.array {
+            [0x0010_0246, self.vector(&[u, v, layer], true)?]
+        } else {
+            [0x0010_0046, self.vector(&[u, v], true)?]
+        };
         let mut operands = Vec::with_capacity(18);
-        map.emit(&mut operands, 0x0021_e0f2);
+        index.emit(&mut operands, 0x0021_e0f2);
         texture.emit(&mut operands, 0x0020_7e46);
         sampler.emit(&mut operands, 0x0020_6000);
-        operands.extend([0x0010_0046, uv]);
+        operands.extend(coords);
         let (level, clamp) = match (op, name, tail) {
             (174, "writeSamplerFeedback", &[clamp]) => (None, clamp),
             (175, "writeSamplerFeedbackBias", &[bias, clamp]) => (Some(bias), clamp),
@@ -58,7 +62,8 @@ impl Body {
             value.source(&mut operands, at)?;
         }
         // Private linked opcodes retain the descriptor operands for stage remapping.
-        let opcode = (0x700 + op - 174) | u32::from(region_used) << 11 | u32::from(has_clamp) << 12;
+        let opcode =
+            (0x700 + op - 174) | u32::from(map.region_used) << 11 | u32::from(has_clamp) << 12;
         self.instruction(opcode, &operands, &[])
     }
 }

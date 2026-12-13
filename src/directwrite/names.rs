@@ -26,6 +26,7 @@ impl FontFace {
                 FontStyle::Normal
             },
         }
+        .with_axes(self.axis_coordinates())
     }
     pub fn font(&self) -> Result<Font> {
         for id in [

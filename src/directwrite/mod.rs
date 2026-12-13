@@ -4,7 +4,7 @@ mod collection;
 mod container;
 pub(crate) use container::MAX_FILE_BYTES;
 mod set;
-pub use set::{FontProperty, FontSet, FontSetBuilder};
+pub use set::{FontAxisRange, FontProperty, FontSet, FontSetBuilder};
 mod names;
 pub use collection::{
     Font, FontAttributes, FontCollection, FontFamily, FontStyle, LocalizedStrings,
@@ -42,8 +42,8 @@ pub(crate) use face::WeakFontFile;
 mod raster;
 mod remote;
 pub use face::{
-    DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, FontResource,
-    MetricGrid,
+    DesignMetrics, ExtendedMetrics, FontAxis, FontAxisValue, FontFace, FontFile, FontFragment,
+    FontResource, MetricGrid,
 };
 pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
 pub use remote::{FontDownloads, RemoteFont, RemoteMetadata, RemoteSource};

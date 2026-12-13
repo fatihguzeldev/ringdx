@@ -47,7 +47,7 @@ impl FontFace {
             && self.index() == other.index()
             && self.axis_coordinates().eq(other.axis_coordinates())
     }
-    pub fn font_axis_values(&self) -> Result<Vec<([u8; 4], f32)>> {
+    pub fn font_axis_values(&self) -> Result<Vec<FontAxisValue>> {
         let resource = self.resource()?;
         let mut values = resource
             .axes()
@@ -97,11 +97,9 @@ impl Metadata {
             })
         };
         let attrs = face.attributes();
-        let width = [50., 62.5, 75., 87.5, 100., 112.5, 125., 150., 200.]
-            [attrs.stretch.clamp(1, 9) as usize - 1];
         let standard = [
             (*b"wght", attrs.weight as f32),
-            (*b"wdth", width),
+            (*b"wdth", attrs.width()),
             (
                 *b"slnt",
                 font.post().map_or(0., |t| t.italic_angle().to_f64() as f32),
@@ -228,7 +226,7 @@ impl FontResource {
             self.face.names(value.name)?.unwrap_or_default(),
         ))
     }
-    pub fn create_face(&self, values: &[([u8; 4], f32)]) -> Result<FontFace> {
+    pub fn create_face(&self, values: &[FontAxisValue]) -> Result<FontFace> {
         if values.iter().any(|(_, v)| !v.is_finite()) {
             return Err(Error::INVALID_ARGUMENT);
         }

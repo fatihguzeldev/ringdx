@@ -3,7 +3,7 @@
 use super::*;
 use std::ops::Range;
 
-pub(super) fn read(host: &impl Host, address: u64, count: u32) -> Result<Rc<[([u8; 4], f32)]>> {
+pub(super) fn read(host: &impl Host, address: u64, count: u32) -> Result<Rc<[dw::FontAxisValue]>> {
     if count == 0 {
         return Ok(Default::default());
     }
@@ -25,7 +25,7 @@ pub(super) fn read(host: &impl Host, address: u64, count: u32) -> Result<Rc<[([u
 
 pub(super) fn write(
     host: &mut impl Host,
-    values: &[([u8; 4], f32)],
+    values: &[dw::FontAxisValue],
     address: u64,
     count: u32,
     range: Option<(u64, Range<usize>)>,

@@ -1,6 +1,6 @@
 //! A process publishes immutable manifest snapshots. Input order is the
 //! system order. Paths have already been canonicalized by Ring3's file broker.
-use super::{Error, FontFace, FontFile, Result};
+use super::{Error, FontAxisValue, FontFace, FontFile, Result};
 use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Debug, Default)]
@@ -66,6 +66,40 @@ impl Default for FontAttributes {
     }
 }
 impl FontAttributes {
+    const WIDTHS: [f32; 9] = [50., 62.5, 75., 87.5, 100., 112.5, 125., 150., 200.];
+    pub(super) fn width(self) -> f32 {
+        Self::WIDTHS[self.stretch.clamp(1, 9) as usize - 1]
+    }
+    pub fn with_axes(mut self, axes: impl IntoIterator<Item = FontAxisValue>) -> Self {
+        let mut italic = self.style == FontStyle::Italic;
+        let mut slanted = self.style == FontStyle::Oblique;
+        for (tag, value) in axes {
+            match &tag {
+                b"wght" => self.weight = value.round().clamp(1., 999.) as u16,
+                b"wdth" => {
+                    self.stretch = 1 + Self::WIDTHS
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            (**a - value).abs().total_cmp(&(**b - value).abs())
+                        })
+                        .unwrap()
+                        .0 as u8
+                }
+                b"ital" => italic = value >= 0.5,
+                b"slnt" => slanted = value != 0.,
+                _ => {}
+            }
+        }
+        self.style = if italic {
+            FontStyle::Italic
+        } else if slanted {
+            FontStyle::Oblique
+        } else {
+            FontStyle::Normal
+        };
+        self
+    }
     pub(super) fn distance(self, other: Self) -> (u8, u8, u16) {
         let style = if self.style == other.style {
             0
@@ -159,6 +193,9 @@ impl FontCollection {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let names = font.family_names.entries();
+            if names.is_empty() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             let family = s
                 .by_name
                 .get(&names[0].1.to_lowercase())

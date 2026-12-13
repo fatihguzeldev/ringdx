@@ -1,6 +1,8 @@
 //! Font sets preserve insertion order, property overrides and physical source
 //! identity. Subsets share the rows, including lazily materialized name records.
 use super::*;
+mod ranges;
+pub use ranges::FontAxisRange;
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -15,8 +17,9 @@ pub struct FontProperty {
 }
 const PROPERTIES: usize = 13;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Row {
+    ranges: OnceCell<Result<Rc<[FontAxisRange]>>>,
     font: Font,
     props: [OnceCell<Result<Option<LocalizedStrings>>>; PROPERTIES],
 }
@@ -32,6 +35,7 @@ impl Row {
     fn new(font: Font) -> Self {
         Self {
             font,
+            ranges: Default::default(),
             props: Default::default(),
         }
     }
@@ -68,7 +72,23 @@ impl Row {
             slot(p.id)?;
             grouped.entry(p.id).or_default().push((p.locale, p.value));
         }
-        let mut row = Self::new(face.font()?);
+        let font = match face.font() {
+            Err(Error::NO_FONT) => {
+                let family = grouped
+                    .get(&1)
+                    .or_else(|| grouped.get(&2))
+                    .ok_or(Error::NO_FONT)?;
+                Font {
+                    family_names: LocalizedStrings::new(family.clone())?,
+                    attributes: face.attributes(),
+                    face,
+                    path: None,
+                    fallback: Vec::new(),
+                }
+            }
+            other => other?,
+        };
+        let mut row = Self::new(font);
         for (id, entries) in grouped {
             let values = LocalizedStrings::new(entries)?;
             let value = values.string(0, false)?;
@@ -109,7 +129,21 @@ impl Row {
 pub struct FontSetBuilder(Vec<Rc<Row>>);
 impl FontSetBuilder {
     pub fn add_face(&mut self, face: FontFace, properties: Vec<FontProperty>) -> Result<()> {
+        self.add_font(face, properties, Vec::new())
+    }
+    pub fn add_font(
+        &mut self,
+        face: FontFace,
+        properties: Vec<FontProperty>,
+        ranges: Vec<FontAxisRange>,
+    ) -> Result<()> {
+        for range in &ranges {
+            range.validate()?;
+        }
         let row = Row::with_properties(face, properties)?;
+        if !ranges.is_empty() {
+            let _ = row.ranges.set(Ok(ranges.into()));
+        }
         self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         self.0.push(Rc::new(row));
         Ok(())
@@ -261,21 +295,44 @@ impl FontSet {
                 .collect(),
         ))
     }
-    pub fn filtered(&self, props: &[FontProperty]) -> Result<Self> {
+    pub fn property_indices(&self, props: &[FontProperty], any: bool) -> Result<Vec<usize>> {
         let Some((first, rest)) = props.split_first() else {
-            return Ok(self.clone());
+            return Ok((0..self.len()).collect());
         };
+        if any {
+            let mut selected = vec![false; self.len()];
+            for p in props {
+                for &i in self.lookup(p.id, &p.value)? {
+                    selected[i] = true;
+                }
+            }
+            return Ok(selected
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, yes)| yes.then_some(i))
+                .collect());
+        }
         let mut indices = self.lookup(first.id, &first.value)?.to_vec();
         for p in rest {
             let list = self.lookup(p.id, &p.value)?;
             indices.retain(|id| list.binary_search(id).is_ok());
         }
-        Ok(Self::new(
-            indices
-                .into_iter()
-                .map(|i| self.0.rows[i].clone())
-                .collect(),
-        ))
+        Ok(indices)
+    }
+    pub fn filtered(&self, props: &[FontProperty]) -> Result<Self> {
+        if props.is_empty() {
+            return Ok(self.clone());
+        }
+        self.select(&self.property_indices(props, false)?)
+    }
+    pub fn select(&self, indices: &[usize]) -> Result<Self> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(indices.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for &i in indices {
+            rows.push(self.0.rows.get(i).ok_or(Error::INVALID_ARGUMENT)?.clone());
+        }
+        Ok(Self::new(rows))
     }
     pub fn collection(&self) -> Result<FontCollection> {
         FontCollection::from_set(

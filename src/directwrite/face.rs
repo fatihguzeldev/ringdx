@@ -27,12 +27,15 @@ impl WeakFontFile {
     }
 }
 
+pub type FontAxisValue = ([u8; 4], f32);
+type InstanceKey = (u32, Vec<u32>);
+
 struct File {
     bytes: Blob,
     revision: u64,
     source: Source,
     faces: RefCell<HashMap<u32, Weak<Face>>>,
-    instances: RefCell<HashMap<(u32, Vec<u32>), Weak<Face>>>,
+    instances: RefCell<HashMap<InstanceKey, Weak<Face>>>,
 }
 
 enum Source {
@@ -84,6 +87,9 @@ impl FontFile {
             Source::Snapshot(_) => None,
             Source::Custom(loader, _) => Some(loader),
         }
+    }
+    pub(super) fn resource_key(&self, index: u32) -> (usize, u32) {
+        (Rc::as_ptr(&self.0) as usize, index)
     }
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
@@ -194,7 +200,7 @@ struct Face {
     metrics: Metrics,
     axes: Rc<std::cell::OnceCell<Vec<FontAxis>>>,
     resource: Rc<std::cell::OnceCell<Result<Rc<resource::Metadata>>>>,
-    coordinates: Vec<([u8; 4], f32)>,
+    coordinates: Vec<FontAxisValue>,
     colors: std::cell::OnceCell<Result<super::color::Colors>>,
     extended: std::cell::OnceCell<ExtendedMetrics>,
     latin: std::cell::OnceCell<Result<Box<[u16; 256]>>>,
@@ -268,7 +274,7 @@ impl FontFace {
                 .collect()
         })
     }
-    pub fn axis_coordinates(&self) -> impl ExactSizeIterator<Item = ([u8; 4], f32)> + '_ {
+    pub fn axis_coordinates(&self) -> impl ExactSizeIterator<Item = FontAxisValue> + '_ {
         self.axis_metadata()
             .iter()
             .enumerate()
@@ -280,7 +286,7 @@ impl FontFace {
                     .unwrap_or((axis.tag, axis.default))
             })
     }
-    pub fn with_axes(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
+    pub fn with_axes(&self, settings: &[FontAxisValue]) -> Result<Self> {
         let axes = self.axis_metadata();
         if settings
             .iter()
@@ -292,7 +298,7 @@ impl FontFace {
     }
     pub(super) fn layout_instance(
         &self,
-        settings: &[([u8; 4], f32)],
+        settings: &[FontAxisValue],
         optical: Option<f32>,
     ) -> Result<Self> {
         if (settings.is_empty() && optical.is_none()) || self.axis_metadata().is_empty() {
@@ -307,7 +313,7 @@ impl FontFace {
         values.extend_from_slice(settings);
         self.instantiate(&values)
     }
-    fn instantiate(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
+    fn instantiate(&self, settings: &[FontAxisValue]) -> Result<Self> {
         let mut coordinates = Vec::new();
         for axis in self.axis_metadata() {
             if ![axis.min, axis.max, axis.default]

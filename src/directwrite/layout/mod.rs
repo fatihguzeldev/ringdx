@@ -50,7 +50,7 @@ pub struct TextStyle {
     pub locale: Rc<str>,
     pub typography: Typography,
     /// Requested tag order survives fallback even if a selected face ignores a tag.
-    pub font_axes: Rc<[([u8; 4], f32)]>,
+    pub font_axes: Rc<[FontAxisValue]>,
     pub spacing: CharacterSpacing,
     pub underline: bool,
     pub strikethrough: bool,
@@ -361,7 +361,7 @@ impl TextLayout {
     pub fn set_font_axis_values(
         &mut self,
         range: Range<usize>,
-        axes: Rc<[([u8; 4], f32)]>,
+        axes: Rc<[FontAxisValue]>,
     ) -> Result<()> {
         self.edit_style(range, |old| {
             Rc::new(TextStyle {
@@ -370,7 +370,7 @@ impl TextLayout {
             })
         })
     }
-    pub fn font_axis_values(&self, position: usize) -> Result<(&[([u8; 4], f32)], Range<usize>)> {
+    pub fn font_axis_values(&self, position: usize) -> Result<(&[FontAxisValue], Range<usize>)> {
         let (style, mut range) = self.style_at(position)?;
         let index = self
             .styles

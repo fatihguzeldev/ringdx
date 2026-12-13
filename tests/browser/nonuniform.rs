@@ -18,7 +18,7 @@ async fn nonuniform(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(
             1 => 43,
             2 => 0,
             3 => 256,
-            _ if slot % 2 == 0 => slot + 1,
+            _ if slot % 2 == 0 || slot == 127 => slot + 1,
             _ => slot + 127,
         };
         let expected = (red + 256 * (slot % 14 + 1)) as u32;
@@ -123,7 +123,7 @@ async fn tier_one_bindings(
         modern::{ComponentMapping, Filter, SamplerDesc},
     };
     let table = device
-        .create_compute_pipeline(&modern_shader_bytes::compute_tier_one_registers())?
+        .create_compute_pipeline(&modern_shader_bytes::compute_tier_one_registers(true))?
         .create_table()?;
     let pixels = device.create_buffer(HeapType::Upload, 128 * 512, S::GENERIC_READ)?;
     let constants = device.create_buffer(HeapType::Upload, 14 * 256, S::GENERIC_READ)?;
@@ -167,7 +167,7 @@ async fn tier_one_bindings(
         let mapping = ComponentMapping::new(0x1688 | red).unwrap();
         table.write_texture_srv_with_mapping(slot, Some(&image), mapping)?;
     }
-    for slot in 0..16 {
+    for slot in 0..17 {
         let sampler = SamplerDesc {
             min: Filter::Point,
             mag: Filter::Point,

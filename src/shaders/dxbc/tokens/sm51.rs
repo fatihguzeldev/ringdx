@@ -6,7 +6,7 @@ use super::{
     raw::{extended_end, operand_end},
     uniform_resources,
 };
-use crate::shaders::dxbc::{UAV_SLOTS, container::Parts};
+use crate::shaders::dxbc::{SamplerUse, UAV_SLOTS, container::Parts};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -35,7 +35,7 @@ impl File {
             Self::Cbv => MAX_CONSTANT_SLOTS,
             Self::Srv => 128,
             Self::Uav => UAV_SLOTS,
-            Self::Sampler => 16,
+            Self::Sampler => SamplerUse::LINKED_SLOTS,
         }
     }
 }
@@ -306,6 +306,11 @@ fn lower_linked(
         let length = instruction_length(words, cursor).ok_or_else(invalid)?;
         let packet = &words[cursor..cursor + length];
         cursor += length;
+        // A selector can expand one instruction into thousands of branches.
+        // Include every subsequent static instruction in the same word budget.
+        if body.len() + length > MAX_INSTRUCTIONS * 16 {
+            return Err(ShaderError::unsupported(at, "SM5.1 program size"));
+        }
         let opcode = packet[0] & 2047;
         let declaration = match opcode {
             88 | 162 => Some((File::Srv, 7)),
@@ -334,7 +339,7 @@ fn lower_linked(
             {
                 return Err(invalid());
             }
-            if ranges.len() >= 256 {
+            if ranges.len() >= 256 + SamplerUse::LINKED_SLOTS {
                 return Err(ShaderError::unsupported(at, "SM5.1 descriptor range count"));
             }
             let mut range = Range {
@@ -450,7 +455,14 @@ fn lower_linked(
             uniform_resources::expand_array(&instruction, selectors, at, &mut body)?;
         }
     }
-    let mut result = Vec::with_capacity(body.len());
+    let declarations: usize = ranges
+        .iter()
+        .map(|r| r.used.len().max(1) * (r.declaration.len() - 3))
+        .sum();
+    if body.len() + declarations > MAX_INSTRUCTIONS * 16 {
+        return Err(ShaderError::unsupported(offset, "SM5.1 program size"));
+    }
+    let mut result = Vec::with_capacity(body.len() + declarations);
     let mut pos = 0;
     for range in &mut ranges {
         // A dense declaration is only required for dynamically selected arrays.
@@ -532,7 +544,7 @@ mod tests {
 
     #[test]
     fn tier_one_register_files_are_simultaneously_live() {
-        let bytes = crate::test_dxbc::compute_tier_one_registers();
+        let bytes = crate::test_dxbc::compute_tier_one_registers(false);
         let (normalized, slots) = registers(&bytes).unwrap();
         let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
         assert_eq!(shader.constant_buffers().len(), 14);
@@ -542,6 +554,28 @@ mod tests {
         assert_eq!(slots.location(File::Srv, 127), (127, 7));
         assert_eq!(slots.location(File::Uav, 7), (7, 9));
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    #[test]
+    fn static_sampler_beyond_the_dynamic_bank_uses_addressed_sampling_only() {
+        use crate::shaders::dxbc::{ComputeShader, enable_extended_sampler_source};
+        let bytes = crate::test_dxbc::compute_tier_one_registers(true);
+        let (normalized, slots) = registers(&bytes).unwrap();
+        // Unlinked SM5.0 remains limited to its 16 physical samplers.
+        assert!(ComputeShader::parse(&normalized).is_err());
+        let shader = ComputeShader::parse_linked(&normalized).unwrap();
+        assert_eq!(shader.samplers().len(), 17);
+        assert_eq!(shader.samplers().iter().filter(|s| s.native).count(), 16);
+        assert!(shader.samplers()[16].manual);
+        assert_eq!(slots.location(File::Sampler, 16), (42, 14));
+        let source = enable_extended_sampler_source(Cow::Borrowed(shader.source()));
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),

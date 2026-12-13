@@ -3346,22 +3346,30 @@ pub fn wide_render_targets_pixel_shader() -> Vec<u8> {
 
 /// All four Tier 1 descriptor files are read or written by one compute thread.
 #[allow(dead_code)]
-pub fn compute_tier_one_registers() -> Vec<u8> {
+pub fn compute_tier_one_registers(extra_sampler: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut code = vec![
         0x0700_0059, 0x0030_8e46, 1, 0, 13, 1, 8, // b0..13 in space8
         0x0700_1858, 0x0030_7000, 2, 0, 127, 0x5555, 7,
         0x0600_005a, 0x0030_6000, 3, 0, 15, 6,
         0x0700_009e, 0x0031_e000, 4, 0, 7, 4, 9,
-        0x0200_0068, 1, 0x0400_009b, 1, 1, 1,
     ];
+    if extra_sampler {
+        code.extend([0x0600_005a, 0x0030_6000, 5, 42, 42, 14]);
+    }
+    code.extend([0x0200_0068, 1, 0x0400_009b, 1, 1, 1]);
     for slot in 0..128 {
+        let (sampler_id, sampler) = if extra_sampler && slot == 127 {
+            (5, 42)
+        } else {
+            (3, slot % 16)
+        };
         // Sampling outside the image distinguishes WRAP from CLAMP. Convert
         // red from UNORM and add a separate constant before every write.
         #[rustfmt::skip]
         code.extend([
             0x1000_0048, 0x0010_00f2, 0, 0x4002, 1.25f32.to_bits(), 0.5f32.to_bits(), 0, 0,
-            0x0020_7e46, 2, slot, 0x0020_6000, 3, slot % 16, 0x4001, 0,
+            0x0020_7e46, 2, slot, 0x0020_6000, sampler_id, sampler, 0x4001, 0,
             0x0700_0038, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 256f32.to_bits(),
             0x0500_001c, 0x0010_0012, 0, 0x0010_000a, 0,
             0x0900_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0030_800a, 1, slot % 14, 0,

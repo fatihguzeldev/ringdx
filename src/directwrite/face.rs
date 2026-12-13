@@ -1,6 +1,7 @@
 mod kerning;
 mod metrics;
 mod resource;
+mod vertical;
 use super::{Error, OutlineGlyphFormat, Result};
 pub use metrics::{DesignMetrics, ExtendedMetrics, MetricGrid};
 use read_fonts::{FileRef, TableProvider, model::Blob, types::Tag};
@@ -153,6 +154,7 @@ impl FontFile {
             resource: Default::default(),
             coordinates: Vec::new(),
             colors: Default::default(),
+            vertical: Default::default(),
             latin: Default::default(),
             extended: Default::default(),
             shaper,
@@ -202,6 +204,7 @@ struct Face {
     index: u32,
     format: OutlineGlyphFormat,
     metrics: Metrics,
+    vertical: std::cell::OnceCell<Result<Option<Vec<u16>>>>,
     pair_tables: Rc<std::cell::OnceCell<Result<usize>>>,
     axes: Rc<std::cell::OnceCell<Vec<FontAxis>>>,
     resource: Rc<std::cell::OnceCell<Result<Rc<resource::Metadata>>>>,
@@ -411,6 +414,7 @@ impl FontFace {
             coordinates,
             colors: Default::default(),
             shaper,
+            vertical: Default::default(),
             latin: Default::default(),
             extended: Default::default(),
         });

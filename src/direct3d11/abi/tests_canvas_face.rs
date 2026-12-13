@@ -79,3 +79,61 @@ fn legacy_kerning_accumulates_horizontal_pairs_and_respects_override_and_output_
         assert_eq!(memory::read::<16>(&h, input).unwrap(), [0; 16]);
     }
 }
+
+#[test]
+fn vertical_forms_apply_first_single_subtable_then_follow_extension_and_preserve_uncovered_ids() {
+    #[rustfmt::skip]
+    let mut gsub = [
+        1,0,10,12,28, 0, // GSUB 1.0, empty script list
+        1,0x7665,0x7274,8, 0,2,0,1, // vert selects both lookups
+        2,6,40,
+        1,0,2,10,22, // single substitutions with overlapping coverage
+        1,6,1, 1,1,1, // 1 -> 2
+        1,6,3, 1,1,1, // 1 -> 4 must lose to the first subtable
+        7,0,1,8, 1,1,0,8, // extension to a single substitution
+        2,8,1,3, 1,1,2, // 2 -> 3
+    ];
+    let font = face_with_table(*b"GSUB", *b"GSUB", &gsub);
+    let ids = [1u16, 2, 3, 4];
+    let mut variants = [99u16; 5];
+    font.vertical_glyph_variants(&ids, &mut variants).unwrap();
+    assert_eq!(variants, [3, 3, 3, 4, 99]);
+    let n = gsub.len();
+    gsub[n - 4] = u16::MAX;
+    let damaged = face_with_table(*b"GSUB", *b"GSUB", &gsub);
+    assert_eq!(
+        damaged.vertical_glyph_variants(&ids, &mut variants),
+        Err(crate::directwrite::Error::FILE_FORMAT)
+    );
+    assert_eq!(variants, [3, 3, 3, 4, 99]);
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, _) = writing(width);
+        let face = publish_face(&mut h, &mut p, font.clone());
+        let plain = publish_face(
+            &mut h,
+            &mut p,
+            FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0).unwrap(),
+        );
+        let input = h.store(128, ids.map(u16::to_le_bytes).as_flattened());
+        let out = h.store(160, &[0xac; 10]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        assert_eq!(call!(face, 29, &[]), Ok(1));
+        assert_eq!(call!(plain, 29, &[]), Ok(0));
+        call!(face, 28, &[0, 0, 0]).unwrap();
+        call!(plain, 28, &[4, input, out]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap(),
+            ids.map(u16::to_le_bytes).as_flattened()
+        );
+        assert_eq!(memory::read::<2>(&h, out + 8).unwrap(), [0xac; 2]);
+        call!(face, 28, &[4, input, input]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, input).unwrap(),
+            [3u16, 3, 3, 4].map(u16::to_le_bytes).as_flattened()
+        );
+    }
+}

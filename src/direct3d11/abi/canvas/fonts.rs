@@ -558,6 +558,26 @@ impl Process {
                     Ok(0)
                 }
                 26 => Ok(face.has_kerning_pairs().into()),
+                28 => {
+                    let n = a.u32(0);
+                    if n == 0 {
+                        return Ok(0);
+                    }
+                    memory::validate_output(
+                        host,
+                        a[2],
+                        (n as usize).checked_mul(2).ok_or(Error::OUT_OF_MEMORY)?,
+                    )?;
+                    let ids = layout::utf16(host, a[1], n)?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(ids.len())
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    out.resize(ids.len(), 0u16);
+                    face.vertical_glyph_variants(&ids, &mut out)?;
+                    let bytes: Vec<_> = out.into_iter().map(u16::to_le_bytes).collect();
+                    memory::bytes(host, a[2], bytes.as_flattened())
+                }
+                29 => Ok(face.has_vertical_glyph_variants().into()),
                 35 => self.canvas_output(host, a[0], Canvas::Reference(face.clone())),
                 36 => memory::bytes(host, a[0], &face.extended_metrics().panose),
                 37 => Ok(face.attributes().weight.into()),

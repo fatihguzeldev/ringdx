@@ -29,6 +29,7 @@ fn wrapping(mode: Wrapping) -> u64 {
     match mode {
         Wrapping::Wrap => 0,
         Wrapping::NoWrap => 1,
+        Wrapping::EmergencyBreak => 2,
         Wrapping::WholeWord => 3,
         Wrapping::Character => 4,
     }
@@ -53,6 +54,7 @@ fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
             format.wrapping = match value {
                 0 => Wrapping::Wrap,
                 1 => Wrapping::NoWrap,
+                2 => Wrapping::EmergencyBreak,
                 3 => Wrapping::WholeWord,
                 4 => Wrapping::Character,
                 _ => return Err(Error::INVALID_ARGUMENT),
@@ -244,8 +246,18 @@ impl Process {
     ) -> Result<u64> {
         let mut f = value.format()?;
         match slot {
-            3..=8 | 28 | 30 | 32 | 34 => {
+            3..=8 | 10 | 28 | 30 | 32 | 34 => {
                 match slot {
+                    10 => {
+                        let [height, baseline] = [a.u32(1), a.u32(2)].map(f32::from_bits);
+                        f.line_spacing = match a.u32(0) {
+                            0 => dw::LineSpacing::Default,
+                            1 => dw::LineSpacing::Uniform { height, baseline },
+                            2 => dw::LineSpacing::Proportional { height, baseline },
+                            _ => return Err(Error::INVALID_ARGUMENT),
+                        };
+                        f.line_spacing.validate()?;
+                    }
                     28 | 32 if a.u32(0) > 1 => return Err(Error::INVALID_ARGUMENT),
                     28 => f.stacked = a.u32(0) != 0,
                     30 => f.last_line_wrapping = a.u32(0) != 0,
@@ -289,6 +301,21 @@ impl Process {
                 Some(dw::VerticalFlow::RightToLeft) => 3,
             }),
             16 => Ok(f.tab_stop.to_bits().into()),
+            18 => {
+                let (method, height, baseline) = match f.line_spacing {
+                    dw::LineSpacing::Default => (0u32, 0., 0.),
+                    dw::LineSpacing::Uniform { height, baseline } => (1, height, baseline),
+                    dw::LineSpacing::Proportional { height, baseline } => (2, height, baseline),
+                };
+                analysis::publish(
+                    host,
+                    [
+                        (a[0], &method.to_le_bytes()),
+                        (a[1], &height.to_le_bytes()),
+                        (a[2], &baseline.to_le_bytes()),
+                    ],
+                )
+            }
             19 => self.canvas_output(host, a[0], Canvas::Collection(f.collection)),
             20 => Ok(f.family.encode_utf16().count() as u64),
             21 => string(host, a[0], a.u32(1), &f.family),

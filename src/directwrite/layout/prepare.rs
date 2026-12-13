@@ -344,6 +344,7 @@ impl TextLayout {
         if self.format.vertical_flow.is_some() {
             baseline = height * 0.5;
         }
+        let (height, baseline) = self.format.line_spacing.resolve(height, baseline);
         let remaining = self.width - width;
         let left = match (self.format.alignment, self.format.rtl) {
             (Alignment::Center, _) => remaining * 0.5,
@@ -465,7 +466,7 @@ impl TextLayout {
         }
     }
 
-    pub(super) fn position(&mut self) {
+    pub(super) fn position(&mut self) -> Result<()> {
         self.ink.take();
         let mut lines: Vec<Placed> = Vec::new();
         let mut total = 0.;
@@ -509,6 +510,9 @@ impl TextLayout {
             }
             metrics.top = total;
             total += metrics.height;
+            if !total.is_finite() || !metrics.baseline.is_finite() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             lines.push(Placed { metrics, line });
             if hide {
                 break;
@@ -529,6 +533,9 @@ impl TextLayout {
             if self.format.vertical_flow.is_none() && self.format.bottom_to_top {
                 placed.metrics.top = self.height - placed.metrics.top - placed.metrics.height;
             }
+            if !(placed.metrics.top + placed.metrics.baseline).is_finite() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             metrics.width = metrics.width.max(placed.metrics.width);
             metrics.width_including_trailing_whitespace = metrics
                 .width_including_trailing_whitespace
@@ -536,5 +543,6 @@ impl TextLayout {
         }
         self.metrics = metrics;
         self.lines = lines;
+        Ok(())
     }
 }

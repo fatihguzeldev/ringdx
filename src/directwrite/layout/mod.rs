@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc};
 mod vertical;
 pub use vertical::VerticalFlow;
 mod spacing;
-pub use spacing::CharacterSpacing;
+pub use spacing::{CharacterSpacing, LineSpacing};
 mod ink;
 pub use ink::OverhangMetrics;
 mod hit;
@@ -26,6 +26,7 @@ pub enum Wrapping {
     #[default]
     Wrap,
     NoWrap,
+    EmergencyBreak,
     WholeWord,
     Character,
 }
@@ -84,6 +85,7 @@ pub struct TextFormat {
     pub last_line_wrapping: bool,
     pub optical_alignment: bool,
     pub tab_stop: f32,
+    pub line_spacing: LineSpacing,
     pub trimming: Option<Trimming>,
     pub measuring_mode: MeasuringMode,
     pub number_substitution: NumberSubstitution,
@@ -91,6 +93,7 @@ pub struct TextFormat {
 impl TextFormat {
     fn validate_bounds(&self, width: f32, height: f32) -> Result<()> {
         self.style.validate()?;
+        self.line_spacing.validate()?;
         if ![width, height]
             .into_iter()
             .all(|d| d.is_finite() && d >= 0.)
@@ -132,6 +135,7 @@ impl TextFormat {
             last_line_wrapping: true,
             optical_alignment: false,
             tab_stop: 4. * em_size,
+            line_spacing: Default::default(),
             trimming: None,
             measuring_mode: Default::default(),
             number_substitution: Default::default(),
@@ -270,7 +274,7 @@ impl TextLayout {
         layout
             .paragraphs
             .push(Rc::new(layout.prepare(start..text.len())?));
-        layout.position();
+        layout.position()?;
         Ok(layout)
     }
     pub fn text(&self) -> &[u16] {
@@ -395,7 +399,7 @@ impl TextLayout {
             }
             next.paragraphs[i] = Rc::new(next.prepare(p)?);
         }
-        next.position();
+        next.position()?;
         *self = next;
         Ok(())
     }
@@ -427,7 +431,7 @@ impl TextLayout {
             let range = next.paragraphs[i].range.clone();
             next.paragraphs[i] = Rc::new(next.prepare(range)?);
         }
-        next.position();
+        next.position()?;
         *self = next;
         Ok(())
     }

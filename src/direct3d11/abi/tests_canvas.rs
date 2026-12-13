@@ -1141,3 +1141,60 @@ fn number_substitution_survives_release_between_shaping_and_placement() {
         assert_eq!(memory::read::<4>(&h, advances).unwrap(), saved);
     }
 }
+
+#[test]
+fn line_spacing_controls_each_line_and_failed_reflow_preserves_the_layout() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let lines = h.base + 352;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 192, "H\nH");
+        let bits = |x: f32| u64::from(x.to_bits());
+        let read = |h: &Guest, address| f32::from_le_bytes(memory::read(h, address).unwrap());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(12.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(format, 5, &[2]).unwrap();
+        call!(format, 10, &[1, bits(30.), bits(19.)]).unwrap();
+        call!(f, 18, &[text, 3, format, bits(120.), bits(200.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(layout, 13, &[]), Ok(2));
+        call!(layout, 59, &[lines, 2, out]).unwrap();
+        for line in [lines, lines + 24] {
+            assert_eq!(read(&h, line + 12), 30.);
+            assert_eq!(read(&h, line + 16), 19.);
+        }
+        call!(layout, 60, &[out]).unwrap();
+        assert_eq!(read(&h, out + 16), 60.);
+        call!(layout, 65, &[2, 0, out, out + 4, out + 8]).unwrap();
+        assert_eq!(read(&h, out + 4), 30.);
+        assert_eq!(read(&h, out + 8 + 20), 30.);
+        call!(layout, 10, &[0, 0, 0]).unwrap();
+        call!(layout, 59, &[lines, 2, out]).unwrap();
+        let (height, baseline) = (read(&h, lines + 12), read(&h, lines + 16));
+        call!(layout, 10, &[2, bits(2.), bits(0.5)]).unwrap();
+        assert_eq!(
+            call!(layout, 10, &[2, bits(f32::MAX), bits(1.)]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(layout, 59, &[lines, 2, out]).unwrap();
+        assert_eq!(read(&h, lines + 12), height * 2.);
+        assert_eq!(read(&h, lines + 16), baseline * 0.5);
+        call!(layout, 18, &[out, out + 4, out + 8]).unwrap();
+        let expected = [2u32, 2f32.to_bits(), 0.5f32.to_bits()].map(u32::to_le_bytes);
+        assert_eq!(
+            call!(format, 18, &[out, out + 4, out + 4]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            expected.as_flattened()
+        );
+    }
+}

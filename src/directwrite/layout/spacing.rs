@@ -91,3 +91,42 @@ impl TextLayout {
         Ok((style.typography.pair_kerning(), range))
     }
 }
+
+/// Spacing is applied after the largest run and inline metrics are known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineSpacing {
+    #[default]
+    Default,
+    Uniform {
+        height: f32,
+        baseline: f32,
+    },
+    Proportional {
+        height: f32,
+        baseline: f32,
+    },
+}
+
+impl LineSpacing {
+    pub(crate) fn validate(self) -> Result<()> {
+        match self {
+            Self::Default => Ok(()),
+            Self::Uniform { height, baseline } | Self::Proportional { height, baseline }
+                if height > 0. && height.is_finite() && baseline >= 0. && baseline.is_finite() =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
+    pub(super) fn resolve(self, natural_height: f32, natural_baseline: f32) -> (f32, f32) {
+        match self {
+            Self::Default => (natural_height, natural_baseline),
+            Self::Uniform { height, baseline } => (height, baseline),
+            Self::Proportional { height, baseline } => {
+                (height * natural_height, baseline * natural_baseline)
+            }
+        }
+    }
+}

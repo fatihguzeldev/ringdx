@@ -414,6 +414,7 @@ impl Body {
                 value
             }
             (60..=65, _, _) => self.sample(op, name, args, reads_status)?,
+            (73 | 74, _, _) => self.gather(op, name, args, reads_status)?,
             (81, "calculateLOD.f32", _) => self.lod(args)?,
             (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
                 self.scalar(234, args, false)?

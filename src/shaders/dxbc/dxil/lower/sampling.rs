@@ -79,6 +79,78 @@ impl Body {
         })
     }
 
+    pub(super) fn gather(
+        &mut self,
+        op: u32,
+        name: &str,
+        args: &[Value],
+        reads_status: bool,
+    ) -> Result<Value> {
+        use Value::{Constant, Handle, Undef};
+        let at = self.at;
+        let [
+            Handle { class: 0, index },
+            Handle {
+                class: 3,
+                index: sampler,
+            },
+            x,
+            y,
+            z,
+            w,
+            ox,
+            oy,
+            Constant(channel @ 0..=3, false),
+            ref tail @ ..,
+        ] = *args
+        else {
+            return Err(invalid(at));
+        };
+        let comparison = match (op, name, tail) {
+            (73, "textureGather.f32" | "textureGather.i32", []) => false,
+            (74, "textureGatherCmp.f32", &[reference])
+                if channel == 0 && reference.float(at)? =>
+            {
+                true
+            }
+            _ => return Err(invalid(at)),
+        };
+        let dim = self.texture(0, index)?;
+        let coords = self.texture_coords(dim, &[x, y, z, w], true)?;
+        let dst = self.temp()?;
+        let mut operands = vec![0x0010_00f2, dst];
+        let status = self.feedback(&mut operands, reads_status)?;
+        operands.extend(coords);
+        // Programmable gather offsets are six-bit values, distinct from
+        // the signed four-bit immediate offsets of sample instructions.
+        let offset = !matches!(
+            (ox, oy),
+            (Undef, Undef) | (Constant(0, false), Constant(0, false))
+        );
+        if offset {
+            operands.extend([0x0010_0046, self.vector(&[ox, oy], false)?]);
+        }
+        index.emit(&mut operands, 0x0020_7e46);
+        sampler.emit(&mut operands, 0x0020_600a | channel << 4);
+        let opcode = match (offset, comparison, reads_status) {
+            (false, false, false) => 109,
+            (false, true, false) => 126,
+            (true, false, false) => 127,
+            (true, true, false) => 128,
+            (false, false, true) => 219,
+            (false, true, true) => 220,
+            (true, false, true) => 221,
+            (true, true, true) => 222,
+        };
+        self.instruction(opcode, &operands, tail)?;
+        Ok(Value::Vector {
+            status,
+            index: dst,
+            mask: 15,
+            float: name.ends_with("f32"),
+        })
+    }
+
     pub(super) fn lod(&mut self, args: &[Value]) -> Result<Value> {
         use Value::{Boolean, Handle};
         let [

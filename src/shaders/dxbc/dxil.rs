@@ -271,6 +271,7 @@ mod tests {
             fixture!("typed_dims.cs"),
             fixture!("shapes.cs"),
             fixture!("gradient.cs"),
+            fixture!("gather.cs"),
             fixture!("typed_buffer.cs"),
             fixture!("dimensions.cs"),
         ] {

@@ -435,12 +435,15 @@ impl Body {
                 ],
             ) => {
                 let zero = Constant(0, false);
-                let (op, reg, level) = match (class, mip) {
-                    (0, _) => (45, 0x0020_7e46, mip),
-                    (1, Undef) => (163, 0x0021_ee46, zero),
+                let dim = self.texture(class, index)?;
+                let (op, reg, level, sample) = match (class, mip) {
+                    (0, _) if dim.is_multisampled() && !mip.float(at)? => {
+                        (46, 0x0020_7e46, zero, std::slice::from_ref(&mip))
+                    }
+                    (0, _) if !dim.is_multisampled() => (45, 0x0020_7e46, mip, &[][..]),
+                    (1, Undef) => (163, 0x0021_ee46, zero, &[][..]),
                     _ => return Err(bad()),
                 };
-                let dim = self.texture(class, index)?;
                 if matches!(dim, TextureDimension::Cube | TextureDimension::CubeArray) {
                     return Err(bad());
                 }
@@ -458,14 +461,13 @@ impl Body {
                 let status = self.feedback(&mut operands, reads_status)?;
                 operands.extend([0x0010_0e46, coords]);
                 index.emit(&mut operands, reg);
-                let opcode = if status.is_none() {
-                    op
-                } else if class == 0 {
-                    223
-                } else {
-                    225
+                let opcode = match (status, op) {
+                    (None, _) => op,
+                    (_, 45) => 223,
+                    (_, 46) => 224,
+                    _ => 225,
                 };
-                self.instruction(opcode, &operands, &[])?;
+                self.instruction(opcode, &operands, sample)?;
                 Vector {
                     status,
                     index: dst,
@@ -508,21 +510,27 @@ impl Body {
                     mip,
                 ],
             ) => {
-                // Buffer queries omit the mip operand. The shared decoder
-                // validates BUFINFO vs RESINFO against the actual view kind.
-                let buffer = matches!(mip, Undef);
+                // Both buffers and MSAA textures omit the mip. DXIL returns
+                // the sample count in W, which DXBC queries separately.
+                let dim = self.sig.textures.get(&(class, index.id())).copied();
+                let ms = dim.is_some_and(TextureDimension::is_multisampled);
+                let buffer = dim.is_none();
+                if matches!(mip, Undef) != (buffer || ms) {
+                    return Err(bad());
+                }
+                let mip = if ms { Constant(0, false) } else { mip };
                 if !buffer && (mip.float(at)? || (class == 1 && mip.number(at)? != 0)) {
                     return Err(bad());
                 }
-                let mask = if buffer {
-                    1
-                } else {
-                    let dimensions = match self.texture(class, index)? {
+                let mut mask = if let Some(dim) = dim {
+                    let dimensions = match dim {
                         TextureDimension::Cube => 3,
                         TextureDimension::CubeArray => 7,
                         d => d.coordinate_mask(),
                     };
-                    dimensions | if class == 0 { 8 } else { 0 }
+                    dimensions | if class == 0 && !ms { 8 } else { 0 }
+                } else {
+                    1
                 };
                 let dst = self.temp()?;
                 let opcode = if buffer { 121 } else { 61 | (2 << 11) };
@@ -534,6 +542,14 @@ impl Body {
                     index.emit(words, if class == 0 { 0x0020_7e46 } else { 0x0021_ee46 });
                     Ok(())
                 })?;
+                if ms {
+                    self.packet(111 | 0x800, |words| {
+                        words.extend([0x0010_0082, dst]);
+                        index.emit(words, 0x0020_7006);
+                        Ok(())
+                    })?;
+                    mask |= 8;
+                }
                 Vector {
                     status: None,
                     index: dst,

@@ -1,10 +1,7 @@
 //! Internal dispatch records occupy the first registers in the generated CS.
 //! Keep guest locations for root-signature matching and relocate only the
 //! operands emitted by guest DXIL handles.
-use super::super::super::{
-    declarations::{structure_stride, texture_component},
-    values::HandleIndex,
-};
+use super::super::super::{declarations::structure_stride, values::HandleIndex};
 use super::super::ShaderError;
 use super::{Metadata, Result, Signatures, invalid};
 use crate::shaders::dxbc::BindingFile as File;
@@ -98,8 +95,19 @@ pub(super) fn declare(
                     words.extend([0x0300_005a, 0x0010_6000, slot]);
                     0
                 }
-                (File::Srv | File::Uav, 1 | 2 | 4..=7 | 9..=12, _) => {
+                (File::Srv | File::Uav, 1..=10, _) => {
                     let write = file == File::Uav;
+                    let (controls, component) =
+                        result.declare_view(md, (u32::from(write), id), kind, extra, at)?;
+                    let (opcode, operand) = if write {
+                        (0x0400_009c, 0x0011_e000)
+                    } else {
+                        (0x0400_0058, 0x0010_7000)
+                    };
+                    words.extend([opcode | controls, operand, slot, component]);
+                    0
+                }
+                (File::Srv | File::Uav, 11 | 12, _) => {
                     let layout = match (file, extra) {
                         (File::Srv, [samples, layout]) if md.number(*samples)? == 0 => *layout,
                         (File::Uav, [coherent, counter, rov, layout])
@@ -113,20 +121,7 @@ pub(super) fn declare(
                         }
                         _ => return Err(ShaderError::unsupported(at, "mesh view flags")),
                     };
-                    if kind <= 10 {
-                        let component = texture_component(md, layout, at)?;
-                        let (opcode, operand) = if write {
-                            (0x0400_009c, 0x0011_e000)
-                        } else {
-                            (0x0400_0058, 0x0010_7000)
-                        };
-                        let dimension =
-                            result.declare_view(u32::from(write), id, kind, component, at)?;
-                        words.extend([opcode | dimension << 11, operand, slot, component]);
-                        0
-                    } else {
-                        buffer(md, words, slot, write, kind, layout, at)?
-                    }
+                    buffer(md, words, slot, file == File::Uav, kind, layout, at)?
                 }
                 _ => return Err(ShaderError::unsupported(at, "mesh resource type")),
             };

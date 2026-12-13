@@ -283,6 +283,27 @@ mod tests {
     }
 
     #[test]
+    fn multisampled_loads_keep_array_coordinates_and_sample_counts() {
+        use crate::shaders::dxbc::{BindingFile, ComputeShader, TextureDimension, registers};
+        let (tokens, slots) = registers(fixture!("multisampled.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        let mut shapes = [None; 2];
+        for t in shader.textures() {
+            let (register, space) = slots.location(BindingFile::Srv, t.slot);
+            assert_eq!(space, 0);
+            shapes[register as usize] = Some((t.dimension, t.samples));
+        }
+        assert_eq!(
+            shapes,
+            [
+                Some((TextureDimension::D2Ms, 4)),
+                Some((TextureDimension::D2MsArray, 4))
+            ]
+        );
+        validate(shader.source());
+    }
+
+    #[test]
     fn dynamic_handles_keep_absolute_registers_and_independent_selectors() {
         use crate::shaders::dxbc::{BindingFile, ComputeShader, registers};
         use BindingFile::{Cbv, Sampler, Srv, Uav};

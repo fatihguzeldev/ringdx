@@ -40,37 +40,56 @@ impl Signatures {
     // Preserve the declared shape by class and ID before relocating registers.
     pub(super) fn declare_view(
         &mut self,
-        class: u32,
-        id: u32,
+        md: &Metadata<'_>,
+        key: (u32, u32),
         kind: u32,
-        component: u32,
+        extra: &[u64],
         at: usize,
-    ) -> Result<u32> {
+    ) -> Result<(u32, u32)> {
         use TextureDimension::*;
-        let key = (class, id);
+        let class = key.0;
+        let (samples, layout) = match (class, extra) {
+            (0, [samples, layout]) => (md.number(*samples)?, *layout),
+            (1, [coherent, counter, rov, layout])
+                if [
+                    md.number(*coherent)?,
+                    md.number(*counter)?,
+                    md.number(*rov)?,
+                ] == [0; 3] =>
+            {
+                (0, *layout)
+            }
+            _ => return Err(ShaderError::unsupported(at, "DXIL view flags")),
+        };
+        if samples > 127 || samples != 0 && !matches!(kind, 3 | 8) {
+            return Err(ShaderError::invalid(at, "DXIL sample count"));
+        }
+        let component = texture_component(md, layout, at)?;
         if self.typed_buffers.contains_key(&key) || self.textures.contains_key(&key) {
             return Err(ShaderError::invalid(at, "duplicate DXIL view"));
         }
         let (dimension, token) = match kind {
             1 => (D1, 2),
             2 => (D2, 3),
+            3 if class == 0 => (D2Ms, 4),
             4 => (D3, 5),
             5 if class == 0 => (Cube, 6),
             6 => (D1Array, 7),
             7 => (D2Array, 8),
+            8 if class == 0 => (D2MsArray, 9),
             9 if class == 0 => (CubeArray, 10),
             10 => {
                 self.typed_buffers.insert(key, component == 0x5555);
-                return Ok(1);
+                return Ok((1 << 11, component));
             }
             _ => return Err(ShaderError::unsupported(at, "DXIL view dimension")),
         };
         self.textures.insert(key, dimension);
-        Ok(token)
+        Ok((token << 11 | samples << 16, component))
     }
 }
 
-pub(super) fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
+fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
     if let [key, kind] = *md.node(node)?
         && md.number(key)? == 0
     {
@@ -320,26 +339,12 @@ pub(super) fn declarations(
                         .ok_or_else(invalid)?
                 };
                 let (opcode, reg, param) = match (class, kind, extra) {
-                    (0 | 1, 1 | 2 | 4..=7 | 9 | 10, _) => {
-                        let layout = match (class, extra) {
-                            (0, [samples, layout]) if md.number(*samples)? == 0 => *layout,
-                            (1, [coherent, counter, rov, layout])
-                                if [
-                                    md.number(*coherent)?,
-                                    md.number(*counter)?,
-                                    md.number(*rov)?,
-                                ] == [0; 3] =>
-                            {
-                                *layout
-                            }
-                            _ => return Err(ShaderError::unsupported(at, "DXIL view flags")),
-                        };
-                        let component = texture_component(md, layout, at)?;
-                        let dimension = views.declare_view(
-                            class as u32,
-                            md.number(id)?,
+                    (0 | 1, 1..=10, _) => {
+                        let (controls, component) = views.declare_view(
+                            md,
+                            (class as u32, md.number(id)?),
                             kind,
-                            component,
+                            extra,
                             at,
                         )?;
                         let (op, file) = if class == 0 {
@@ -347,7 +352,7 @@ pub(super) fn declarations(
                         } else {
                             (156, 0x1e000)
                         };
-                        (op | dimension << 11, file, Some(component))
+                        (op | controls, file, Some(component))
                     }
                     (1, 17 | 18, [coherent, counter, rov, layout])
                         if version >= 5

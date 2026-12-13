@@ -566,6 +566,22 @@ fn analyzer_placements_and_glyph_masks_share_one_validated_guest_run() {
         let face = memory::pointer(&h, out).unwrap();
         call!(factory, 21, &[out]).unwrap();
         let analyzer = memory::pointer(&h, out).unwrap();
+        let latin = icu_properties::PropertyParser::<icu_properties::props::Script>::new()
+            .get_strict_u16("Latn")
+            .unwrap() as u64;
+        assert_eq!(
+            call!(analyzer, 20, &[face, latin, 0, 0, out, 0]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        let count = u32::from_le_bytes(memory::read(&h, out).unwrap());
+        let tags = h.base + 768;
+        call!(analyzer, 20, &[face, latin, 0, count.into(), out, tags]).unwrap();
+        assert!(
+            memory::read_vec(&h, tags, count as usize * 4)
+                .unwrap()
+                .chunks_exact(4)
+                .any(|t| t == b"liga")
+        );
         let text = wide(&mut h, 128, "Hi");
         let script = h.store(160, &[0; 4]);
         let map = h.store(192, &[0xcc; 4]);
@@ -586,6 +602,21 @@ fn analyzer_placements_and_glyph_masks_share_one_validated_guest_run() {
         call!(analyzer, 7, &glyphs).unwrap();
         assert_eq!(memory::read::<4>(&h, map).unwrap(), [0, 0, 1, 0]);
         assert_eq!(memory::read::<4>(&h, out).unwrap(), [2, 0, 0, 0]);
+        call!(
+            analyzer,
+            21,
+            &[
+                face,
+                latin,
+                0,
+                u32::from_le_bytes(*b"liga").into(),
+                2,
+                ids,
+                out
+            ]
+        )
+        .unwrap();
+        assert_eq!(memory::read::<2>(&h, out).unwrap(), [0, 0]);
         let em = u64::from(18f32.to_bits());
         let args = [
             text, map, props, 2, ids, flags, 2, face, em, 0, 0, script, 0, 0, 0, 0, advances,

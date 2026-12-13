@@ -143,7 +143,8 @@ impl Process {
         };
         let upright = a[axis] != 0;
         let rtl = a[axis + 1] != 0;
-        let _: [u8; 8] = memory::read(host, a[axis + 2])?;
+        let analysis =
+            source::script_analysis(u64::from_le_bytes(memory::read(host, a[axis + 2])?))?;
         let locale = if a[axis + 3] == 0 {
             "und".into()
         } else {
@@ -182,10 +183,17 @@ impl Process {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let typography = features(host, ptr)?;
-            let script = dw::analyze_text(piece, rtl)
-                .first()
-                .ok_or(Error::INVALID_ARGUMENT)?
-                .script;
+            let script = if matches!(
+                analysis,
+                dw::Script::Common | dw::Script::Unknown | dw::Script::Inherited
+            ) {
+                dw::analyze_text(piece, rtl)
+                    .first()
+                    .ok_or(Error::INVALID_ARGUMENT)?
+                    .script
+            } else {
+                analysis
+            };
             let options = dw::RunOptions {
                 locale: &locale,
                 script,

@@ -4,6 +4,20 @@ use super::*;
 use crate::direct3d11::abi::TextAnalysis;
 use icu_properties::{PropertyParser, props::Script};
 
+pub(super) fn script_analysis(value: u64) -> Result<dw::Script> {
+    use icu_properties::{PropertyNamesShort, props::EnumeratedProperty};
+    fn property<T: EnumeratedProperty>(id: u16) -> Result<T> {
+        T::try_from_u32(id.into()).map_err(|_| Error::INVALID_ARGUMENT)
+    }
+    let script = property::<Script>(value as u16)?;
+    if value >> 32 > 1 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    PropertyNamesShort::<Script>::new()
+        .get(script)
+        .and_then(dw::Script::from_short_name)
+        .ok_or(Error::INVALID_ARGUMENT)
+}
 fn breaks(text: &[u16], clusters: &[dw::TextCluster]) -> Result<Vec<u8>> {
     let mut flags = Vec::new();
     flags

@@ -1,5 +1,6 @@
 //! Itemization and OpenType shaping retain UTF-16 code unit indices throughout.
 mod bidi;
+mod features;
 use super::{Error, FontFace, Glyph, GlyphOffset, GlyphRun, Result};
 pub(crate) use bidi::levels as bidi_levels;
 use harfrust::{Buffer, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};

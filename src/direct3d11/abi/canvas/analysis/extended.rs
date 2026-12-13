@@ -101,6 +101,39 @@ impl Process {
                     dw::TextAnalyzer::orientation_transform(a.u32(0), a.u32(1) != 0, origin)?;
                 memory::bytes(host, out, transform.map(f32::to_le_bytes).as_flattened())
             }
+            20 | 21 => {
+                let (face, _) = self.font_face(host, a[0])?;
+                let script = source::script_analysis(a[1])?;
+                let locale = if a[2] == 0 {
+                    String::from("und")
+                } else {
+                    fonts::name(host, a[2])?
+                };
+                if slot == 20 {
+                    let tags = face.typographic_features(script, &locale)?;
+                    let count = tags.len() as u32;
+                    if count > a.u32(3) {
+                        memory::bytes(host, a[4], &count.to_le_bytes())?;
+                        return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+                    }
+                    publish(
+                        host,
+                        [(a[4], &count.to_le_bytes()), (a[5], tags.as_flattened())],
+                    )
+                } else {
+                    if a.u32(4) > 65535 {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    let ids = layout::utf16(host, a[5], a.u32(4))?;
+                    let flags = face.check_typographic_feature(
+                        script,
+                        &locale,
+                        a.u32(3).to_le_bytes(),
+                        &ids,
+                    )?;
+                    publish(host, [(a[6], &flags)])
+                }
+            }
             _ => Err(NOT_IMPLEMENTED),
         }
     }

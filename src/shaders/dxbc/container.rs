@@ -265,6 +265,14 @@ impl<'a> Parts<'a> {
             .map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))
     }
 
+    pub(super) fn mesh_primitives(&self) -> Result<Vec<Input>, ShaderError> {
+        let Some((part, b"PSG1")) = self.patch else {
+            return self.patch_signature();
+        };
+        let [attributes, ..] = signatures(part, b"PSG1", SignatureKind::MeshPrimitives)?;
+        Ok(attributes)
+    }
+
     pub(super) fn input_signature(&self) -> Result<Vec<Input>, ShaderError> {
         let (input, tag) = self
             .input
@@ -281,16 +289,35 @@ impl<'a> Parts<'a> {
         let (output, tag) = self
             .output
             .ok_or_else(|| ShaderError::invalid(0, "missing DXBC output signature"))?;
-        signatures(output, tag, geometry)
+        signatures(
+            output,
+            tag,
+            if geometry {
+                SignatureKind::Geometry
+            } else {
+                SignatureKind::Stage
+            },
+        )
     }
 }
 
 fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
-    let [signature, ..] = signatures(part, tag, false)?;
+    let [signature, ..] = signatures(part, tag, SignatureKind::Stage)?;
     Ok(signature)
 }
 
-fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>; 4], ShaderError> {
+enum SignatureKind {
+    Stage,
+    Geometry,
+    MeshPrimitives,
+}
+
+fn signatures(
+    part: Chunk<'_>,
+    tag: &[u8],
+    kind: SignatureKind,
+) -> Result<[Vec<Input>; 4], ShaderError> {
+    let geometry = matches!(kind, SignatureKind::Geometry);
     let count = part.word(0)? as usize;
     let offset = part.word(4)? as usize;
     if offset < 8 || !offset.is_multiple_of(4) || count > if geometry { 512 } else { 128 } {
@@ -344,7 +371,14 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
         }
         let semantic = std::str::from_utf8(name).unwrap().to_owned();
         let semantic_index = part.word(entry + 4)?;
+        // SV_CullPrimitive has no user register. Only the mesh primitive
+        // signature can carry this special scalar, consumed before linking.
+        let cull = matches!(kind, SignatureKind::MeshPrimitives)
+            && part.word(entry + 8)? == 25
+            && semantic.eq_ignore_ascii_case("SV_CullPrimitive")
+            && semantic_index == 0;
         let system_value = match part.word(entry + 8)? {
+            25 if cull => SystemValue::Arbitrary,
             0 if semantic.eq_ignore_ascii_case("SV_Target") => SystemValue::Target,
             0 if semantic.eq_ignore_ascii_case("SV_Depth") => SystemValue::Depth,
             0 if semantic.eq_ignore_ascii_case("SV_DepthGreaterEqual") => {
@@ -394,6 +428,7 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
         let location = part.word(entry + 16)?;
         let mask = part.word(entry + 20)? as u8;
         let valid_location = match system_value {
+            _ if cull => location == u32::MAX && mask == 1 && component_type == ComponentType::Uint,
             SystemValue::Depth
             | SystemValue::DepthGreaterEqual
             | SystemValue::DepthLessEqual

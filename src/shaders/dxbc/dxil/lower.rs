@@ -686,7 +686,7 @@ impl Body {
                 self.amplify(values, [x, y, z], payload)?;
                 return Ok(None);
             }
-            (168 | 169 | 171, _, _) if self.sig.stage == 13 => {
+            (168 | 169 | 171 | 172, _, _) if self.sig.stage == 13 => {
                 self.mesh_output(op, name, args)?;
                 return Ok(None);
             }

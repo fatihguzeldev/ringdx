@@ -31,6 +31,15 @@ impl Signature {
         Ok((element.first + row, element.col + col, element.float))
     }
 
+    pub fn mesh_cull(&self, id: Value, row: Value, col: Value, at: usize) -> Result<bool> {
+        Ok(self
+            .0
+            .get(id.number(at)? as usize)
+            .is_some_and(|e| e.first == u32::MAX)
+            && row.number(at)? == 0
+            && col.number(at)? == 0)
+    }
+
     pub fn declare(
         md: &Metadata<'_>,
         id: u64,
@@ -51,16 +60,15 @@ impl Signature {
                 md.number(first)?,
                 md.number(col)?,
             );
-            // DXC lists SV_PrimitiveID in a geometry input signature, but
-            // uses a dedicated intrinsic instead of assigning a register.
+            // Geometry primitive IDs and mesh cull bits have no register.
             let col = if first == u32::MAX
                 && col == 255
                 && rows == 1
                 && cols == 1
-                && slots
-                    .first()
-                    .is_some_and(|s| s.system_value == SystemValue::PrimitiveId)
-            {
+                && slots.first().is_some_and(|s| {
+                    s.system_value == SystemValue::PrimitiveId
+                        || s.semantic.eq_ignore_ascii_case("SV_CullPrimitive")
+                }) {
                 0
             } else {
                 col

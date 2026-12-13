@@ -24,6 +24,20 @@ pub(crate) struct Layout {
     pub primitives: u32,
     pub corners: u32,
     pub stride: u32,
+    pub vertex_stride: u32,
+    pub cull: bool,
+}
+
+impl Layout {
+    pub fn expand(self) -> bool {
+        self.stride != self.vertex_stride || self.cull
+    }
+    pub fn vertex_rows(self) -> u32 {
+        self.vertices + u32::from(self.expand()) * self.primitives * (1 + self.corners)
+    }
+    pub fn index_words(self) -> u32 {
+        self.primitives * (self.corners + u32::from(self.cull))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -92,15 +106,13 @@ impl MeshShader {
         let [0, outs, primitive] = *md.node(sig)? else {
             return Err(bad());
         };
-        if resources != 0 || primitive != 0 {
-            return Err(ShaderError::unsupported(
-                at,
-                "mesh resources or primitive attributes",
-            ));
+        if resources != 0 {
+            return Err(ShaderError::unsupported(at, "mesh resources"));
         }
-        let slots = parts.output_signature()?;
+        let mut slots = parts.output_signature()?;
+        let attributes = parts.mesh_primitives()?;
         if !parts.input_signature()?.is_empty()
-            || !parts.patch_signature()?.is_empty()
+            || (primitive == 0) != attributes.is_empty()
             || !slots
                 .iter()
                 .any(|s| s.system_value == SystemValue::Position && s.mask == 15)
@@ -108,8 +120,38 @@ impl MeshShader {
             return Err(bad());
         }
         let output = Signature::declare(&md, outs, &slots, at, |_, _| Ok(()))?;
+        let patch = if attributes.is_empty() {
+            Signature::default()
+        } else {
+            Signature::declare(&md, primitive, &attributes, at, |_, mode| {
+                if mode == 1 { Ok(()) } else { Err(bad()) }
+            })?
+        };
+        let vertex_rows = 1 + slots.iter().map(|s| s.location).max().ok_or_else(bad)?;
+        let components: u64 = slots.iter().map(|s| u64::from(s.mask.count_ones())).sum();
+        let mut prim_components = 0;
+        let mut cull = false;
+        for mut input in attributes {
+            if input.location == u32::MAX {
+                cull = true;
+                continue;
+            }
+            prim_components += u64::from(input.mask.count_ones());
+            input.location += vertex_rows;
+            if input.location >= 32
+                || slots.iter().any(|s| {
+                    s.semantic_index == input.semantic_index
+                        && s.semantic.eq_ignore_ascii_case(&input.semantic)
+                })
+            {
+                return Err(bad());
+            }
+            slots.push(input);
+        }
         let vertex = Shader::from_captured_outputs(&slots)?;
         let layout = Layout {
+            cull,
+            vertex_stride: vertex_rows * 16,
             vertices: md.number(vs)?,
             primitives: md.number(ps)?,
             corners: match md.number(shape)? {
@@ -119,7 +161,6 @@ impl MeshShader {
             },
             stride: 16 * (1 + slots.iter().map(|s| s.location).max().ok_or_else(bad)?),
         };
-        let components: u64 = slots.iter().map(|s| u64::from(s.mask.count_ones())).sum();
         let shared: u64 = values
             .shared
             .iter()
@@ -129,7 +170,8 @@ impl MeshShader {
             || !(1..=256).contains(&layout.primitives)
             || layout.stride > 32 * 16
             || !within_limits(
-                components * 4 * u64::from(layout.vertices.next_multiple_of(32)),
+                components * 4 * u64::from(layout.vertices.next_multiple_of(32))
+                    + prim_components * 4 * u64::from(layout.primitives.next_multiple_of(32)),
                 u64::from(payload_bytes),
                 shared,
             )
@@ -145,6 +187,7 @@ impl MeshShader {
         }
         let sig = Signatures {
             stage: 13,
+            patch,
             payload_bytes,
             output,
             mesh_workgroup: workgroup,
@@ -322,7 +365,7 @@ impl Body {
         let bad = || invalid(at);
         let mesh = self.sig.mesh.ok_or_else(bad)?;
         let l = mesh.layout;
-        let stride = l.primitives * l.corners;
+        let stride = l.index_words();
         match (op, name, args) {
             (168, "setMeshOutputCounts", &[vertices, primitives]) if mesh.counts.is_none() => {
                 if vertices.float(at)? || primitives.float(at)? {
@@ -345,7 +388,7 @@ impl Body {
                 self.instruction(31, &[], &[lane])?;
                 let n = self.binary(2, [primitives, uint(l.corners)])?;
                 let first = self.binary(2, [linear, uint(stride)])?;
-                let base = self.binary(2, [linear, uint(l.vertices)])?;
+                let base = self.binary(2, [linear, uint(l.vertex_rows())])?;
                 for (i, v) in [n, uint(1), first, base, uint(0)].into_iter().enumerate() {
                     let address =
                         self.scalar(35, &[linear, uint(20), uint(i as u32 * 4)], false)?;
@@ -389,7 +432,7 @@ impl Body {
                 self.instruction(31 | 1 << 18, &[], &[active])?;
                 let vertex = self.scalar(
                     35,
-                    &[mesh.group.ok_or_else(bad)?, uint(l.vertices), index],
+                    &[mesh.group.ok_or_else(bad)?, uint(l.vertex_rows()), index],
                     false,
                 )?;
                 let dst = self.scalar(
@@ -399,23 +442,51 @@ impl Body {
                 )?;
                 self.mesh_store(0, dst, v)?;
             }
+            (
+                172,
+                "storePrimitiveOutput.f32" | "storePrimitiveOutput.i32",
+                &[id, row, col, v, index],
+            ) => {
+                let [_, primitives] = mesh.counts.ok_or_else(bad)?;
+                let active = self.compare(36, [index, primitives])?;
+                self.instruction(31 | 1 << 18, &[], &[active])?;
+                let group = mesh.group.ok_or_else(bad)?;
+                let float = v.float(at)?;
+                if index.float(at)? || float != name.ends_with("f32") {
+                    return Err(bad());
+                }
+                if l.cull && self.sig.patch.mesh_cull(id, row, col, at)? {
+                    if float {
+                        return Err(bad());
+                    }
+                    let base = self.scalar(35, &[group, uint(stride), index], false)?;
+                    let address = self.scalar(
+                        35,
+                        &[base, uint(4), uint(4 * l.corners * l.primitives)],
+                        false,
+                    )?;
+                    self.mesh_store(1, address, v)?;
+                } else {
+                    let (location, lane, ty) = self.sig.patch.location(id, row, col, at)?;
+                    if float != ty {
+                        return Err(bad());
+                    }
+                    let row = self.scalar(35, &[group, uint(l.vertex_rows()), index], false)?;
+                    let offset = l.vertices * l.stride + l.vertex_stride + location * 16 + lane * 4;
+                    let address = self.scalar(35, &[row, uint(l.stride), uint(offset)], false)?;
+                    self.mesh_store(0, address, v)?;
+                }
+            }
             (169, "emitIndices", &[index, x, y, z]) => {
                 let [vertices, primitives] = mesh.counts.ok_or_else(bad)?;
                 let active = self.compare(36, [index, primitives])?;
                 self.instruction(31 | 1 << 18, &[], &[active])?;
-                let primitive = self.scalar(
-                    35,
-                    &[mesh.group.ok_or_else(bad)?, uint(l.primitives), index],
-                    false,
-                )?;
+                let group_base = self.binary(2, [mesh.group.ok_or_else(bad)?, uint(stride)])?;
+                let primitive = self.scalar(35, &[index, uint(l.corners), group_base], false)?;
                 for (i, &corner) in [x, y, z][..l.corners as usize].iter().enumerate() {
                     let valid = self.compare(36, [corner, vertices])?;
                     let safe = self.select([valid, corner, uint(0)])?;
-                    let dst = self.scalar(
-                        35,
-                        &[primitive, uint(l.corners * 4), uint(i as u32 * 4)],
-                        false,
-                    )?;
+                    let dst = self.scalar(35, &[primitive, uint(4), uint(i as u32 * 4)], false)?;
                     self.mesh_store(1, dst, safe)?;
                 }
             }
@@ -434,4 +505,25 @@ fn mesh_combined_byte_limits_include_parent_data() {
     assert!(!within_limits(32 * K, 15 * K + 4, 0));
     assert!(!within_limits(32 * K + 4, 0, 0));
     assert!(!within_limits(0, 16 * K, 12 * K + 4));
+}
+
+#[test]
+fn primitive_values_and_cull_bits_have_disjoint_group_storage() {
+    let ms = MeshShader::parse(include_bytes!(
+        "../../../../../tests/support/dxil/primitive.ms.dxil"
+    ))
+    .unwrap();
+    let layout = ms.layout;
+    assert_eq!(layout.vertex_rows(), 3 + 2 + 6);
+    assert_eq!(layout.index_words(), 8);
+    assert_eq!(layout.vertex_stride, 16);
+    assert_eq!(layout.stride, 32);
+    assert_eq!(ms.vertex.inputs().len(), 2);
+    let module = naga::front::wgsl::parse_str(ms.compute.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
 }

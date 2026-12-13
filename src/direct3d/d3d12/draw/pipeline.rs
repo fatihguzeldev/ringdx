@@ -244,6 +244,9 @@ impl Device {
             )?;
         }
         let l = mesh.layout;
+        if l.expand() {
+            return Err(Error::UNSUPPORTED);
+        }
         let topology = if l.corners == 2 {
             Assembly::Lines
         } else {

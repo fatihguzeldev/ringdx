@@ -1635,7 +1635,9 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
         }\n",
         );
     }
-    let wide_product = shaders.iter().any(|shader| pixel_wave::wide_product(shader));
+    let wide_product = shaders
+        .iter()
+        .any(|shader| pixel_wave::wide_product(shader));
     if wide_product
         || shaders.iter().any(|shader| {
             shader.program.instructions.iter().any(|step| {

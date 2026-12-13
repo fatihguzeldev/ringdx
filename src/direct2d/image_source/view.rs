@@ -186,7 +186,7 @@ impl RenderTarget {
             if split {
                 // Keep one outer coverage rectangle and give every internal
                 // seam a single half-open owner, even under affine transforms.
-                ink.mode |= 512;
+                ink.mode |= crate::graphics::overlay::SPLIT_IMAGE;
                 ink.color = intersect(rect, owner.map(|v| v as f32));
             }
             if let Some(mut quad) = self.projection().pack(rect, [0.; 2], world, &ink) {

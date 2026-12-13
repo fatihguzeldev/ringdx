@@ -1,3 +1,4 @@
+const SPLIT_IMAGE = 4096u;
 struct Quad {
     bounds: vec4f,
     rect: vec4f,
@@ -163,7 +164,7 @@ fn shade(in: Vertex) -> vec4f {
     let mode=paint & 7u;
     let clampSource=(paint & 8u)==0u;
     var color=q.color;
-    if (paint & 512u)!=0u {
+    if (paint & SPLIT_IMAGE)!=0u {
         // Split images keep the outer antialiased edge. Interior tile
         // boundaries are half-open so every sample is shaded exactly once.
         if any((local<q.color.xy) & (q.color.xy>q.rect.xy)) ||

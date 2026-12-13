@@ -833,6 +833,12 @@ fn explicit_gradient_spaces_convert_after_alpha_interpolation_and_preserve_input
     options.post_interpolation = ColorSpace::ScRgb;
     let encoded = gradient(options).unwrap();
     assert_eq!(encoded.gamma(), GradientGamma::Linear);
+    let brush = d
+        .create_linear_gradient_brush([0.; 2], [8., 0.], &encoded)
+        .unwrap();
+    let mode = brush.ink(&d).unwrap().mode;
+    assert_ne!(mode & 512, 0);
+    assert_eq!(mode & crate::graphics::overlay::SPLIT_IMAGE, 0);
     assert!((encoded.sample(0.5)[2] - 0.214041).abs() < 1e-5);
     options.buffer_precision = 5;
     assert!(matches!(gradient(options), Err(Error::UNSUPPORTED)));

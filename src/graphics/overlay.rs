@@ -5,6 +5,8 @@ use std::ops::Range;
 mod filter;
 pub use filter::{ColorLut, Curve, Filter, FilterPass};
 
+pub(crate) const SPLIT_IMAGE: u32 = 4096;
+
 /// For colored triangles (params.z = -1), rect and inverse.xy hold screen
 /// points A, B and C. offset_radii, color and source hold their straight
 /// RGBA values. params.w packs two bits per AB, BC and CA edge.
@@ -22,7 +24,7 @@ pub struct Quad {
     pub offset_radii: [f32; 4],
     /// Premultiplied tint, or white multiplied by bitmap opacity. Radial
     /// paint stores normalized focus, inverse shear and opacity instead.
-    /// Split images (bit 512) store the local tile ownership rectangle.
+    /// Split images (SPLIT_IMAGE) store the local tile ownership rectangle.
     pub color: [f32; 4],
     /// Source bounds, linear endpoints, or radial center and inverse scales.
     pub source: [f32; 4],
@@ -67,6 +69,15 @@ fn shader_matches_the_packed_instance_layout() {
     )
     .validate(&module)
     .unwrap();
+    let (_, split) = module
+        .constants
+        .iter()
+        .find(|(_, c)| c.name.as_deref() == Some("SPLIT_IMAGE"))
+        .unwrap();
+    assert!(matches!(
+        module.global_expressions[split.init],
+        naga::Expression::Literal(naga::Literal::U32(SPLIT_IMAGE))
+    ));
     let layout = module
         .types
         .iter()

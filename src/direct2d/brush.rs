@@ -1,7 +1,9 @@
 use super::*;
 mod image;
+mod radial;
 use crate::graphics::{Image, PixelFormat};
 pub use image::ImageBrushProperties;
+pub use radial::RadialGradient;
 pub type Color = [f32; 4];
 
 pub(super) fn premultiply([r, g, b, a]: Color, opacity: f32) -> Color {
@@ -102,6 +104,7 @@ enum Paint {
     Solid(Cell<Color>),
     Image(Box<image::ImagePaint>),
     Linear(GradientStops, Cell<[Point; 2]>),
+    Radial(GradientStops, Cell<RadialGradient>),
 }
 #[derive(Clone)]
 struct Properties {
@@ -188,6 +191,11 @@ impl Brush {
         match &self.0.paint {
             Paint::Image(_) => Err(Error::UNSUPPORTED),
             Paint::Solid(c) => Ok(Ink::solid(premultiply(c.get(), opacity))),
+            Paint::Radial(stops, properties) => {
+                Ok(properties
+                    .get()
+                    .ink(stops, self.transform().then(world), opacity))
+            }
             Paint::Linear(stops, points) => {
                 let m = self.transform().then(world);
                 let [start, end] = points.get();

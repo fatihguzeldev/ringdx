@@ -82,6 +82,7 @@ pub use color::{ColorContext, ColorSpace};
 mod brush;
 pub use brush::{
     Brush, Color, GradientExtend, GradientGamma, GradientStop, GradientStops, ImageBrushProperties,
+    RadialGradient,
 };
 mod target;
 pub use target::{

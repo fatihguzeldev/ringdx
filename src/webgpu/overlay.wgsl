@@ -32,6 +32,22 @@ fn area(p:vec2f, box:vec4f) -> f32 {
     return extent.x * extent.y;
 }
 
+// The matrix maps the ellipse to a unit circle centered at zero.
+// Intersect the ray from the focus through the sample with that circle.
+fn radial(position: vec2f, focus: vec2f) -> f32 {
+    let ray = position-focus;
+    let c = dot(ray,ray);
+    if c==0 { return 0; }
+    let a = 1-dot(focus,focus);
+    let b = dot(focus,ray);
+    let disc = b*b+a*c;
+    if disc<0 || (a<=0 && b>=0) { return -1; }
+    let root = sqrt(disc);
+    // Rationalize the difference for inward rays, including a rim focus.
+    if b<0 { return c/(root-b); }
+    return (b+root)/a;
+}
+
 fn shade(in: Vertex) -> vec4f {
     let q = quads[in.index];
     let p = in.pos.xy;
@@ -66,9 +82,18 @@ fn shade(in: Vertex) -> vec4f {
     if mode!=0u {
         let dim=vec2f(textureDimensions(pixels));
         var pos=mix(q.source.xy,q.source.zw,uv);
-        if mode==4u {
-            let direction=q.source.zw-q.source.xy;
-            let value=dot(local-q.source.xy,direction)/max(dot(direction,direction),1e-20);
+        if mode==4u || mode==7u {
+            let offset=local-q.source.xy;
+            var value: f32;
+            if mode==7u {
+                let position=offset*q.source.zw+vec2f(offset.y*q.color.z,0);
+                value=radial(position,q.color.xy);
+                if value<0 { return vec4f(0); }
+                color=vec4f(q.color.a);
+            } else {
+                let direction=q.source.zw-q.source.xy;
+                value=dot(offset,direction)/max(dot(direction,direction),1e-20);
+            }
             let extend=(paint>>4u)&3u;
             var t=clamp(value,0,1);
             if extend==1u { t=fract(value); }

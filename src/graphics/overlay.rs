@@ -17,9 +17,10 @@ pub struct Quad {
     /// Inverse translation and local corner radii. Masked gradients use
     /// device-sized rectangular quads, with the mask origin in place of radii.
     pub offset_radii: [f32; 4],
-    /// Premultiplied tint, or white multiplied by bitmap opacity.
+    /// Premultiplied tint, or white multiplied by bitmap opacity. Radial
+    /// paint stores normalized focus, inverse shear and opacity instead.
     pub color: [f32; 4],
-    /// Source pixel bounds, or endpoints of a gradient in local space.
+    /// Source bounds, linear endpoints, or radial center and inverse scales.
     pub source: [f32; 4],
     /// Target extent, paint mode and edge antialias flag.
     pub params: [f32; 4],

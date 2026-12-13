@@ -199,6 +199,57 @@ impl Probe {
         if visible != [true; 2] {
             return Err(js("missing glyph coverage"));
         }
+        let radial = d
+            .create_radial_gradient_brush(
+                d2::RadialGradient {
+                    center: [7.5, 7.5],
+                    origin_offset: [2., 0.],
+                    radii: [6., 4.],
+                },
+                &stops,
+            )
+            .map_err(js)?;
+        radial.set_opacity(0.5);
+        let right = factory
+            .create_rectangle_geometry([8., 0., 16., 16.])
+            .map_err(js)?;
+        target.begin_draw();
+        target.clear([0.; 4]);
+        target.fill_rectangle([0., 0., 8., 16.], &radial);
+        target.fill_geometry(&right, &radial);
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+            // Independent reference: grow nested ellipses from the focus
+            // until the current pixel center first lies inside.
+            let x = (i % 16) as f32 - 7.;
+            let y = (i / 16) as f32 - 7.;
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..16 {
+                let t = (lo + hi) * 0.5;
+                let dx = (x - 2. * (1. - t)) / 6.;
+                if dx * dx + y * y / 16. > t * t {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            let gray = (hi * 127.5).round() as u8;
+            if rgba
+                .iter()
+                .zip([gray, gray, gray, 128])
+                .any(|(a, b)| a.abs_diff(b) > 1)
+            {
+                return Err(js(format!(
+                    "radial pixel {i} expected gray {gray}, got {rgba:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

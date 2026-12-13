@@ -263,7 +263,7 @@ impl Renderer {
         if draw.pipeline.pixel_uav_counter_mask() != 0 {
             for (_, counter) in counter_views(draw) {
                 if let Some(counter) = counter {
-                    self.mark_buffer_memory_written(counter);
+                    self.mark_counter_written(counter);
                 }
             }
         }

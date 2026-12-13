@@ -10,7 +10,8 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
                 0x11111111, 0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222, 7, 0,
             ]
         || words[17..20] != [0xff444444, 0x00222222, 0x00222222]
-        || words[20..] != [0, 12, 0, 99, 12, u32::MAX]
+        || words[20..26] != [0, 12, 0, 99, 12, u32::MAX]
+        || words[26..] != [1, 42]
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!("D3D12 reserved mappings {words:x?}")));
@@ -18,7 +19,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 26]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 28]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -39,7 +40,7 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     upload.write(768, bytemuck::cast_slice(&[11u32, 13]))?;
     upload.write(63 * 512, &[0x44; 1024])?;
     let atomics = 6 * PAGE + 3588;
-    let length = atomics + 24;
+    let length = atomics + 32;
     let readback = device.create_buffer(HeapType::Readback, length, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut write = device.create_command_list(0, &allocator)?;
@@ -278,7 +279,26 @@ fn check_tile_atomics(
         list.close()?;
         queue.execute_command_lists(&[&list])?;
     }
-    Ok(())
+    // A structured counter lives on the third page. Its update must be
+    // observable through the separate first-page alias at the same byte.
+    let counter = device
+        .create_compute_pipeline(&modern_shader_bytes::compute_counter_shader(true, false))?
+        .create_table()?;
+    counter.write_uav_with_counter(0, (&output, 0..12), (&storage, 2 * PAGE + 4096))?;
+    let mut list = device.create_command_list(0, allocator)?;
+    list.set_compute_table(&counter);
+    list.dispatch([1; 3]);
+    list.uav_barrier(None);
+    list.transition_buffer(
+        &output,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(readback, offset + 24, &alias, 4096, 4);
+    list.copy_buffer_region(readback, offset + 28, &output, 0, 4);
+    list.close()?;
+    queue.execute_command_lists(&[&list])
 }
 
 // A tap on the last resident texel must be fully mapped, while a sample

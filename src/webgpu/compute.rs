@@ -7,6 +7,7 @@ use crate::{
     graphics::{
         RenderError,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
+        tiled::{TILE_BYTES, TileAccesses},
     },
     shaders::dxbc::{
         CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT,
@@ -80,10 +81,19 @@ pub(super) struct Command {
 pub(super) struct CounterCopies {
     scratch: wgpu::Buffer,
     views: [Option<(wgpu::Buffer, u64)>; COUNTER_SLOTS],
+    unmapped: u64,
 }
 
 impl CounterCopies {
     pub(super) fn transfer(&self, encoder: &mut wgpu::CommandEncoder, to_scratch: bool) {
+        if to_scratch {
+            let mut remaining = self.unmapped;
+            while remaining != 0 {
+                let offset = u64::from(remaining.trailing_zeros()) * 4;
+                encoder.clear_buffer(&self.scratch, offset, Some(4));
+                remaining &= remaining - 1;
+            }
+        }
         for (slot, view) in self.views.iter().enumerate() {
             if let Some((view, at)) = view {
                 let offset = slot as u64 * 4;
@@ -95,6 +105,22 @@ impl CounterCopies {
             }
         }
     }
+}
+
+fn counter_word(counter: &BufferMemory) -> Result<Option<(BufferMemory, u32)>> {
+    let (source, at) = counter.view_source().unwrap_or((counter, 0));
+    if counter.size() != 4 || !at.is_multiple_of(4) {
+        return Err(RenderError::InvalidCall);
+    }
+    // Counters are aligned words. Only explicit resources can place one in
+    // paged memory, where queue updates select a single page unconditionally.
+    if let Some(tiles) = source.tiled_resource() {
+        let TileAccesses::Single(page) = tiles.accesses(at / TILE_BYTES) else {
+            return Err(RenderError::Unsupported);
+        };
+        return Ok(page.map(|page| (page, at % TILE_BYTES)));
+    }
+    Ok(Some((source.clone(), at)))
 }
 
 enum Workgroups {
@@ -234,7 +260,7 @@ impl Renderer {
         }
         for (_, counter) in active_counters(dispatch) {
             if let Some(counter) = counter {
-                self.mark_buffer_memory_written(counter);
+                self.mark_counter_written(counter);
             }
         }
         for counter in dispatch.pipeline_statistics {
@@ -606,16 +632,27 @@ impl Renderer {
         scratch: wgpu::Buffer,
     ) -> Result<CounterCopies> {
         let mut views = std::array::from_fn(|_| None);
+        let mut unmapped = 0;
         for (slot, counters) in counters {
             if let Some(counter) = counters {
-                let (source, at) = counter.view_source().unwrap_or((counter, 0));
-                if counter.size() != 4 || !at.is_multiple_of(4) {
-                    return Err(RenderError::InvalidCall);
+                if let Some((source, at)) = counter_word(counter)? {
+                    views[slot] = Some((self.realize_buffer_memory(&source)?, u64::from(at)));
+                } else {
+                    unmapped |= 1u64 << slot;
                 }
-                views[slot] = Some((self.realize_buffer_memory(source)?, u64::from(at)));
             }
         }
-        Ok(CounterCopies { scratch, views })
+        Ok(CounterCopies {
+            scratch,
+            views,
+            unmapped,
+        })
+    }
+
+    pub(super) fn mark_counter_written(&mut self, counter: &BufferMemory) {
+        if let Ok(Some((source, _))) = counter_word(counter) {
+            self.mark_buffer_memory_written(&source);
+        }
     }
 
     pub(super) fn counter_scratch(&mut self) -> wgpu::Buffer {

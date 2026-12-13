@@ -6,6 +6,11 @@ pub(super) fn positions(
     advances: u64,
     offsets: u64,
 ) -> Result<u64> {
+    let (a, o) = arrays(glyphs)?;
+    publish(host, [(advances, &a), (offsets, &o)])
+}
+
+pub(super) fn arrays(glyphs: &[dw::Glyph]) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut a = Vec::new();
     let mut o = Vec::new();
     a.try_reserve_exact(glyphs.len() * 4)
@@ -17,7 +22,44 @@ pub(super) fn positions(
         o.extend(glyph.offset.advance_offset.to_le_bytes());
         o.extend(glyph.offset.ascender_offset.to_le_bytes());
     }
-    publish(host, [(advances, &a), (offsets, &o)])
+    Ok((a, o))
+}
+
+pub(super) fn glyphs(
+    host: &impl Host,
+    m: u32,
+    advances: u64,
+    offsets: u64,
+) -> Result<Vec<dw::Glyph>> {
+    if m == 0 {
+        return Ok(Vec::new());
+    }
+    let advances = memory::read_vec(host, advances, m as usize * 4)?;
+    let offsets = memory::read_vec(host, offsets, m as usize * 8)?;
+    let mut glyphs = Vec::new();
+    glyphs
+        .try_reserve_exact(m as usize)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for i in 0..m as usize {
+        let advance = f32::from_bits(memory::at_u32(&advances, i * 4));
+        let advance_offset = f32::from_bits(memory::at_u32(&offsets, i * 8));
+        let ascender_offset = f32::from_bits(memory::at_u32(&offsets, i * 8 + 4));
+        if ![advance, advance_offset, ascender_offset]
+            .into_iter()
+            .all(f32::is_finite)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        glyphs.push(dw::Glyph {
+            id: 0,
+            advance,
+            offset: dw::GlyphOffset {
+                advance_offset,
+                ascender_offset,
+            },
+        });
+    }
+    Ok(glyphs)
 }
 
 fn spacing(host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
@@ -46,6 +88,7 @@ fn spacing(host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
     let properties: Vec<_> = flags
         .into_iter()
         .map(|f| dw::GlyphProperties {
+            justification: Default::default(),
             cluster_start: f & 16 != 0,
             diacritic: f & 32 != 0,
             zero_width: f & 64 != 0,
@@ -53,31 +96,7 @@ fn spacing(host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
         .collect();
     // The caller may reuse both arrays in place. Read every input before
     // validating and publishing the two disjoint result spans.
-    let advances = memory::read_vec(host, a[6], m as usize * 4)?;
-    let offsets = memory::read_vec(host, a[7], m as usize * 8)?;
-    let mut glyphs = Vec::new();
-    glyphs
-        .try_reserve_exact(m as usize)
-        .map_err(|_| Error::OUT_OF_MEMORY)?;
-    for i in 0..m as usize {
-        let advance = f32::from_bits(memory::at_u32(&advances, 4 * i));
-        let advance_offset = f32::from_bits(memory::at_u32(&offsets, 8 * i));
-        let ascender_offset = f32::from_bits(memory::at_u32(&offsets, 8 * i + 4));
-        if ![advance, advance_offset, ascender_offset]
-            .into_iter()
-            .all(f32::is_finite)
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        glyphs.push(dw::Glyph {
-            id: 0,
-            advance,
-            offset: dw::GlyphOffset {
-                advance_offset,
-                ascender_offset,
-            },
-        });
-    }
+    let mut glyphs = glyphs(host, m, a[6], a[7])?;
     spacing.apply_to(&mut glyphs, &properties)?;
     positions(host, &glyphs, a[9], a[10])
 }

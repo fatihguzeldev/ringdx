@@ -1,6 +1,7 @@
 //! Itemization and OpenType shaping retain UTF-16 code unit indices throughout.
 mod bidi;
 mod features;
+pub mod justification;
 mod script;
 use super::{Error, FontFace, Glyph, GlyphOffset, GlyphRun, Result};
 pub(crate) use bidi::levels as bidi_levels;
@@ -195,6 +196,7 @@ pub struct RunOptions<'a> {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GlyphProperties {
+    pub justification: justification::Class,
     pub cluster_start: bool,
     pub zero_width: bool,
     pub diacritic: bool,
@@ -345,6 +347,11 @@ impl TextAnalyzer {
             return Ok(hit.clone());
         }
         let mut buffer = Buffer::new();
+        let script = Self::script_properties(key.script);
+        if script.cursive {
+            buffer
+                .set_flags(buffer.flags() | harfrust::BufferFlags::PRODUCE_SAFE_TO_INSERT_TATWEEL);
+        }
         buffer.push_utf16(&key.text, 0);
         buffer.set_language(Language::new(key.locale.as_bytes()));
         buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::from_be_bytes(
@@ -369,7 +376,7 @@ impl TextAnalyzer {
         let infos = buffer.glyph_infos();
         let positions = buffer.glyph_positions();
         let mut glyphs = Vec::with_capacity(infos.len());
-        let mut properties = Vec::with_capacity(infos.len());
+        let mut properties: Vec<GlyphProperties> = Vec::with_capacity(infos.len());
         let mut clusters = vec![0; key.text.len()];
         let mut start = 0;
         let mut previous = None;
@@ -387,6 +394,12 @@ impl TextAnalyzer {
                     return Err(Error::FILE_FORMAT);
                 }
                 if let Some(p) = previous {
+                    // HarfRust marks a safe insertion *before* this cluster.
+                    // DirectWrite attaches the opportunity to the trailing
+                    // edge of the preceding cluster in logical order.
+                    if info.safe_to_insert_tatweel() {
+                        properties[i - 1].justification = justification::Class::Kashida;
+                    }
                     clusters[start..cluster].fill(p);
                 }
                 previous = Some(i as u32);
@@ -397,7 +410,25 @@ impl TextAnalyzer {
             } else {
                 pos.x_advance == 0
             };
+            let justification = if !cluster_start || zero_width {
+                justification::Class::None
+            } else if key
+                .text
+                .get(cluster)
+                .is_some_and(|&c| matches!(c, 0x20 | 0x1680 | 0x2000..=0x200a | 0x3000))
+            {
+                if script.cursive {
+                    justification::Class::ArabicSpace
+                } else {
+                    justification::Class::Space
+                }
+            } else if script.discrete {
+                justification::Class::Character
+            } else {
+                justification::Class::None
+            };
             properties.push(GlyphProperties {
+                justification,
                 cluster_start,
                 zero_width,
                 diacritic: zero_width && !cluster_start,

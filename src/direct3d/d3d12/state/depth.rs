@@ -21,12 +21,13 @@ impl Pending {
             let stored = page.depth_regions().borrow();
             let regions = self.0.get(&page.id()).map_or(&*stored, |(_, r)| r);
             let mut covered = 0;
-            for (span, previous) in regions {
-                let overlap = span
-                    .end
-                    .min(bytes.end)
-                    .saturating_sub(span.start.max(bytes.start));
-                if overlap > 0 && *previous != pattern {
+            let first = regions.partition_point(|(span, _)| span.end <= bytes.start);
+            for (span, previous) in &regions[first..] {
+                if span.start >= bytes.end {
+                    break;
+                }
+                let overlap = span.end.min(bytes.end) - span.start.max(bytes.start);
+                if *previous != pattern {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 covered += overlap;

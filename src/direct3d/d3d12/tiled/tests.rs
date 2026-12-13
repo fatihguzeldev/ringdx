@@ -238,6 +238,80 @@ fn reserved_depth_follows_physical_pages_across_remaps_and_submission_rollback()
 }
 
 #[test]
+fn reserved_depth_edge_tiles_preserve_packed_aliases_in_row_padding() {
+    use crate::direct3d::d3d12::state::GroupStates;
+    use crate::graphics::modern::{SamplePositions, Sampling};
+    let (mut gpu, device, _) = setup();
+    let edge = device
+        .create_reserved_texture_2d([129, 129], PixelFormat::Z24S8, 2, S::DEPTH_WRITE)
+        .unwrap();
+    let tail = device
+        .create_reserved_texture(
+            Layout {
+                dimension: 3,
+                width: 2,
+                height: 2,
+                layers: 1,
+                mips: 2,
+                format: 45,
+            },
+            Sampling::SINGLE,
+            2,
+            S::DEPTH_WRITE,
+        )
+        .unwrap();
+    let heap = TextureHeap::new(&device, 4 * u64::from(PAGE), PAGE.into(), 0x84).unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    // The second page of the edge image uses only bytes 0..4 in each row.
+    // Mip 1 of the packed alias uses bytes 16..20 on that same page.
+    for (image, count, first_tile) in [(&edge, 4, 0), (&tail, 1, 1)] {
+        queue
+            .update_tile_mappings(
+                Reserved::Texture(image),
+                &[(at(0), span(count))],
+                Some(TileHeap::Textures(&heap)),
+                vec![TileRange {
+                    count,
+                    kind: Kind::Sequential { first_tile },
+                }],
+            )
+            .unwrap();
+    }
+    device.submit(&mut gpu).unwrap();
+    let mip = tail.subresource(1).unwrap();
+    let pattern = SamplePositions::new(1, 1, &[[-3, 4]]).unwrap();
+    let mut states = GroupStates::default();
+    states.set_depth(&mip.color, Some(&pattern), false).unwrap();
+    states.set_depth(&edge.color, None, false).unwrap();
+    states.publish(QueueType::Direct);
+    let states = GroupStates::default();
+    states.check_depth(&mip.color, Some(&pattern)).unwrap();
+    assert_eq!(
+        states.check_depth(&mip.color, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    states.check_depth(&edge.color, None).unwrap();
+
+    let mut spans = Vec::new();
+    edge.color
+        .image
+        .tiled_resource()
+        .unwrap()
+        .visit_reserved_pages(|_, bytes| {
+            spans.push(bytes);
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(spans.len(), 1 + 128 + 1 + 1);
+    assert_eq!(spans[0], 0..PAGE);
+    assert_eq!(spans[128], 127 * 512..127 * 512 + 4);
+    assert_eq!(spans[129], 0..512);
+    assert_eq!(spans[130], 0..4);
+}
+
+#[test]
 fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
     let (mut gpu, device, _) = setup();
     let texture = device

@@ -497,20 +497,43 @@ impl super::TileImage {
         let (last, end) = layout
             .address(self.subresource, [width - 1, height - 1, self.z])
             .unwrap();
-        let packed = level.packed_byte_offset.is_some();
+        let [tile_width, tile_height, _] = layout.shape;
+        let stride = tile_width / layout.block_extent * layout.element_bytes;
+        let right =
+            ((width - 1) % tile_width + 1).div_ceil(layout.block_extent) * layout.element_bytes;
+        let bottom = ((height - 1) % tile_height + 1).div_ceil(layout.block_extent);
         let mappings = self.memory.0.mappings.borrow();
         debug_assert!(mappings.reserved.is_some());
-        let mut apply = |index, page: &Address| {
+        let mut apply = |index: u32, page: &Address| {
             let Address::Value(page) = page else {
                 unreachable!("conditional D3D11 mapping")
             };
-            let lo = if packed && index == first { start } else { 0 };
-            let hi = if packed && index == last {
-                end + layout.element_bytes
+            if level.packed_byte_offset.is_some() {
+                let lo = if index == first { start } else { 0 };
+                let hi = if index == last {
+                    end + layout.element_bytes
+                } else {
+                    TILE_BYTES
+                };
+                return visit(&page.bytes, lo..hi);
+            }
+            // Edge padding may alias a packed mip in another image. A full
+            // tile or bottom strip is contiguous. Only a clipped right edge
+            // needs a visit per row of blocks.
+            let remaining = last - index;
+            let rows = if remaining < level.size[0] {
+                bottom
             } else {
-                TILE_BYTES
+                tile_height / layout.block_extent
             };
-            visit(&page.bytes, lo..hi)
+            if right == stride || !remaining.is_multiple_of(level.size[0]) {
+                return visit(&page.bytes, start..start + rows * stride);
+            }
+            for i in 0..rows {
+                let lo = start + i * stride;
+                visit(&page.bytes, lo..lo + right)?;
+            }
+            Ok(())
         };
         if last - first < mappings.pages.len() as u32 {
             for index in first..=last {

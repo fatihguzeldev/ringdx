@@ -50,7 +50,7 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     call!(bridge, 7, &[original, queue, 80, 64]);
     let texture = h.host.pointer(64).map_err(js)?;
     let alloc = create!(CommandAllocator12, 9, 0);
-    let list = create!(GraphicsCommandList12_1, 12, 0, 0, alloc, 0);
+    let list = create!(GraphicsCommandList12_4, 12, 0, 0, alloc, 0);
     h.host.words(160, &[3, 0, 0, 0, 0]);
     h.host
         .words(192, &[1, 0, 0, 0, 2048, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
@@ -189,16 +189,22 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     transition!(0x800, 0x1000);
     h.host.memory[344..352].copy_from_slice(&msaa.to_le_bytes());
     transition!(0x2000, 4);
-    h.host.words(384, &[0, 0, 0, 1f32.to_bits()]);
-    call!(list, 48, &[rtv, 384, 0, 0]);
+    // Preserve the typed sRGB clear for a local render pass. The masked
+    // draw below replaces only two samples of each pixel.
+    h.host
+        .words(664, &[2, 29, 0, 0, 0, 1f32.to_bits(), 4, 0, 0, 0]);
+    call!(list, 68, &[1, 656, 0, 0]);
+    call!(list, 69, &[]);
     call!(list, 25, &[pipeline]);
     call!(list, 30, &[root]);
     call!(list, 20, &[4]);
     call!(list, 21, &[1, 256]);
     call!(list, 22, &[1, 288]);
     call!(list, 44, &[0, 1, 640]);
-    call!(list, 46, &[1, 656, 1, 0]);
+    h.host.words(664, &[4, 0, 0, 0, 0, 0, 1]);
+    call!(list, 68, &[1, 656, 0, 0]);
     call!(list, 12, &[3, 1, 0, 0]);
+    call!(list, 69, &[]);
     transition!(4, 0x2000);
     call!(list, 19, &[copied, 0, msaa, 0, 29]);
     h.host.words(384, &[0, 0, 1, 1]);

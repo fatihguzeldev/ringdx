@@ -16,6 +16,7 @@ struct Gpu {
     resolve_formats: Vec<[PixelFormat; 2]>,
     events: Vec<&'static str>,
     layers: Vec<(u64, u64)>,
+    read_only: u32,
 }
 
 type RenderResult = std::result::Result<(), RenderError>;
@@ -128,7 +129,7 @@ impl Renderer for Gpu {
             return Ok(());
         }
         if draw.render_layers.layer_count() != 0 {
-            assert_eq!(draw.depth_read_only.bits(), 3);
+            self.read_only = draw.depth_read_only.bits();
             for i in 0..draw.render_layers.layer_count() {
                 let view = draw.render_layers.select(i);
                 let color = view.targets[0].unwrap();
@@ -754,7 +755,14 @@ fn selected_render_layers_validate_each_plane_before_a_read_only_depth_draw() {
         },
         test_dxbc as dxbc,
     };
-    for bad_layer in [false, true] {
+    for (read_only, bad_layer) in [
+        (3, false),
+        (3, true),
+        (1, false),
+        (1, true),
+        (2, false),
+        (2, true),
+    ] {
         let (mut gpu, d, mut list) = setup();
         let layout = Layout {
             dimension: 3,
@@ -806,15 +814,37 @@ fn selected_render_layers_validate_each_plane_before_a_read_only_depth_draw() {
             t.attachment(t.attachment_range(1, 1, u32::MAX, flags).unwrap())
                 .unwrap()
         };
-        list.set_attachments(vec![selected(&colors, 0)], Some(selected(&depth, 3)));
+        list.set_attachments(
+            vec![selected(&colors, 0)],
+            Some(selected(&depth, read_only)),
+        );
         list.set_graphics_pipeline(&pso);
         list.set_vertex_buffer(&vb, 0, 16);
-        list.transition_texture(
-            &depth.subresource(if bad_layer { 5 } else { 1 }).unwrap(),
-            S::DEPTH_READ,
-            S::DEPTH_WRITE,
-            Transition::Full,
-        );
+        if read_only == 3 {
+            list.transition_texture(
+                &depth.subresource(if bad_layer { 5 } else { 1 }).unwrap(),
+                S::DEPTH_READ,
+                S::DEPTH_WRITE,
+                Transition::Full,
+            );
+        } else {
+            let writable = if read_only == 1 {
+                modern::TextureAspect::Stencil
+            } else {
+                modern::TextureAspect::Depth
+            };
+            // In the invalid case, only the second selected layer is missing
+            // the required write state for the writable aspect.
+            for index in [3, if bad_layer { 1 } else { 5 }] {
+                list.transition_texture_plane(
+                    depth.subresource(index).unwrap(),
+                    writable,
+                    S::DEPTH_READ,
+                    S::DEPTH_WRITE,
+                    Transition::Full,
+                );
+            }
+        }
         list.draw_instanced(0..3, 0..1);
         list.close().unwrap();
         let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
@@ -825,6 +855,7 @@ fn selected_render_layers_validate_each_plane_before_a_read_only_depth_draw() {
         } else {
             group.execute(&mut gpu).unwrap();
             assert_eq!(gpu.layers, layer_ids);
+            assert_eq!(gpu.read_only, read_only);
         }
     }
 }

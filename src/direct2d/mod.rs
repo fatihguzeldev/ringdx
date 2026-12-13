@@ -97,6 +97,8 @@ mod shapes;
 mod tests;
 mod text;
 pub use layout::TextEffects;
+mod svg;
+pub use svg::SvgDocument;
 mod realization;
 pub use realization::GeometryRealization;
 pub mod sprites;

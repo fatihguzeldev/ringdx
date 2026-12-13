@@ -356,6 +356,67 @@ fn guest_device_context_maps_bitmap_aliases_snapshots_brush_and_retires_with_tag
 }
 
 #[test]
+fn glyph_run_outline_validates_before_calls_and_leaves_the_geometry_sink_open() {
+    use crate::directwrite::{FontFace, OutlineSegment::*};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, _) = writing(width);
+        let out = h.base + 64;
+        let font = FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0).unwrap();
+        let id = font.glyph_index('H');
+        let ids = h.store(140, [id, u16::MAX].map(u16::to_le_bytes).as_flattened());
+        let advances = h.store(160, &16f32.to_le_bytes());
+        let offsets = h.store(176, [2f32, 3.].map(f32::to_le_bytes).as_flattened());
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(font))),
+            Interface::WriteFontFace,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let em = u64::from(16f32.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        assert_eq!(
+            call!(face, 14, &[em, ids, 0, 0, 2, 0, 0, 47]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            call!(face, 14, &[em, ids, 0, 0, 1, 0, 0, face]),
+            Err(NO_INTERFACE)
+        );
+        assert_eq!(call!(face, 14, &[em, ids, 0, 0, 1, 0, 0, 0]), Err(POINTER));
+        assert!(h.outlines.is_empty());
+        call!(face, 14, &[em, ids, 0, 0, 1, 0, 0, 47]).unwrap();
+        call!(face, 14, &[em, ids, advances, offsets, 1, 0, 1, 47]).unwrap();
+        let Begin([x, y]) = h.outlines[0][0] else {
+            panic!()
+        };
+        assert_eq!(h.outlines[1][0], Begin([x - 18., y - 3.]));
+        assert!(h.outlines[0].iter().any(|s| matches!(s, Cubic(_))));
+        let iid = h.store(96, &Interface::D2dFactory.iid());
+        let call = frame(&mut h, 512, &[0, iid, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1CreateFactory, call)).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        call!(factory, 10, &[out]).unwrap();
+        let shape = memory::pointer(&h, out).unwrap();
+        call!(shape, 17, &[out]).unwrap();
+        let sink = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            call!(face, 14, &[em, ids, 0, 0, 2, 0, 0, sink]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(face, 14, &[em, ids, 0, 0, 1, 0, 0, sink]).unwrap();
+        call!(sink, 9, &[]).unwrap();
+        call!(shape, 13, &[0, u64::from(0.25f32.to_bits()), out]).unwrap();
+        assert!(f32::from_le_bytes(memory::read(&h, out).unwrap()) > 0.);
+    }
+}
+
+#[test]
 fn geometry_sink_consumes_packed_points_and_closes_once() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut h = Guest::new(width);

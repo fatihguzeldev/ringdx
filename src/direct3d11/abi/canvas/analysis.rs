@@ -284,13 +284,43 @@ impl Process {
         let (face, reference) = self.font_face(host, ptr(0))?;
         let em_size = f32::from_bits(word(p));
         let n = word(p + 4);
+        let sideways = word(4 * p + 8) != 0;
+        let glyphs = Self::read_glyphs(
+            host,
+            &face,
+            em_size,
+            n,
+            [ptr(p + 8), ptr(2 * p + 8), ptr(3 * p + 8)],
+            sideways,
+        )?;
+        Ok((
+            dw::GlyphRun {
+                face,
+                em_size,
+                bidi_level: word(4 * p + 12)
+                    .try_into()
+                    .map_err(|_| Error::INVALID_ARGUMENT)?,
+                sideways,
+                glyphs,
+            },
+            reference,
+        ))
+    }
+    fn read_glyphs(
+        host: &impl Host,
+        face: &dw::FontFace,
+        em_size: f32,
+        n: u32,
+        [indices, advances_ptr, offsets_ptr]: [u64; 3],
+        sideways: bool,
+    ) -> Result<Vec<dw::Glyph>> {
         if !em_size.is_finite() || em_size <= 0. || n > 65535 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let ids = layout::utf16(host, ptr(p + 8), n)?;
+        let ids = layout::utf16(host, indices, n)?;
         let mut advances = vec![0.; n as usize];
-        if ptr(2 * p + 8) == 0 {
-            if word(4 * p + 8) != 0 {
+        if advances_ptr == 0 {
+            if sideways {
                 face.vertical_advances(&ids, &mut advances)?;
             } else {
                 face.design_advances(&ids, &mut advances)?;
@@ -300,13 +330,13 @@ impl Process {
                 *v *= scale;
             }
         } else if n != 0 {
-            let bytes = memory::read_vec(host, ptr(2 * p + 8), n as usize * 4)?;
+            let bytes = memory::read_vec(host, advances_ptr, n as usize * 4)?;
             for (i, dst) in advances.iter_mut().enumerate() {
                 *dst = f32::from_bits(memory::at_u32(&bytes, 4 * i));
             }
         }
-        let offsets = (ptr(3 * p + 8) != 0 && n != 0)
-            .then(|| memory::read_vec(host, ptr(3 * p + 8), n as usize * 8))
+        let offsets = (offsets_ptr != 0 && n != 0)
+            .then(|| memory::read_vec(host, offsets_ptr, n as usize * 8))
             .transpose()?;
         let mut glyphs = Vec::with_capacity(ids.len());
         for (i, (id, advance)) in ids.into_iter().zip(advances).enumerate() {
@@ -330,19 +360,59 @@ impl Process {
                 offset,
             });
         }
-        Ok((
-            dw::GlyphRun {
-                face,
-                em_size,
-                bidi_level: word(4 * p + 12)
-                    .try_into()
-                    .map_err(|_| Error::INVALID_ARGUMENT)?,
-                sideways: word(4 * p + 8) != 0,
-                glyphs,
-            },
-            reference,
-        ))
+        Ok(glyphs)
     }
+
+    pub(super) fn glyph_outline(
+        &self,
+        host: &mut impl Host,
+        face: &dw::FontFace,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        use dw::OutlineSegment::*;
+        memory::span(host, a[7], memory::pointer_bytes(host))?;
+        let em_size = f32::from_bits(a.u32(0));
+        let sideways = a.u32(5) != 0;
+        let glyphs =
+            Self::read_glyphs(host, face, em_size, a.u32(4), [a[1], a[2], a[3]], sideways)?;
+        let run = dw::GlyphRun {
+            face: face.clone(),
+            em_size,
+            glyphs,
+            sideways,
+            bidi_level: u8::from(a.u32(6) != 0),
+        };
+        let outline = run.outline()?;
+        let reference = match host.interface(a[7]) {
+            Ok(r) => r,
+            Err(POINTER) => {
+                host.dwrite_glyph_outline(a[7], &outline)?;
+                return Ok(0);
+            }
+            Err(error) => return Err(error),
+        };
+        if !reference.interface().derives(I::D2dSimplifiedGeometrySink) {
+            return Err(NO_INTERFACE);
+        }
+        let Object::Canvas(value) = self.object(reference)? else {
+            return Err(NO_INTERFACE);
+        };
+        let Canvas::Sink(sink) = value.as_ref() else {
+            return Err(NO_INTERFACE);
+        };
+        let mut sink = sink.borrow_mut();
+        sink.set_fill_mode(d2::geometry::FillMode::Winding);
+        for segment in outline {
+            match segment {
+                Begin(p) => sink.begin_figure(p, true),
+                Line(p) => sink.add_line(p),
+                Cubic([a, b, end]) => sink.add_cubic(a, b, end),
+                End => sink.end_figure(true),
+            }
+        }
+        Ok(0)
+    }
+
     pub(super) fn rendering_params(
         &mut self,
         host: &mut impl Host,

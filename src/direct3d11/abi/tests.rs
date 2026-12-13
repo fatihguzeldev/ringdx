@@ -155,6 +155,7 @@ struct Guest {
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
     d2d_commands: Vec<&'static str>,
+    outlines: Vec<Vec<crate::directwrite::OutlineSegment>>,
     text_runs: Vec<(u64, Vec<u16>)>,
     text_inline: Vec<(u64, Option<u64>)>,
     text_refs: Rc<std::cell::Cell<u32>>,
@@ -171,6 +172,7 @@ impl Guest {
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
             d2d_commands: Vec::new(),
+            outlines: Vec::new(),
             text_runs: Vec::new(),
             text_inline: Vec::new(),
             text_refs: Default::default(),
@@ -383,6 +385,18 @@ impl Host for Guest {
             return Err(POINTER);
         }
         Ok(Box::new(canvas::Sink(&mut self.d2d_commands, sink == 20)))
+    }
+
+    fn dwrite_glyph_outline(
+        &mut self,
+        sink: u64,
+        outline: &[crate::directwrite::OutlineSegment],
+    ) -> Result<()> {
+        if sink != 47 {
+            return Err(POINTER);
+        }
+        self.outlines.push(outline.to_vec());
+        Ok(())
     }
 
     fn dwrite_renderer(

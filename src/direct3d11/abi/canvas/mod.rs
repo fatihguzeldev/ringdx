@@ -496,6 +496,7 @@ impl Process {
             }
             Canvas::Face(face) if slot >= 53 => self.face_axes_call(host, face, slot, args),
             Canvas::Face(face) if slot == 4 => self.face_files(host, face, args),
+            Canvas::Face(face) if slot == 14 => self.glyph_outline(host, face, args),
             Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),
             Canvas::Face(face) if slot == 49 => {
                 let formats = face.glyph_formats(args.u32(0) as u16, args.u32(1), args.u32(2))?;

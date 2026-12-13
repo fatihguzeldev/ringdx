@@ -257,6 +257,15 @@ pub trait Host {
         Err(NOT_IMPLEMENTED)
     }
 
+    /// Validate and retain a guest IDWriteGeometrySink for this synchronous call.
+    /// Use winding fill and closed, filled figures. Leave Close to the caller.
+    fn dwrite_glyph_outline(
+        &mut self,
+        _sink: u64,
+        _outline: &[crate::directwrite::OutlineSegment],
+    ) -> Result<()> {
+        Err(NOT_IMPLEMENTED)
+    }
     /// Retain the callback for the dynamic extent of one TextLayout::Draw call.
     fn dwrite_renderer(
         &mut self,

@@ -410,6 +410,8 @@ mod tests {
             fixture!("wave.cs"),
             fixture!("wave64.cs"),
             fixture!("wave64_masked.cs"),
+            fixture!("wave64_equal.cs"),
+            fixture!("wave64_bits.cs"),
             fixture!("quad.cs"),
             fixture!("quad_grid.cs"),
             fixture!("predicate.cs"),

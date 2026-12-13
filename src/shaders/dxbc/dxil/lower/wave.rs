@@ -8,6 +8,14 @@ fn uint(v: u32) -> Value {
     Value::Constant(v, false)
 }
 
+fn integer_operand(value: Value, name: &str, at: usize) -> Result<bool> {
+    Ok(if value.is_wide() {
+        name.ends_with("i64")
+    } else {
+        name.ends_with("i32") && !value.float(at)?
+    })
+}
+
 mod control;
 pub(super) use control::Call;
 
@@ -123,6 +131,9 @@ impl Body {
 
     fn combine64(&mut self, op: u32, a: Value, b: Value) -> Result<Value> {
         match op {
+            1 => self.binary64(10, a, b),
+            60 => self.binary64(11, a, b),
+            87 => self.binary64(12, a, b),
             30 => self.binary64(0, a, b),
             35 => self.binary64(2, a, b),
             37 | 36 | 84 | 83 => {
@@ -150,12 +161,11 @@ impl Body {
         let float = !wide && value.float(self.at)?;
         let identity = if wide {
             Value::Int64(match op {
-                30 => 0,
+                30 | 60 | 83 | 87 => 0,
                 35 => 1,
                 37 => i64::MAX as u64,
                 36 => i64::MIN as u64,
-                84 => u64::MAX,
-                83 => 0,
+                1 | 84 => u64::MAX,
                 _ => return Err(invalid(self.at)),
             })
         } else {
@@ -300,10 +310,16 @@ impl Body {
                 };
                 self.exchange(id, address, v)
             }
-            (115, "waveActiveAllEqual.i32", &[v]) if !v.float(at)? => {
+            (115, "waveActiveAllEqual.i32" | "waveActiveAllEqual.i64", &[v])
+                if integer_operand(v, name, at)? =>
+            {
                 let base = self.first_active(id, lane, active)?;
                 let first = self.exchange(id, base, v)?;
-                let eq = self.scalar(32, &[v, first], false)?;
+                let eq = if v.is_wide() {
+                    self.compare64(32, v, first)?
+                } else {
+                    self.scalar(32, &[v, first], false)?
+                };
                 self.reduce(id, lane, eq, 1, false, active)
             }
             (113, "waveAnyTrue", &[v])
@@ -337,7 +353,9 @@ impl Body {
                     Ok(value)
                 }
             }
-            (120, "waveActiveBit.i32", &[v, kind]) if !v.float(at)? => {
+            (120, "waveActiveBit.i32" | "waveActiveBit.i64", &[v, kind])
+                if integer_operand(v, name, at)? =>
+            {
                 let token = match kind.number(at)? {
                     0 => 1,
                     1 => 60,

@@ -275,6 +275,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/quad_grid.cs.dxil"),
     include_bytes!("../support/dxil/wave64.cs.dxil"),
     include_bytes!("../support/dxil/wave64_masked.cs.dxil"),
+    include_bytes!("../support/dxil/wave64_equal.cs.dxil"),
+    include_bytes!("../support/dxil/wave64_bits.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -546,6 +548,13 @@ async fn verify_dxil_control_flow(
                 .wrapping_add((result >> 32) as u32),
         );
     }
+    // Only the upper word differs before broadcasting the first lane.
+    expected.extend([2; 8]);
+    let xor = wide.into_iter().fold(0, |a, b| a ^ b);
+    let and = wide.into_iter().fold(u64::MAX, |a, b| a & b);
+    let or = wide.into_iter().fold(0, |a, b| a | b);
+    let bits = xor ^ and ^ or;
+    expected.extend([(bits as u32).wrapping_add(((bits >> 32) as u32).wrapping_mul(31)); 8]);
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }

@@ -30,7 +30,7 @@ pub(super) struct Signatures {
     pub domain: Option<TessellationDomain>,
     pub patch: Signature,
     pub threads: u32,
-    pub mesh_workgroup: [u32; 3],
+    pub workgroup: [u32; 3],
     pub input: Signature,
     pub output: Signature,
     pub feedback: std::collections::BTreeMap<u32, FeedbackMap>,
@@ -271,6 +271,7 @@ pub(super) fn declarations(
         None
     };
     let mut threads = 0;
+    let mut workgroup = [0; 3];
     let mut sample_index = None;
     let (input, output, patch) = if stage == 5 {
         if !input.is_empty() || !output.is_empty() || signature != 0 {
@@ -287,6 +288,7 @@ pub(super) fn declarations(
             .filter(|n| (1..=1024).contains(n))
             .ok_or_else(invalid)?;
         words.extend(size);
+        workgroup = size;
         Default::default()
     } else {
         let [ins, outs, patches] = *md.node(signature)? else {
@@ -472,6 +474,7 @@ pub(super) fn declarations(
         input,
         output,
         threads,
+        workgroup,
         ..views
     })
 }

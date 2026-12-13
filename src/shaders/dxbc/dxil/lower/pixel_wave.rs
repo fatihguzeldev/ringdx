@@ -2,31 +2,6 @@ use super::{Body, Result, Value, invalid};
 use crate::shaders::dxbc::wave::Wave;
 
 impl Body {
-    pub(super) fn pixel_quad(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
-        let at = self.at;
-        let [value, lane] = args else {
-            return Err(invalid(at));
-        };
-        let float = value.float(at)?;
-        if float != name.ends_with("f32") || lane.float(at)? {
-            return Err(invalid(at));
-        }
-        let (token, count) = match (op, name) {
-            (122, "quadReadLaneAt.i32" | "quadReadLaneAt.f32") => (0x704, 2),
-            (123, "quadOp.i32" | "quadOp.f32") => {
-                let direction = lane.number(at)?;
-                if direction > 2 {
-                    return Err(invalid(at));
-                }
-                (0x705 + direction, 1)
-            }
-            _ => return Err(invalid(at)),
-        };
-        let index = self.temp()?;
-        self.instruction(token, &[0x0010_0012, index], &args[..count])?;
-        Ok(Self::result(index, float))
-    }
-
     pub(super) fn pixel_wave(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
         use Wave::*;
         let at = self.at;

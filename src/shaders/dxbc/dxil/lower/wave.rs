@@ -11,7 +11,7 @@ fn uint(v: u32) -> Value {
 mod control;
 pub(super) use control::Call;
 
-const GROUP_INDEX: Value = Value::Scalar {
+pub(super) const GROUP_INDEX: Value = Value::Scalar {
     file: 36,
     index: 0,
     lane: 0,
@@ -19,6 +19,74 @@ const GROUP_INDEX: Value = Value::Scalar {
 };
 
 impl Body {
+    // Wave lane indices must agree with quad reads. For 2D groups, pack
+    // adjacent 2x2 blocks in Z order without changing SV_GroupIndex.
+    pub(super) fn prepare_quad_index(&mut self) -> Result<()> {
+        let [width, height, depth] = self.sig.workgroup;
+        if height == 1 && depth == 1 && width.is_multiple_of(4) {
+            return Ok(());
+        }
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(invalid(self.at));
+        }
+        if width == 2 {
+            return Ok(());
+        }
+        self.thread_mask[2] |= 0x30;
+        self.thread_mask[3] = 16;
+        let thread = |lane| Value::Scalar {
+            file: 34,
+            index: 0,
+            lane,
+            float: false,
+        };
+        let pair = self.scalar(1, &[thread(0), uint(!1)], false)?;
+        let odd = self.scalar(1, &[thread(1), uint(1)], false)?;
+        let row = self.scalar(55, &[odd, uint(2u32.wrapping_sub(width)), uint(0)], false)?;
+        let offset = self.scalar(30, &[pair, row], false)?;
+        self.wave_index = self.scalar(30, &[GROUP_INDEX, offset], false)?;
+        Ok(())
+    }
+
+    pub(super) fn quad(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
+        let at = self.at;
+        let [value, lane] = args else {
+            return Err(invalid(at));
+        };
+        let float = value.float(at)?;
+        if float != name.ends_with("f32") || lane.float(at)? {
+            return Err(invalid(at));
+        }
+        let mask = match (op, name) {
+            (122, "quadReadLaneAt.i32" | "quadReadLaneAt.f32") => None,
+            (123, "quadOp.i32" | "quadOp.f32") => {
+                let direction = lane.number(at)?;
+                if direction > 2 {
+                    return Err(invalid(at));
+                }
+                Some(1 + direction)
+            }
+            _ => return Err(invalid(at)),
+        };
+        if self.sig.stage == 0 {
+            let (token, count) = match mask {
+                Some(bits) => (0x704 + bits, 1),
+                None => (0x704, 2),
+            };
+            return self.scalar(token, &args[..count], float);
+        }
+        let id = self.wave_index;
+        let peer = match mask {
+            Some(bits) => self.scalar(87, &[id, uint(bits)], false)?,
+            None => {
+                let base = self.scalar(1, &[id, uint(!3)], false)?;
+                let offset = self.scalar(1, &[*lane, uint(3)], false)?;
+                self.scalar(60, &[base, offset], false)?
+            }
+        };
+        self.exchange(id, peer, *value)
+    }
+
     fn exchange(&mut self, id: Value, source: Value, value: Value) -> Result<Value> {
         let float = value.float(self.at)?;
         let byte = if let Some(byte) = self.wave_address {
@@ -129,7 +197,10 @@ impl Body {
             return Ok(uint(WIDTH));
         }
         self.thread_mask[3] = 16;
-        let id = GROUP_INDEX;
+        if matches!(op, 122 | 123) {
+            return self.quad(op, name, args);
+        }
+        let id = self.wave_index;
         let lane = self.scalar(1, &[id, uint(WIDTH - 1)], false)?;
         if matches!((op, name, args), (111, "waveGetLaneIndex", [])) {
             return Ok(lane);

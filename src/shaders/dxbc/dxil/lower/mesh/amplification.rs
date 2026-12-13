@@ -84,7 +84,7 @@ impl Amplification {
         let (workgroup, mut words) = prologue(&md, dims, 1, 1, at)?;
         let sig = Signatures {
             stage: 14,
-            mesh_workgroup: workgroup,
+            workgroup,
             threads: workgroup.into_iter().product(),
             payload_bytes,
             ..resources::declare(&md, resources, &mut words, 0, 1, at)?

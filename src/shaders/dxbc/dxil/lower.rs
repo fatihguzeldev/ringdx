@@ -33,6 +33,7 @@ struct Body {
     coverage: Option<u32>,
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
+    wave_index: Value,
     group_bounds: std::collections::BTreeMap<u32, mesh::Bound>,
     at: usize,
 }
@@ -814,8 +815,8 @@ impl Body {
                 self.mesh_output(op, name, args)?;
                 return Ok(None);
             }
-            (122 | 123, _, _) if self.sig.stage == 0 => self.pixel_quad(op, name, args)?,
-            (110..=121 | 135 | 136, _, _) => {
+            (122 | 123, _, _) if self.sig.stage == 0 => self.quad(op, name, args)?,
+            (110..=123 | 135 | 136, _, _) => {
                 if self.sig.stage == 0 {
                     self.pixel_wave(op, name, args)?
                 } else if self.waves.is_some() && !matches!(op, 111 | 112) {
@@ -983,9 +984,13 @@ fn function(
         coverage: None,
         waves: None,
         wave_address: None,
+        wave_index: wave::GROUP_INDEX,
         group_bounds: Default::default(),
         at,
     };
+    if body.sig.threads != 0 && values.names.values().any(|n| n.starts_with("dx.op.quad")) {
+        body.prepare_quad_index()?;
+    }
     let mut ops = records
         .iter()
         .filter(|r| r.block == 12 && r.function == Some(index));

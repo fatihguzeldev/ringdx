@@ -195,7 +195,7 @@ impl MeshShader {
             patch,
             payload_bytes,
             output,
-            mesh_workgroup: workgroup,
+            workgroup,
             threads: workgroup.into_iter().product(),
             mesh: Some(Outputs {
                 layout,
@@ -351,7 +351,7 @@ impl Body {
             id
         };
         if thread {
-            let size = self.sig.mesh_workgroup[lane as usize];
+            let size = self.sig.workgroup[lane as usize];
             self.thread_mask[2] |= 16 << lane;
             let local = Value::Scalar {
                 file: 34,

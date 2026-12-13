@@ -394,6 +394,8 @@ mod tests {
             fixture!("wide_div.cs"),
             fixture!("wide_loop.cs"),
             fixture!("wave.cs"),
+            fixture!("quad.cs"),
+            fixture!("quad_grid.cs"),
             fixture!("predicate.cs"),
             fixture!("partial.cs"),
             fixture!("rejoin.cs"),

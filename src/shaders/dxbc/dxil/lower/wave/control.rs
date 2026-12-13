@@ -122,7 +122,7 @@ impl Body {
         self.instruction(54, &[0x0010_0012, live], &[initial])?;
         self.thread_mask[3] = 16;
         if self.wave_address.is_none() {
-            self.wave_address = Some(self.scalar(41, &[GROUP_INDEX, uint(2)], false)?);
+            self.wave_address = Some(self.scalar(41, &[self.wave_index, uint(2)], false)?);
         }
         self.code.push(0x0100_0030);
         self.instruction(31 | 1 << 18, &[], &[Value::Predicate(live)])?;

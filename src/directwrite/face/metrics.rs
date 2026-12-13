@@ -174,24 +174,34 @@ impl FontFace {
         for (dst, &id) in out.iter_mut().zip(ids) {
             let id = GlyphId::new(id.into());
             let bounds = h.bounds(id).unwrap_or_default();
-            let left = grid.fit(h.left_side_bearing(id).unwrap_or(bounds.x_min), false);
+            let (radius, shear) = if bounds.x_min < bounds.x_max && bounds.y_min < bounds.y_max {
+                self.synthetic_ink(f32::from(self.metrics().units_per_em))
+            } else {
+                (0., 0.)
+            };
+            let left = grid.fit(
+                h.left_side_bearing(id).unwrap_or(bounds.x_min) + shear * bounds.y_min - radius,
+                false,
+            );
             let width = grid
                 .fit(h.advance_width(id).unwrap_or_default(), false)
                 .max(0);
             let origin = grid.fit(vertical.origin(id, bounds.y_max), true);
             let height = grid.fit(vertical.advance(id), true).max(0);
-            let top = origin.saturating_sub(grid.fit(bounds.y_max, true));
+            let top = origin.saturating_sub(grid.fit(bounds.y_max + radius, true));
+            let ink_width =
+                bounds.x_max - bounds.x_min + shear * (bounds.y_max - bounds.y_min) + 2. * radius;
             *dst = DesignMetrics {
                 left,
                 width: width as u32,
                 right: width
                     .saturating_sub(left)
-                    .saturating_sub(grid.fit(bounds.x_max - bounds.x_min, false)),
+                    .saturating_sub(grid.fit(ink_width, false)),
                 top,
                 height: height as u32,
                 bottom: height
                     .saturating_sub(origin)
-                    .saturating_add(grid.fit(bounds.y_min, true)),
+                    .saturating_add(grid.fit(bounds.y_min - radius, true)),
                 origin_y: origin,
             }
         }

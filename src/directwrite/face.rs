@@ -28,7 +28,7 @@ impl WeakFontFile {
 }
 
 pub type FontAxisValue = ([u8; 4], f32);
-type InstanceKey = (u32, Vec<u32>);
+type InstanceKey = (u32, u32, Vec<u32>);
 
 struct File {
     bytes: Blob,
@@ -142,6 +142,7 @@ impl FontFile {
         let shaper = harfrust::Font::new(self.0.bytes.clone(), index).ok_or(Error::FILE_FORMAT)?;
         let inner = Rc::new(Face {
             identity: next_id(),
+            simulations: 0,
             file: self.clone(),
             index,
             format,
@@ -194,6 +195,7 @@ pub struct FontAxis {
 }
 struct Face {
     identity: u64,
+    simulations: u32,
     file: FontFile,
     index: u32,
     format: OutlineGlyphFormat,
@@ -313,7 +315,34 @@ impl FontFace {
         values.extend_from_slice(settings);
         self.instantiate(&values)
     }
+    pub fn simulations(&self) -> u32 {
+        self.0.simulations
+    }
+    // The synthetic stroke and shear are in glyph space, before the run
+    // rotation or world transform. Advances remain those of the base font.
+    pub(super) fn synthetic_ink(&self, em: f32) -> (f32, f32) {
+        let radius = if self.simulations() & 1 != 0 {
+            em / 48.
+        } else {
+            0.
+        };
+        let shear = if self.simulations() & 2 != 0 { 0.2 } else { 0. };
+        (radius, shear)
+    }
+    pub fn with_simulations(&self, simulations: u32) -> Result<Self> {
+        if simulations == self.simulations() {
+            return Ok(self.clone());
+        }
+        self.instance(&self.0.coordinates, simulations)
+    }
     fn instantiate(&self, settings: &[FontAxisValue]) -> Result<Self> {
+        self.instance(settings, self.simulations())
+    }
+    fn instance(&self, settings: &[FontAxisValue], simulations: u32) -> Result<Self> {
+        if simulations & !3 != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+
         let mut coordinates = Vec::new();
         for axis in self.axis_metadata() {
             if ![axis.min, axis.max, axis.default]
@@ -332,18 +361,22 @@ impl FontFace {
         }
         // Design values remain observable through GetFontAxisValues even
         // when they round to the same normalized 2.14 shaping coordinates.
-        if self.axis_coordinates().eq(coordinates.iter().copied()) {
+        if simulations == self.simulations()
+            && self.axis_coordinates().eq(coordinates.iter().copied())
+        {
             return Ok(self.clone());
         }
-        if coordinates
-            .iter()
-            .zip(self.axis_metadata())
-            .all(|((_, v), axis)| *v == axis.default)
+        if simulations == 0
+            && coordinates
+                .iter()
+                .zip(self.axis_metadata())
+                .all(|((_, v), axis)| *v == axis.default)
         {
             return self.file().face(self.index());
         }
         let key = (
             self.index(),
+            simulations,
             coordinates
                 .iter()
                 .map(|(_, v)| v.to_bits())
@@ -364,6 +397,7 @@ impl FontFace {
         );
         let face = Rc::new(Face {
             identity: next_id(),
+            simulations,
             file: self.file().clone(),
             index: self.index(),
             format: self.format(),

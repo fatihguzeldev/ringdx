@@ -3,7 +3,8 @@
 use super::{Error, FontFace, Glyph, GlyphRun, Result};
 use crate::graphics::coverage;
 use lyon_tessellation::{
-    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
+    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineJoin, StrokeOptions,
+    StrokeTessellator, StrokeVertex, VertexBuffers,
     path::{Path, math::point, path::Builder},
 };
 use skrifa::{
@@ -220,6 +221,16 @@ impl GlyphRunAnalysis {
         }
         let font = face.font_ref();
         let outlines = font.outline_glyphs();
+        let (radius, shear) = face.synthetic_ink(size);
+        let mut bold = (radius > 0.).then(|| {
+            (
+                StrokeTessellator::new(),
+                StrokeOptions::default()
+                    .with_line_join(LineJoin::Round)
+                    .with_line_width(radius * 2.)
+                    .with_tolerance(tolerance),
+            )
+        });
         let size = Size::new(size);
         let location = face.location();
         let hint = settings
@@ -253,23 +264,37 @@ impl GlyphRunAnalysis {
             if !gx.is_finite() || !gy.is_finite() {
                 return Err(Error::INVALID_ARGUMENT);
             }
+            let transform = |[px, py]: [f32; 2]| {
+                let px = px - shear * py;
+                let (u, v) = if sideways {
+                    (py + gx, -px + gy)
+                } else {
+                    (px + gx, py + gy)
+                };
+                [
+                    (a * u + c * v + tx * dpi) * channels,
+                    b * u + d * v + ty * dpi,
+                ]
+            };
             tess.tessellate_path(
                 &path,
                 &options,
                 &mut BuffersBuilder::new(&mut mesh, |v: FillVertex<'_>| {
-                    let p = v.position();
-                    let (u, v) = if sideways {
-                        (p.y + gx, -p.x + gy)
-                    } else {
-                        (p.x + gx, p.y + gy)
-                    };
-                    [
-                        (a * u + c * v + tx * dpi) * channels,
-                        b * u + d * v + ty * dpi,
-                    ]
+                    transform(v.position().to_array())
                 }),
             )
             .map_err(|_| Error::FILE_FORMAT)?;
+            if let Some((stroke, options)) = &mut bold {
+                stroke
+                    .tessellate_path(
+                        &path,
+                        options,
+                        &mut BuffersBuilder::new(&mut mesh, |v: StrokeVertex<'_, '_>| {
+                            transform(v.position().to_array())
+                        }),
+                    )
+                    .map_err(|_| Error::FILE_FORMAT)?;
+            }
         }
         let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         for &[x, y] in &mesh.vertices {
@@ -404,4 +429,37 @@ fn alpha_rects_clip_and_preserve_capacity_and_sample_count() {
             assert!(data[..n].chunks_exact(3).any(|rgb| rgb[0] != rgb[2]));
         }
     }
+}
+
+#[test]
+fn synthetic_styles_reuse_instances_and_expand_ink_without_moving_the_pen() {
+    let face = FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+    let id = face.glyph_index('A');
+    let base = face.rasterize(id, 48., [0.; 2]).unwrap();
+    let ink = |m: &GlyphMask| m.alpha.iter().map(|&a| u64::from(a)).sum::<u64>();
+    let mut regular = [super::DesignMetrics::default()];
+    face.glyph_metrics(&[id], Default::default(), &mut regular)
+        .unwrap();
+    for sim in 1..=3 {
+        let styled = face.with_simulations(sim).unwrap();
+        assert_eq!(styled.simulations(), sim);
+        assert!(styled.same_object(&face.with_simulations(sim).unwrap()));
+        assert!(styled.with_simulations(0).unwrap().same_object(&face));
+        assert!(!styled.same_instance(&face));
+        let mask = styled.rasterize(id, 48., [0.; 2]).unwrap();
+        assert!(mask.width > base.width);
+        if sim & 1 != 0 {
+            assert!(ink(&mask) > ink(&base));
+        }
+        let mut design = [super::DesignMetrics::default()];
+        styled
+            .glyph_metrics(&[id], Default::default(), &mut design)
+            .unwrap();
+        assert_eq!(design[0].width, regular[0].width);
+        assert!(design[0].right < regular[0].right);
+    }
+    assert_eq!(
+        face.with_simulations(4).unwrap_err(),
+        Error::INVALID_ARGUMENT
+    );
 }

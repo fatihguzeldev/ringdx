@@ -995,32 +995,44 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
         }),
         array: None,
     });
-    for edge in [1, 8] {
-        let _images: Vec<_> = (0..count)
-            .map(|i| {
-                let tex = device
-                    .create_texture_2d(
-                        [edge; 2],
-                        PixelFormat::Abgr8888,
-                        1,
-                        0,
-                        ResourceState::COMMON,
-                    )
-                    .unwrap();
-                heap.write(i, Rc::new(Descriptor::texture(&tex, false).unwrap()))
-                    .unwrap();
-                tex
-            })
-            .collect();
-        let snapshot = ShaderTable::snapshot(&table);
-        if edge == 1 {
-            let rows = snapshot.unwrap();
-            assert_eq!(
-                rows.textures[1].as_ref().unwrap().depth_or_array_layers,
-                count
-            );
-        } else {
-            assert!(matches!(snapshot, Err(Error::UNSUPPORTED)));
+    let create = |edge| {
+        device
+            .create_texture_2d(
+                [edge; 2],
+                PixelFormat::Abgr8888,
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    };
+    for (edge, other_edge) in [(1, 8), (8, 1)] {
+        let images: Vec<_> = (0..count).map(|_| create(edge)).collect();
+        let write = |i, tex: &Texture| {
+            heap.write(i, Rc::new(Descriptor::texture(tex, false).unwrap()))
+                .unwrap();
+        };
+        for (i, image) in images.iter().enumerate() {
+            write(i as u32, image);
+        }
+        // One 8x8 plus 256 1x1 views fits a 64x64 atlas. Reversing the
+        // ratio exceeds it. In either case, the outlier can be first or last.
+        let other = create(other_edge);
+        for outlier in [None, Some(0), Some(count - 1)] {
+            if let Some(i) = outlier {
+                write(0, &images[0]);
+                write(i, &other);
+            }
+            let snapshot = ShaderTable::snapshot(&table);
+            if edge == 1 {
+                let rows = snapshot.unwrap();
+                assert_eq!(
+                    rows.textures[1].as_ref().unwrap().depth_or_array_layers,
+                    count
+                );
+            } else {
+                assert!(matches!(snapshot, Err(Error::UNSUPPORTED)));
+            }
         }
     }
 }

@@ -34,7 +34,6 @@ impl Heap {
         rows.resize(size, 0);
         let mut layers = Vec::new();
         let mut planes = 0;
-        let mut capacity = None;
         let mut indices = HashMap::new();
         let mut null_format = None;
         for (index, entry) in span.iter().enumerate() {
@@ -93,11 +92,9 @@ impl Heap {
                         base
                     } else {
                         let base = planes / faces;
-                        // Multisample array views occupy one plane per sample.
-                        let capacity = *capacity.get_or_insert_with(|| {
-                            table.layer_limit(&texture, range.mip).min(u16::MAX.into())
-                        });
-                        if range.layers > capacity.saturating_sub(planes) {
+                        // The low half of each selector holds a one-based layer.
+                        // Backing capacity depends on the full set of views.
+                        if range.layers > u32::from(u16::MAX) - planes {
                             return Err(Error::UNSUPPORTED);
                         }
                         indices.insert(key, (layers.len(), base));

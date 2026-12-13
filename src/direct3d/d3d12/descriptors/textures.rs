@@ -57,15 +57,6 @@ impl ShaderTable {
             .ok_or(Error::INVALID_ARGUMENT)
     }
 
-    pub(in crate::direct3d::d3d12) fn layer_limit(&self, texture: &Texture, mip: u32) -> u32 {
-        let [w, h, _] = texture.layout().extent(mip);
-        let block = texture.format().block_extent();
-        self.0.device.sampled_layer_limit(
-            [w.next_multiple_of(block), h.next_multiple_of(block)],
-            texture.sample_count(),
-        )
-    }
-
     pub(in crate::direct3d::d3d12) fn bind_texture_layers(
         &self,
         slot: u32,
@@ -81,18 +72,43 @@ impl ShaderTable {
         declared.dimension = range.dimension;
         let mut base = self.validate_sampled(&declared, first, *range)?;
         let [width, height, _] = first.layout().extent(base.mip);
-        let atlas = self.0.device.sampled_atlas_extent();
+        let (native, atlas) = self.0.device.sampled_layer_limits();
+        let samples = first.sample_count();
+        let oversized = total_layers > native / samples;
+        let block = base.format.block_extent();
+        let footprint = |w: u32, h: u32, n: u32| {
+            u64::from(w.next_multiple_of(block))
+                * u64::from(h.next_multiple_of(block))
+                * u64::from(n)
+        };
+        let mut mixed = false;
+        let mut texels = footprint(width, height, base.layers);
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
             let [w, h, _] = texture.layout().extent(next.mip);
+            mixed |= [w, h] != [width, height];
             if next.aspect != base.aspect
                 || next.levels != base.levels
-                || texture.sample_count() != first.sample_count()
+                || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
                 || next.format != base.format
-                || ([w, h] != [width, height]
-                    && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
+                || (mixed && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            if oversized {
+                texels += footprint(w, h, next.layers);
+            }
+        }
+        // Budget a single atlas sheet for views beyond the native layer limit.
+        // Equal rectangles must fit whole rows. Mixed placement is determined
+        // by the renderer, which sorts the actual planes independently.
+        if oversized {
+            let capacity = (atlas / width.next_multiple_of(block))
+                .saturating_mul(atlas / height.next_multiple_of(block));
+            if texels * u64::from(samples) > u64::from(atlas).pow(2)
+                || !mixed && total_layers > capacity / samples
             {
                 return Err(Error::UNSUPPORTED);
             }

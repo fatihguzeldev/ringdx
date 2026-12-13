@@ -41,16 +41,11 @@ pub struct Device(Rc<State>, Rc<Scheduler>);
 pub(super) struct Owner(Rc<State>);
 
 impl Owner {
-    pub(super) fn sampled_atlas_extent(&self) -> u32 {
-        self.0.caps.sampled_atlas_extent
-    }
-
-    pub(super) fn sampled_layer_limit(&self, [width, height]: [u32; 2], samples: u32) -> u32 {
-        let edge = self.sampled_atlas_extent();
-        // Count only complete base-level planes that fit in a single sheet.
-        // Ordinary resources retain their native allocation limits.
-        let packed = (edge / width).saturating_mul(edge / height);
-        self.0.caps.limits.texture_array_layers.max(packed) / samples
+    pub(super) fn sampled_layer_limits(&self) -> (u32, u32) {
+        (
+            self.0.caps.limits.texture_array_layers,
+            self.0.caps.sampled_atlas_extent,
+        )
     }
 
     pub(super) fn buffer_limit(&self) -> u64 {

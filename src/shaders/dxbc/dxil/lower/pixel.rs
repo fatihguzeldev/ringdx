@@ -28,10 +28,17 @@ impl Body {
                     float: false,
                 });
             }
-            (91, "coverage.i32", []) => {
-                self.coverage = true;
+            (91, "coverage.i32", []) | (92, "innerCoverage.i32", []) => {
+                let operand = if op == 91 { 0x0002_3001 } else { 0x0002_a001 };
+                if self
+                    .coverage
+                    .replace(operand)
+                    .is_some_and(|prior| prior != operand)
+                {
+                    return Err(invalid(at));
+                }
                 let index = self.temp()?;
-                self.instruction(54, &[0x0010_0012, index, 0x0002_3001], &[])?;
+                self.instruction(54, &[0x0010_0012, index, operand], &[])?;
                 return Ok(Self::result(index, false));
             }
             _ => {}

@@ -30,7 +30,7 @@ struct Body {
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
     geometry_ids: [bool; 2],
-    coverage: bool,
+    coverage: Option<u32>,
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
     group_bounds: std::collections::BTreeMap<u32, mesh::Bound>,
@@ -384,7 +384,7 @@ impl Body {
                     Handle { class, index }
                 }
             }
-            (76 | 77 | 83..=91, _, _) if self.sig.stage == 0 => self.pixel(op, name, args)?,
+            (76 | 77 | 83..=92, _, _) if self.sig.stage == 0 => self.pixel(op, name, args)?,
             (82, "discard", &[condition]) if self.sig.stage == 0 => {
                 self.instruction(13 | 1 << 18, &[], &[condition.mask(at)?])?;
                 return Ok(None);
@@ -973,7 +973,7 @@ fn function(
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
         geometry_ids: [false; 2],
-        coverage: false,
+        coverage: None,
         waves: None,
         wave_address: None,
         group_bounds: Default::default(),
@@ -1015,8 +1015,8 @@ fn function(
             words.extend([0x0200_005f, (file << 12) | mask | 2]);
         }
     }
-    if body.coverage {
-        words.extend([0x0200_005f, 0x0002_3001]);
+    if let Some(operand) = body.coverage {
+        words.extend([0x0200_005f, operand]);
     }
     for (used, file) in body.geometry_ids.into_iter().zip([11, 37]) {
         if used {

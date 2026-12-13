@@ -162,6 +162,10 @@ pub(super) fn declarations(
     else {
         return Err(invalid());
     };
+    const EARLY_DEPTH_STENCIL: u64 = 1 << 3;
+    if stage == 0 && md.shader_flags(properties)? & EARLY_DEPTH_STENCIL != 0 {
+        words.push(0x0100_206a);
+    }
     let input = parts.input_signature()?;
     let output = parts.output_signature()?;
     let mut domain = None;

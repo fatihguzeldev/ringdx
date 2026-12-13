@@ -243,6 +243,27 @@ mod tests {
     }
 
     #[test]
+    fn inner_coverage_is_independent_of_early_depth_stencil() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Pipeline, Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("passthrough.vs")).unwrap();
+        let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        for (bytes, early) in [
+            (fixture!("inner.ps"), true),
+            (fixture!("noearly.ps"), false),
+        ] {
+            let (tokens, _) = registers(bytes).unwrap();
+            let pixel = Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+            assert!(pixel.reads_inner_coverage());
+            let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+            assert!(!pipeline.reads_coverage());
+            assert_eq!(pipeline.forces_early_depth_stencil(), early);
+        }
+    }
+
+    #[test]
     fn raster_queries_preserve_sample_frequency_and_coverage() {
         use crate::shaders::{
             ShaderStage,

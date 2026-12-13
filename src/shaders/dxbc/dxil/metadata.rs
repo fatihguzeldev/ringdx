@@ -104,7 +104,24 @@ impl<'a> Metadata<'a> {
     pub fn number(&self, id: u64) -> Result<u32> {
         self.value(id)?.number(self.offset)
     }
+    pub fn shader_flags(&self, properties: u64) -> Result<u64> {
+        let Some(id) = self.property_id(properties, 0)? else {
+            return Ok(0);
+        };
+        match self.value(id)? {
+            Value::Int64(bits) => Ok(bits),
+            _ => Err(invalid(self.offset)),
+        }
+    }
+
     pub fn property(&self, id: u64, tag: u32) -> Result<&'a [u64]> {
+        self.node(
+            self.property_id(id, tag)?
+                .ok_or_else(|| invalid(self.offset))?,
+        )
+    }
+
+    fn property_id(&self, id: u64, tag: u32) -> Result<Option<u64>> {
         let props = self.node(id)?;
         let mut found = None;
         if !props.len().is_multiple_of(2) {
@@ -115,6 +132,6 @@ impl<'a> Metadata<'a> {
                 return Err(invalid(self.offset));
             }
         }
-        self.node(found.ok_or_else(|| invalid(self.offset))?)
+        Ok(found)
     }
 }

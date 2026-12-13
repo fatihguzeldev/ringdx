@@ -282,6 +282,16 @@ impl TextLayout {
         layout.position()?;
         Ok(layout)
     }
+    pub(crate) fn attachments(&self) -> impl Iterator<Item = u64> + '_ {
+        self.styles.iter().flat_map(|interval| {
+            let style = &interval.style;
+            style
+                .effect
+                .into_iter()
+                .chain(style.inline_object.map(|o| o.id))
+        })
+    }
+
     pub fn text(&self) -> &[u16] {
         &self.text
     }

@@ -28,7 +28,7 @@ pub struct InlineObject {
     pub baseline: f32,
 }
 impl InlineObject {
-    pub(super) fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         [self.width, self.height, self.baseline]
             .iter()
             .all(|&n| n.is_finite() && n >= 0.)

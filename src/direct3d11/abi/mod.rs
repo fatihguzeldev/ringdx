@@ -141,7 +141,39 @@ pub enum TextAnalysis<'a> {
     },
 }
 
+/// A retained application object. The host releases the reference on Drop.
+pub trait DwriteObject {
+    /// The width, height and baseline from IDWriteInlineObject::GetMetrics.
+    fn inline_metrics(&self) -> Result<[f32; 3]> {
+        Err(NO_INTERFACE)
+    }
+    fn draw_inline(
+        &self,
+        _target: &mut crate::direct2d::RenderTarget,
+        _origin: crate::direct2d::Point,
+        _brush: &crate::direct2d::Brush,
+        _effect: Option<u64>,
+    ) -> crate::direct2d::Result<()> {
+        Err(crate::direct2d::Error::UNSUPPORTED)
+    }
+}
+
 pub trait Host {
+    /// Validate and retain a foreign drawing effect or inline object.
+    fn dwrite_retain_object(&mut self, _address: u64) -> Result<Rc<dyn DwriteObject>> {
+        Err(POINTER)
+    }
+    /// Publish a new reference to a retained foreign object and the optional
+    /// companion output atomically. A failed publication transfers no references.
+    fn dwrite_publish_object(
+        &mut self,
+        _address: u64,
+        _output: u64,
+        _companion: Option<Write<'_>>,
+    ) -> Result<()> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Resolve the selected virtual culture and its optional user overrides.
     fn dwrite_digit_preferences(
         &self,
@@ -958,6 +990,9 @@ impl Process {
         }
         if let Object::Canvas(value) = &entry.object {
             match value.as_ref() {
+                canvas::Canvas::Format(_, objects) | canvas::Canvas::Layout(_, objects) => {
+                    discarded.extend(objects.borrow().references())
+                }
                 canvas::Canvas::Layers(layers) => discarded.extend(layers.face.get()),
                 canvas::Canvas::Face(_) => self.canvas.tables.detach(reference.id),
                 _ => {}

@@ -150,8 +150,33 @@ fn font_collection_snapshot_survives_refresh_and_localized_lengths_exclude_the_n
     }
 }
 
-pub(super) struct Capture<'a>(pub(super) u64, pub(super) &'a mut Vec<(u64, Vec<u16>)>);
+pub(super) struct ApplicationObject(pub(super) Rc<std::cell::Cell<u32>>);
+impl Drop for ApplicationObject {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+impl DwriteObject for ApplicationObject {
+    fn inline_metrics(&self) -> Result<[f32; 3]> {
+        Ok([8., 12., 9.])
+    }
+}
+
+pub(super) struct Capture<'a>(
+    pub(super) u64,
+    pub(super) &'a mut Vec<(u64, Vec<u16>)>,
+    pub(super) &'a mut Vec<(u64, Option<u64>)>,
+);
 impl crate::directwrite::TextRenderer for Capture<'_> {
+    fn draw_inline_object(
+        &mut self,
+        _: [f32; 2],
+        object: &crate::directwrite::InlineObject,
+        effect: Option<u64>,
+    ) -> crate::directwrite::Result<()> {
+        self.2.push((object.id, effect));
+        Ok(())
+    }
     fn draw_glyph_run(
         &mut self,
         _: [f32; 2],
@@ -1635,5 +1660,73 @@ fn ellipsis_is_an_independent_inline_object_with_validated_draw_callback() {
         assert_eq!(call!(sign, 3, &[0, 0, 0, 0, 0, 0, 0]), Err(POINTER));
         call!(sign, 3, &[19, 53, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(h.text_runs, [(19, vec![0x2026])]);
+    }
+}
+
+#[test]
+fn trimming_effects_and_inline_callbacks_are_pinned_only_while_attached() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 196, "HHHHHHHHHHHH/H");
+        let bits = |v: f32| u64::from(v.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(16.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(f, 20, &[format, out]).unwrap();
+        let sign = memory::pointer(&h, out).unwrap();
+        call!(format, 5, &[1]).unwrap();
+        let trim = h.store(240, [1u32, 47, 1].map(u32::to_le_bytes).as_flattened());
+        call!(format, 9, &[trim, sign]).unwrap();
+        assert_eq!(call!(format, 9, &[trim, format]), Err(NO_INTERFACE));
+        assert_eq!(call!(sign, 2, &[]), Ok(1));
+        call!(f, 18, &[text, 14, format, bits(74.), bits(64.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(format, 2, &[]), Ok(0));
+        assert_eq!(call!(layout, 17, &[out, out]), Err(Error::INVALID_ARGUMENT));
+        call!(layout, 17, &[out, out + 16]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            memory::read::<12>(&h, trim).unwrap()
+        );
+        assert_eq!(memory::pointer(&h, out + 16).unwrap(), sign);
+        assert_eq!(call!(sign, 2, &[]), Ok(1));
+        call!(layout, 58, &[0, 53, 0, 0]).unwrap();
+        assert_eq!(h.text_inline, [(sign, None)]);
+        let none = h.store(256, &[0; 12]);
+        call!(layout, 9, &[none, 0]).unwrap();
+        assert_eq!(call!(sign, 4, &[out]), Err(POINTER));
+        let external = h.base + 740;
+        let span = 1 | 3u64 << 32;
+        assert_eq!(
+            call!(layout, 39, &[external, 99 | 2u64 << 32]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(h.text_refs.get(), 0);
+        call!(layout, 39, &[external, span]).unwrap();
+        call!(layout, 38, &[f, span]).unwrap();
+        assert_eq!(call!(f, 2, &[]), Ok(1));
+        assert_eq!(h.text_refs.get(), 1);
+        call!(layout, 54, &[2, out, out + 8]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), external);
+        assert_eq!(u64::from_le_bytes(memory::read(&h, out + 8).unwrap()), span);
+        assert_eq!(h.text_refs.get(), 2);
+        h.text_refs.set(1);
+        call!(layout, 53, &[2, out, 0]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), f);
+        assert_eq!(call!(f, 2, &[]), Ok(1));
+        call!(layout, 36, &[1, 2 | 1u64 << 32]).unwrap();
+        call!(layout, 58, &[0, 53, 0, 0]).unwrap();
+        assert_eq!(h.text_inline, [(sign, None), (external, Some(f))]);
+        call!(layout, 39, &[0, span]).unwrap();
+        assert_eq!(h.text_refs.get(), 0);
+        assert_eq!(call!(layout, 2, &[]), Ok(0));
+        assert_eq!(call!(f, 3, &[out, 0]), Err(POINTER));
     }
 }

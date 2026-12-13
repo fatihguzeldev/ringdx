@@ -78,8 +78,8 @@ pub(super) enum Canvas {
         brush: d2::Brush,
     },
     Ellipsis(Box<layout::Ellipsis>),
-    Format(RefCell<dw::TextFormat>),
-    Layout(RefCell<Rc<dw::TextLayout>>),
+    Format(RefCell<dw::TextFormat>, RefCell<layout::Objects>),
+    Layout(RefCell<Rc<dw::TextLayout>>, RefCell<layout::Objects>),
     Typography(RefCell<dw::Typography>),
     Writing(dw::Factory),
     Fallback(dw::FontFallback),
@@ -120,8 +120,8 @@ impl Canvas {
             Self::Params(_) => I::WriteRenderingParams2,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Ellipsis(_) => I::WriteInlineObject,
-            Self::Format(_) => I::WriteTextFormat1,
-            Self::Layout(_) => I::WriteTextLayout2,
+            Self::Format(..) => I::WriteTextFormat1,
+            Self::Layout(..) => I::WriteTextLayout2,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice,
             Self::Target(_) => I::D2dDeviceContext,
@@ -367,7 +367,7 @@ impl Process {
                 analysis::alpha_texture(host, analysis, *texture, slot, args)
             }
             Canvas::Ellipsis(sign) => sign.call(host, slot, args),
-            Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
+            Canvas::Format(..) | Canvas::Layout(..) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
             }
             Canvas::Properties { .. }

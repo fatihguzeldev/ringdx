@@ -578,7 +578,7 @@ impl TextLayout {
                 .transpose()?;
             spans.push(Span {
                 run,
-                inline: first.inline,
+                inline: first.inline.filter(|o| !first.trimmed || o.id != 0),
                 map,
                 left,
                 width,

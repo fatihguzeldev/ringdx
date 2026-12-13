@@ -152,6 +152,8 @@ struct Guest {
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
     text_runs: Vec<(u64, Vec<u16>)>,
+    text_inline: Vec<(u64, Option<u64>)>,
+    text_refs: Rc<std::cell::Cell<u32>>,
     substitution: Option<InterfaceRef>,
     analysis_ranges: Vec<(std::ops::Range<u32>, u8)>,
 }
@@ -163,6 +165,8 @@ impl Guest {
             guest_thread: 0,
             core_events: Default::default(),
             text_runs: Vec::new(),
+            text_inline: Vec::new(),
+            text_refs: Default::default(),
             analysis_ranges: Vec::new(),
             substitution: None,
             base: if width == PointerWidth::Bits32 {
@@ -268,6 +272,33 @@ impl Host for Guest {
             locale: "en-US".into(),
         })
     }
+    fn dwrite_retain_object(&mut self, address: u64) -> Result<Rc<dyn DwriteObject>> {
+        if address != self.base + 740 {
+            return Err(POINTER);
+        }
+        self.text_refs.set(self.text_refs.get() + 1);
+        Ok(Rc::new(canvas::ApplicationObject(self.text_refs.clone())))
+    }
+    fn dwrite_publish_object(
+        &mut self,
+        address: u64,
+        out: u64,
+        companion: Option<Write<'_>>,
+    ) -> Result<()> {
+        let pointer = address.to_le_bytes();
+        let write = Write {
+            address: out,
+            value: Value::Bytes(&pointer[..memory::pointer_bytes(self)]),
+        };
+        if let Some(extra) = companion {
+            self.publish(&[write, extra])?;
+        } else {
+            self.publish(&[write])?;
+        }
+        self.text_refs.set(self.text_refs.get() + 1);
+        Ok(())
+    }
+
     fn dwrite_renderer(
         &mut self,
         context: u64,
@@ -276,7 +307,11 @@ impl Host for Guest {
         if renderer != 53 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(Box::new(canvas::Capture(context, &mut self.text_runs)))
+        Ok(Box::new(canvas::Capture(
+            context,
+            &mut self.text_runs,
+            &mut self.text_inline,
+        )))
     }
 
     fn d3d11_annotations_enabled(&self, context: InterfaceRef) -> bool {

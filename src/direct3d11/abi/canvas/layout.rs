@@ -1,5 +1,8 @@
 use super::*;
 mod ellipsis;
+mod objects;
+pub(in super::super) use objects::Objects;
+pub(super) use objects::Paint;
 mod selection;
 use dw::{Alignment, TextFormat, Wrapping};
 pub(in super::super) use ellipsis::Ellipsis;
@@ -156,10 +159,21 @@ fn counted<const N: usize>(
 }
 
 impl Canvas {
+    fn replace_format(&self, f: TextFormat) -> Result<()> {
+        match self {
+            Self::Format(state, _) => *state.borrow_mut() = f,
+            Self::Layout(state, _) => {
+                let bounds = state.borrow().bounds();
+                Rc::make_mut(&mut state.borrow_mut()).reflow(&f, bounds)?;
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
     pub(super) fn format(&self) -> Result<TextFormat> {
         match self {
-            Self::Format(f) => Ok(f.borrow().clone()),
-            Self::Layout(l) => Ok(l.borrow().format().clone()),
+            Self::Format(f, _) => Ok(f.borrow().clone()),
+            Self::Layout(l, _) => Ok(l.borrow().format().clone()),
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }
@@ -197,7 +211,11 @@ impl Process {
                         ..TextFormat::new(face, em, &locale)?
                     }
                 };
-                self.canvas_output(host, a[7], Canvas::Format(RefCell::new(format)))
+                self.canvas_output(
+                    host,
+                    a[7],
+                    Canvas::Format(RefCell::new(format), Default::default()),
+                )
             }
             16 => self.canvas_output(host, a[0], Canvas::Typography(Default::default())),
             20 => {
@@ -212,9 +230,8 @@ impl Process {
             }
             18 | 19 => {
                 let text = utf16(host, a[0], a.u32(1))?;
-                let mut format = self
-                    .canvas_value(host, a[2], I::WriteTextFormat)?
-                    .format()?;
+                let source = self.canvas_value(host, a[2], I::WriteTextFormat)?;
+                let mut format = source.format()?;
                 if slot == 19 {
                     let pixels_per_dip = f32::from_bits(a.u32(5));
                     let transform = if a[6] == 0 {
@@ -240,11 +257,7 @@ impl Process {
                     f32::from_bits(a.u32(3)),
                     f32::from_bits(a.u32(4)),
                 )?;
-                self.canvas_output(
-                    host,
-                    a[if slot == 18 { 5 } else { 8 }],
-                    Canvas::Layout(RefCell::new(Rc::new(layout))),
-                )
+                self.layout_output(host, a[if slot == 18 { 5 } else { 8 }], &source, layout)
             }
             _ => Err(NOT_IMPLEMENTED),
         }
@@ -280,14 +293,7 @@ impl Process {
                     32 => f.optical_alignment = a.u32(0) != 0,
                     _ => paragraph(&mut f, slot, a.u32(0))?,
                 }
-                match value {
-                    Canvas::Format(state) => *state.borrow_mut() = f,
-                    Canvas::Layout(state) => {
-                        let bounds = state.borrow().bounds();
-                        Rc::make_mut(&mut state.borrow_mut()).reflow(&f, bounds)?;
-                    }
-                    _ => unreachable!(),
-                }
+                value.replace_format(f)?;
                 Ok(0)
             }
             29 => Ok(f.stacked.into()),
@@ -369,13 +375,19 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             };
         }
-        if matches!(slot, 72..=79) && matches!(value, Canvas::Layout(_)) {
+        if matches!(slot, 9 | 17) {
+            return self.trimming(host, value, slot, a);
+        }
+        if matches!(slot, 38 | 39 | 53 | 54) {
+            return self.range_object(host, value, slot, a);
+        }
+        if matches!(slot, 72..=79) && matches!(value, Canvas::Layout(..)) {
             return self.format_call(host, value, slot - 44, a);
         }
-        if slot < 28 || matches!(value, Canvas::Format(_)) {
+        if slot < 28 || matches!(value, Canvas::Format(..)) {
             return self.format_call(host, value, slot, a);
         }
-        let Canvas::Layout(state) = value else {
+        let Canvas::Layout(state, _) = value else {
             return Err(Error::INVALID_ARGUMENT);
         };
         if matches!(slot, 30..=34) {

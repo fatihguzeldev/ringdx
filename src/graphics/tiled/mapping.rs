@@ -28,17 +28,8 @@ pub(crate) struct TilePool(Rc<Pool>);
 
 /// Reserved-resource pages keep the heap's existing allocation alive without
 /// retaining its public views or charging the page a second time.
-pub(crate) enum TileLease {
-    Buffer {
-        _memory: BufferMemory,
-    },
-    Texture {
-        _charge: Rc<crate::graphics::AllocationCharge>,
-    },
-}
-
 struct Pool {
-    _lease: Option<TileLease>,
+    lease: Option<Rc<crate::graphics::AllocationCharge>>,
     capacity: Cell<u32>,
     revision: Rc<Cell<u64>>,
     pages: RefCell<HashMap<u32, PoolSlot>>,
@@ -54,11 +45,14 @@ impl TilePool {
         Self::with_lease(bytes, None)
     }
 
-    pub(crate) fn with_lease(bytes: u64, lease: Option<TileLease>) -> Option<Self> {
+    pub(crate) fn with_lease(
+        bytes: u64,
+        lease: Option<Rc<crate::graphics::AllocationCharge>>,
+    ) -> Option<Self> {
         let capacity = pages_for_bytes(bytes)?;
         Some(Self(Rc::new(Pool {
             capacity: Cell::new(capacity),
-            _lease: lease,
+            lease,
             revision: Rc::default(),
             pages: RefCell::default(),
         })))
@@ -436,7 +430,21 @@ struct Mappings {
 /// of later changes to the virtual mapping.
 #[derive(Clone)]
 pub(crate) struct TileBindings {
-    _pools: Rc<Vec<TilePool>>,
+    pools: Rc<Vec<TilePool>>,
+}
+
+impl TileBindings {
+    fn resident(&self) -> Result<Self, RenderError> {
+        if self.pools.iter().any(|pool| {
+            pool.0
+                .lease
+                .as_ref()
+                .is_some_and(|charge| !charge.resident())
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
+        Ok(self.clone())
+    }
 }
 
 impl TileMemory {
@@ -459,11 +467,11 @@ impl TileMemory {
 
     pub(crate) fn pin(&self) -> Result<Option<TileBindings>, RenderError> {
         let mut mappings = self.0.mappings.borrow_mut();
-        if mappings.pages.is_empty() {
+        if !mappings.independent || mappings.pages.is_empty() {
             return Ok(None);
         }
         if let Some(pins) = &mappings.pins {
-            return Ok(Some(pins.clone()));
+            return pins.resident().map(Some);
         }
         let mut pools = Vec::new();
         if let Some(PoolBinding::Value(pool)) = &mappings.pool {
@@ -483,10 +491,10 @@ impl TileMemory {
             }
         }
         let pins = TileBindings {
-            _pools: Rc::new(pools),
+            pools: Rc::new(pools),
         };
         mappings.pins = Some(pins.clone());
-        Ok(Some(pins))
+        pins.resident().map(Some)
     }
 
     pub(crate) fn layout(&self) -> &TileLayout {

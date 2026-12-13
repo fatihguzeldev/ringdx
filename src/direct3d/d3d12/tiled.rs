@@ -3,7 +3,7 @@
 mod transfer;
 use super::{Buffer, BufferHeap, CommandQueue, Error, Result, Texture, TextureHeap};
 use crate::graphics::tiled::{
-    TileCoordinate, TileIndices, TileLayout, TileLease, TileMemory, TilePool, TileRange, TileRegion,
+    TileCoordinate, TileIndices, TileLayout, TileMemory, TilePool, TileRange, TileRegion,
 };
 use std::cell::RefCell;
 pub(super) use transfer::Transfer;
@@ -12,12 +12,17 @@ pub(super) use transfer::Transfer;
 pub(super) struct HeapTiles(RefCell<Option<TilePool>>);
 
 impl HeapTiles {
-    pub(super) fn pool(&self, bytes: u64, lease: impl FnOnce() -> TileLease) -> Result<TilePool> {
+    pub(super) fn pool(
+        &self,
+        bytes: u64,
+        lease: &std::rc::Rc<crate::graphics::AllocationCharge>,
+    ) -> Result<TilePool> {
         let mut pool = self.0.borrow_mut();
         if let Some(pool) = &*pool {
             return Ok(pool.clone());
         }
-        let created = TilePool::with_lease(bytes, Some(lease())).ok_or(Error::INVALID_ARGUMENT)?;
+        let created =
+            TilePool::with_lease(bytes, Some(lease.clone())).ok_or(Error::INVALID_ARGUMENT)?;
         *pool = Some(created.clone());
         Ok(created)
     }

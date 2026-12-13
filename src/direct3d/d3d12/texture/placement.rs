@@ -110,10 +110,7 @@ impl TextureHeap {
         if !self.registry.borrow().is_empty() {
             return Err(Error::UNSUPPORTED);
         }
-        self.tiles
-            .pool(self.size, || crate::graphics::tiled::TileLease::Texture {
-                _charge: self.charge.clone(),
-            })
+        self.tiles.pool(self.size, &self.charge)
     }
 
     /// Place a single-sample Texture2D with one mip, using the heap's category.

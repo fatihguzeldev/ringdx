@@ -3,6 +3,7 @@ use crate::graphics::{Image, Rect, modern::DepthReadOnly};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AttachmentRange {
+    pub(crate) format: PixelFormat,
     mip: u32,
     first: u32,
     count: u32,
@@ -31,6 +32,7 @@ impl Texture {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(AttachmentRange {
+            format: self.format(),
             mip,
             first,
             count,
@@ -51,8 +53,9 @@ impl Texture {
             Ok(t)
         };
         let first = layer(range.first)?;
+        let image = first.color.view_image(range.format)?;
         let mut attachment = Attachment {
-            first: Plane::Texture(first),
+            first: Plane::Texture(first, image),
             read_only: range.read_only,
             layers: None,
         };
@@ -62,7 +65,7 @@ impl Texture {
             images.push(attachment.image().clone());
             for n in 1..range.count {
                 let t = layer(range.first + n)?;
-                images.push(t.color.image.clone());
+                images.push(t.color.view_image(range.format)?);
                 rest.push(t);
             }
             attachment.layers = Some(Box::new(Layers { rest, images }));
@@ -77,7 +80,7 @@ struct Layers {
 }
 
 enum Plane {
-    Texture(Texture),
+    Texture(Texture, Image),
     Buffer(BufferRenderTarget),
 }
 
@@ -104,7 +107,7 @@ impl Attachment {
 
     pub(crate) fn textures(&self) -> impl Iterator<Item = &Texture> {
         let first = match &self.first {
-            Plane::Texture(t) => Some(t),
+            Plane::Texture(t, _) => Some(t),
             Plane::Buffer(_) => None,
         };
         first
@@ -114,7 +117,7 @@ impl Attachment {
 
     pub(super) fn sample_pattern(&self) -> modern::SamplePattern {
         match &self.first {
-            Plane::Texture(t) => t.sample_pattern(),
+            Plane::Texture(t, _) => t.sample_pattern(),
             Plane::Buffer(_) => modern::SamplePattern::Default,
         }
     }
@@ -125,14 +128,14 @@ impl Attachment {
 
     pub(super) fn image(&self) -> &Image {
         match &self.first {
-            Plane::Texture(t) => &t.color.image,
+            Plane::Texture(_, image) => image,
             Plane::Buffer(b) => b.image(),
         }
     }
 
     pub(super) fn buffer(&self) -> Option<&BufferRenderTarget> {
         match &self.first {
-            Plane::Texture(_) => None,
+            Plane::Texture(_, _) => None,
             Plane::Buffer(b) => Some(b),
         }
     }
@@ -206,8 +209,11 @@ impl CommandList {
         if let Some(view) = target.buffer() {
             self.clear_buffer_target_rects(view, color, rects);
         } else {
-            for plane in target.textures() {
-                self.clear_render_target_rects(plane, color, rects.clone());
+            let images = target
+                .layers()
+                .unwrap_or_else(|| std::slice::from_ref(target.image()));
+            for (plane, image) in target.textures().zip(images) {
+                self.clear_render_target_rects(plane, image, color, rects.clone());
             }
         }
     }
@@ -222,7 +228,7 @@ impl CommandList {
             for (slot, view) in colors.iter().chain(&depth).enumerate() {
                 let required = if slot == colors.len() { 2 } else { 1 };
                 let (device, flags) = match &view.first {
-                    Plane::Texture(t) => (t.dxgi_device(), t.flags()),
+                    Plane::Texture(t, _) => (t.dxgi_device(), t.flags()),
                     Plane::Buffer(b) => (b.buffer().device(), b.buffer().flags()),
                 };
                 let dims = (

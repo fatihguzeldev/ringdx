@@ -49,10 +49,7 @@ pub(super) fn range(
     }
     let raw = memory::read::<24>(h, address)?;
     let word = |n: usize| memory::at_u32(&raw, n * 4);
-    let format = word(0);
-    if (if format == 0 { t.dxgi_format() } else { format }) != t.attachment_format() {
-        return Err(Error::UNSUPPORTED);
-    }
+    let format = t.view_format(word(0))?;
     let (dimension, start, flags) = if depth {
         if !matches!(word(1), 1..=6) {
             return Err(Error::INVALID_ARGUMENT);
@@ -81,5 +78,7 @@ pub(super) fn range(
         8 if shape.dimension == 4 => (word(start), word(start + 1), word(start + 2)),
         _ => return Err(Error::INVALID_ARGUMENT),
     };
-    Ok(t.attachment_range(mip, layer, count, flags)?)
+    let mut range = t.attachment_range(mip, layer, count, flags)?;
+    range.format = format;
+    Ok(range)
 }

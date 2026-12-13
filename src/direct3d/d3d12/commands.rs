@@ -6,7 +6,10 @@ use super::{
     Buffer, ComputeTable, Device, Error, QueueType, ResourceState, Result, Texture, Transition,
     state::Tracking, texture::Color,
 };
-use crate::{dxgi, graphics::Rect};
+use crate::{
+    dxgi,
+    graphics::{Image, Rect},
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -141,7 +144,7 @@ pub(super) enum Command {
         destination_offset: u32,
         size: u32,
     },
-    Clear(Rc<Color>, [f32; 4], Rc<[Rect]>),
+    Clear(Rc<Color>, Image, [f32; 4], Rc<[Rect]>),
     ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Rc<[Rect]>),
     Resolve(Rc<Color>, Rc<Color>),
     ResolveRegion(resolve::Resolve),
@@ -414,17 +417,23 @@ impl CommandList {
     }
 
     pub fn clear_render_target(&mut self, target: &Texture, color: [f32; 4]) {
-        self.clear_render_target_rects(target, color, Rc::default());
+        self.clear_render_target_rects(target, &target.color.image, color, Rc::default());
     }
 
-    pub(crate) fn clear_render_target_rects(
+    pub(super) fn clear_render_target_rects(
         &mut self,
         target: &Texture,
+        image: &Image,
         color: [f32; 4],
         rects: Rc<[Rect]>,
     ) {
         self.record(if self.direct_image(target) && target.flags() & 1 != 0 {
-            Ok(Command::Clear(target.color.clone(), color, rects))
+            Ok(Command::Clear(
+                target.color.clone(),
+                image.clone(),
+                color,
+                rects,
+            ))
         } else {
             Err(Error::INVALID_ARGUMENT)
         });

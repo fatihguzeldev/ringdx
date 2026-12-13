@@ -423,15 +423,15 @@ impl Command {
             Self::ClearBufferTarget(target, color, rects) => {
                 target.clear(renderer, *color, rects, bindings.queries.predicate.as_ref())?
             }
-            Self::Clear(target, color, rects) => {
+            Self::Clear(_, image, color, rects) => {
                 if let Some(test) = &bindings.queries.predicate {
                     renderer.mutate_texture_predicated(
-                        TextureMutation::ClearColor(&target.image, *color, rects),
+                        TextureMutation::ClearColor(image, *color, rects),
                         test,
                     )?;
                 } else {
                     renderer.clear(Clear {
-                        target: &target.image,
+                        target: image,
                         depth: None,
                         rects,
                         color: Some(*color),

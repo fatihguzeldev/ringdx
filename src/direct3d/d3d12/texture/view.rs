@@ -16,18 +16,19 @@ pub(crate) struct SampleRange {
     pub min_lod: f32,
 }
 
+impl Color {
+    pub(in crate::direct3d::d3d12) fn view_image(&self, format: PixelFormat) -> Result<Image> {
+        self.image
+            .reinterpret(format)
+            .map_err(|_| Error::INVALID_ARGUMENT)
+    }
+}
+
 impl SampleRange {
     // Retain original planes for ownership and barriers. Only the image
     // handles used for shader access carry the typed interpretation.
     pub(in crate::direct3d::d3d12) fn images(&self, planes: &[Rc<Color>]) -> Result<Rc<[Image]>> {
-        planes
-            .iter()
-            .map(|p| {
-                p.image
-                    .reinterpret(self.format)
-                    .map_err(|_| Error::INVALID_ARGUMENT)
-            })
-            .collect()
+        planes.iter().map(|p| p.view_image(self.format)).collect()
     }
 }
 

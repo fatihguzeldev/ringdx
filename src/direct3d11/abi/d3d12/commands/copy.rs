@@ -51,10 +51,8 @@ impl Process {
             (Object::Buffer(buffer), 1) if value(4) == 0 => {
                 let (format, offset, pitch) = (value(8), value(0), value(24));
                 let [w, height, depth] = [value(12), value(16), value(20)];
-                use crate::graphics::modern::{ColorFamily, pixel_format};
-                let pixel = pixel_format(format)
-                    .or_else(|| ColorFamily::from_dxgi(format).map(ColorFamily::storage_format))
-                    .ok_or(Error::UNSUPPORTED)?;
+                let pixel =
+                    api::texture::layout::storage_format(format).ok_or(Error::UNSUPPORTED)?;
                 let bytes = pixel.row_bytes(w).ok_or(Error::INVALID_ARGUMENT)?;
                 let rows = u64::from(pixel.rows(height)) * u64::from(depth);
                 // The final row has no trailing padding. Check the entire extent

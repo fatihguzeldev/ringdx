@@ -99,6 +99,13 @@ fn copyable_footprints_keep_64_bit_offsets_and_exclude_final_padding() {
         assert_eq!(memory::at_u32(&bytes, 24), 256);
         assert_eq!(&bytes[28..32], &[0xa5; 4]);
         assert_eq!(wide(64), 3 + (1 << 32));
+        h.store(160, &27u32.to_le_bytes());
+        ready(process.invoke(&mut h, &mut Backend, dev, 38, &args)).unwrap();
+        let mut bytes = bytes;
+        for start in [8, 40] {
+            bytes[start..start + 4].copy_from_slice(&27u32.to_le_bytes());
+        }
+        assert_eq!(memory::read::<96>(&h, layouts).unwrap(), bytes);
         args[2] = 3;
         assert_eq!(
             ready(process.invoke(&mut h, &mut Backend, dev, 38, &args)),

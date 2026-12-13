@@ -182,6 +182,21 @@ fn dedicated_texture_heaps_validate_category_clear_hints_and_live_overlap() {
         );
         h.store(288, &1u32.to_le_bytes());
         let args = [owner, 0, desc, 0, clear, riid, out];
+        h.store(272, &27u32.to_le_bytes());
+        for hint in [27u32, 87] {
+            h.store(320, &hint.to_le_bytes());
+            assert_eq!(call!(dev, 29, &args), Err(Error::INVALID_ARGUMENT));
+        }
+        h.store(320, &29u32.to_le_bytes());
+        call!(dev, 29, &args).unwrap();
+        let typeless = memory::pointer(&h, out).unwrap();
+        call!(typeless, 10, &[info]).unwrap();
+        assert_eq!(
+            memory::read::<4>(&h, info + 32).unwrap(),
+            27u32.to_le_bytes()
+        );
+        call!(typeless, 2, &[]).unwrap();
+        h.store(272, &28u32.to_le_bytes());
         assert_eq!(call!(dev, 29, &args), Err(Error::INVALID_ARGUMENT));
         h.store(320, &28u32.to_le_bytes());
         call!(dev, 29, &args).unwrap();
@@ -234,7 +249,8 @@ fn fixed_texture_patterns_round_trip_through_all_three_guest_allocations() {
         }
         call!(dev, 28, &[heap, heap_iid, out]).unwrap();
         let owner = memory::pointer(&h, out).unwrap();
-        for quality in [u32::MAX, u32::MAX - 1] {
+        for (format, quality) in [(28u32, u32::MAX), (28, u32::MAX - 1), (27, u32::MAX)] {
+            h.store(272, &format.to_le_bytes());
             h.store(280, &quality.to_le_bytes());
             h.store(284, &0u32.to_le_bytes());
             call!(dev, 25, &[info, 0, 1, desc]).unwrap();

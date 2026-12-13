@@ -153,12 +153,15 @@ pub(super) fn validate_clear(host: &impl Host, desc: &[u8], address: u64) -> Res
     if address != 0 {
         // The optimized clear value is a hint, not initial pixel data.
         let clear = memory::read::<20>(host, address)?;
-        let expected = if at(48) & 2 != 0 {
-            layout(desc).depth_format()
+        let format = memory::at_u32(&clear, 0);
+        let valid = if at(48) & 2 != 0 {
+            layout(desc).depth_format() == format
+        } else if let Some(family) = crate::graphics::modern::ColorFamily::from_dxgi(at(32)) {
+            family.typed_view(format).is_some()
         } else {
-            at(32)
+            at(32) == format
         };
-        if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != expected {
+        if at(48) & 3 == 0 || !valid {
             return Err(Error::INVALID_ARGUMENT);
         }
     }

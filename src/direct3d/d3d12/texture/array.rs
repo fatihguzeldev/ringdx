@@ -1,7 +1,7 @@
 //! One state per D3D12 subresource. A volume mip has several image planes,
 //! all sharing the same state, while array layers transition independently.
 use super::{Allocation, Color, Device, Error, ResourceState, Result, Texture, layout::Layout};
-use crate::graphics::modern::{ColorFamily, Sampling, dxgi_format, pixel_format};
+use crate::graphics::modern::{Sampling, dxgi_format};
 use std::rc::{Rc, Weak};
 
 pub(in crate::direct3d::d3d12) struct Storage {
@@ -157,12 +157,7 @@ impl Device {
             tiled::{TileClass, TileLayout, TileMemory},
         };
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
-        let storage = if flags & 2 != 0 {
-            shape.depth_format()
-        } else {
-            shape.format
-        };
-        let format = pixel_format(storage).ok_or(Error::UNSUPPORTED)?;
+        let format = shape.pixel(flags).ok_or(Error::UNSUPPORTED)?;
         let (dimension, layers) = match shape.dimension {
             3 if shape.layers > 1 => (TextureDimension::D2Array, shape.layers),
             3 => (TextureDimension::D2, 1),
@@ -202,18 +197,7 @@ impl Device {
         allocation: Allocation,
     ) -> Result<Texture> {
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
-        let storage_format = if flags & 2 != 0 {
-            shape.depth_format()
-        } else if matches!(allocation, Allocation::Imported(_))
-            && let Some(family) = ColorFamily::from_dxgi(shape.format)
-        {
-            // Preserve the resource's typeless public descriptor while
-            // validating every imported image against its canonical member.
-            dxgi_format(family.storage_format()).ok_or(Error::UNSUPPORTED)?
-        } else {
-            shape.format
-        };
-        let format = pixel_format(storage_format).ok_or(Error::UNSUPPORTED)?;
+        let format = shape.pixel(flags).ok_or(Error::UNSUPPORTED)?;
         if matches!(allocation, Allocation::Imported(images) if images.len() != shape.offset(shape.mips))
             || shape.dimension == 1
             || sampling.count > 1 && (shape.dimension != 3 || shape.mips != 1)
@@ -223,7 +207,8 @@ impl Device {
         }
         let caps = self.texture_support(format);
         let limits = self.limits();
-        if shape.dimension == 3 && shape.count() == 1 && shape.format == storage_format {
+        let typeless = Some(shape.format) != dxgi_format(format);
+        if shape.dimension == 3 && shape.count() == 1 && !typeless {
             return self.create_plane(
                 [shape.width, shape.height],
                 format,
@@ -276,6 +261,10 @@ impl Device {
                         .unwrap()
                         .tracking
                         .share_usage(&planes.last().unwrap().tracking);
+                }
+                #[cfg(target_arch = "wasm32")]
+                if typeless && sampling.count > 1 && !format.is_depth() {
+                    plane.image.mark_color_typeless();
                 }
                 planes.push(plane);
             }

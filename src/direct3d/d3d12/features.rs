@@ -26,12 +26,7 @@ fn reserved_supported(caps: &Capabilities, layout: Layout, flags: u32, samples: 
         4 if tier >= 3 => {}
         _ => return false,
     }
-    let format = if flags & 2 != 0 {
-        layout.depth_format()
-    } else {
-        layout.format
-    };
-    pixel_format(format).is_some_and(|pixel| {
+    layout.pixel(flags).is_some_and(|pixel| {
         caps.supports_tiled(pixel, samples)
             && (layout.dimension != 4 || (samples == 1 && caps.support(pixel).texture_3d))
     })
@@ -236,16 +231,17 @@ fn tiled_format_support_requires_a_tier_a_renderer_grant_and_a_real_tile_shape()
     assert!(!reserved_supported(&caps, layout, 0, 1));
     caps.qualification.tiled_resources_tier = 2;
     assert!(reserved_supported(&caps, buffer, 0, 1));
-    assert!(reserved_supported(&caps, layout, 0, 4));
-    assert!(!reserved_supported(
-        &caps,
-        Layout {
-            format: 61,
-            ..layout
-        },
-        0,
-        1
-    ));
+    for format in [27, 28] {
+        assert!(reserved_supported(&caps, Layout { format, ..layout }, 0, 4));
+    }
+    for format in [60, 61] {
+        assert!(!reserved_supported(
+            &caps,
+            Layout { format, ..layout },
+            0,
+            1
+        ));
+    }
     assert!(!reserved_supported(&caps, layout, 0, 8));
     assert!(!reserved_supported(&caps, volume, 0, 1));
     caps.qualification.tiled_resources_tier = 3;

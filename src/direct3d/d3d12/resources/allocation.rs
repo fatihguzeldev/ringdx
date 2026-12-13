@@ -1,6 +1,8 @@
 //! Adapter placement sizes use GPU storage, not row-padded upload footprints.
-use super::{super::texture::layout::Layout, PLACEMENT_ALIGNMENT};
-use crate::graphics::modern::pixel_format;
+use super::{
+    super::texture::layout::{Layout, storage_format},
+    PLACEMENT_ALIGNMENT,
+};
 
 impl Layout {
     pub(crate) fn allocation(self, samples: u32, requested: u64) -> Option<(u64, u64)> {
@@ -16,7 +18,7 @@ impl Layout {
         let size = if shape.dimension == 1 {
             u64::from(shape.width)
         } else {
-            let pixel = pixel_format(shape.depth_format())?;
+            let pixel = storage_format(shape.depth_format())?;
             let mut bytes = 0u64;
             for mip in 0..shape.mips {
                 let [w, h, _] = shape.extent(mip);

@@ -1,6 +1,16 @@
 //! Adapter-independent row packing. The last row has no trailing padding and
 //! the base offset is added to each placement, never to the reported length.
-use crate::graphics::modern::pixel_format;
+use crate::graphics::{
+    PixelFormat,
+    modern::{ColorFamily, pixel_format},
+};
+
+/// Typeless storage keeps its DXGI family in public descriptors and footprints.
+/// Depth attachments first select their depth/stencil member via depth_format.
+pub(crate) fn storage_format(format: u32) -> Option<PixelFormat> {
+    pixel_format(format).or_else(|| ColorFamily::from_dxgi(format).map(ColorFamily::storage_format))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Layout {
     pub dimension: u32,
@@ -22,6 +32,14 @@ pub(crate) struct Footprint {
 }
 
 impl Layout {
+    pub(crate) fn pixel(self, flags: u32) -> Option<PixelFormat> {
+        if flags & 2 != 0 {
+            pixel_format(self.depth_format())
+        } else {
+            storage_format(self.format)
+        }
+    }
+
     pub(crate) fn depth_format(self) -> u32 {
         match self.format {
             19 => 20,
@@ -90,18 +108,16 @@ impl Layout {
             return None;
         }
         let format = shape.format;
-        let (block, block_height) = if shape.dimension == 1 {
-            (1, 1)
+        let pixel = if shape.dimension == 1 {
+            None
         } else {
-            let pixel = pixel_format(format)?;
-            (
-                pixel.block_extent(),
-                if matches!(pixel, crate::graphics::PixelFormat::Compressed(_)) {
-                    4
-                } else {
-                    1
-                },
-            )
+            Some(storage_format(format)?)
+        };
+        let block = pixel.map_or(1, PixelFormat::block_extent);
+        let block_height = if matches!(pixel, Some(PixelFormat::Compressed(_))) {
+            4
+        } else {
+            1
         };
         let mut total = 0u64;
         let mut layouts = Vec::with_capacity(count as usize);
@@ -110,10 +126,9 @@ impl Layout {
             let width = w.next_multiple_of(block);
             let height = h.next_multiple_of(block_height);
             let rows = height / block_height;
-            let row_size = if shape.dimension == 1 {
-                width
-            } else {
-                pixel_format(format)?.row_bytes(width)?
+            let row_size = match pixel {
+                Some(pixel) => pixel.row_bytes(width)?,
+                None => width,
             };
             let row_pitch = row_size.checked_next_multiple_of(256)?;
             total = total.checked_next_multiple_of(512)?;

@@ -86,6 +86,12 @@ impl CommandAllocator {
     }
 }
 
+pub(crate) enum AliasResource {
+    Buffer(Buffer),
+    Texture(Texture),
+    Feedback(super::feedback::Map),
+}
+
 pub(super) enum Resource {
     Feedback(super::feedback::Map, usize),
     Buffer(Buffer),
@@ -302,13 +308,13 @@ impl CommandList {
 
     pub(crate) fn resource_aliasing_barrier(
         &mut self,
-        before: Option<super::interop::Resource>,
-        after: Option<super::interop::Resource>,
+        before: Option<AliasResource>,
+        after: Option<AliasResource>,
     ) {
-        use super::interop::Resource as Imported;
         let record = |resource| match resource {
-            Imported::Texture(t) => Resource::Color(t.color),
-            Imported::Buffer(b) => Resource::Buffer(b),
+            AliasResource::Feedback(map) => Resource::Feedback(map, 0),
+            AliasResource::Texture(t) => Resource::Color(t.color),
+            AliasResource::Buffer(b) => Resource::Buffer(b),
         };
         self.alias_barrier(before.map(record), after.map(record));
     }

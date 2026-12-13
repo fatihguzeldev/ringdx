@@ -19,8 +19,8 @@ pub(crate) mod texture;
 mod tiled;
 
 use crate::{dxgi, graphics::RenderError};
+pub(crate) use commands::{AliasResource, Decoded, FeedbackRegion};
 pub use commands::{CommandAllocator, CommandList};
-pub(crate) use commands::{Decoded, FeedbackRegion};
 pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};

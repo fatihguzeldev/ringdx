@@ -90,6 +90,7 @@ impl Process {
         if slot == 17 {
             let resource = |p| self.explicit_object(h, p, Interface::Resource12);
             match (resource(a[0])?, resource(a[1])?) {
+                (Object::Feedback(dst), Object::Feedback(src)) => list.copy_feedback(&dst, &src),
                 (Object::Buffer(dst), Object::Buffer(src)) if dst.size() == src.size() => {
                     list.copy_buffer_region(&dst, 0, &src, 0, src.size())
                 }

@@ -23,11 +23,8 @@ fn narrow(n: u64) -> Result<u32> {
 }
 
 enum Barrier {
-    Transition(Object, ResourceState, ResourceState, Transition),
-    Alias(
-        Option<api::interop::Resource>,
-        Option<api::interop::Resource>,
-    ),
+    Transition(Object, u32, ResourceState, ResourceState, Transition),
+    Alias(Option<api::AliasResource>, Option<api::AliasResource>),
     Uav(Option<Object>),
 }
 
@@ -382,12 +379,16 @@ impl Process {
                     let index = word(8 + width);
                     let resource = match self.explicit_object(h, ptr(8), Interface::Resource12)? {
                         obj if index == u32::MAX => obj,
+                        Object::Feedback(m) if index < m.description().shape.count() => {
+                            Object::Feedback(m)
+                        }
                         Object::Texture(t) => Object::Texture(t.subresource(index)?),
                         Object::Buffer(b) if index == 0 => Object::Buffer(b),
                         _ => return Err(Error::INVALID_ARGUMENT),
                     };
                     Barrier::Transition(
                         resource,
+                        index,
                         ResourceState(word(12 + width)),
                         ResourceState(word(16 + width)),
                         transition,
@@ -395,13 +396,14 @@ impl Process {
                 }
                 1 if transition == Transition::Full => {
                     let resource = |address| -> Result<_> {
-                        use api::interop::Resource;
+                        use api::AliasResource as Resource;
                         if address == 0 {
                             return Ok(None);
                         }
                         Ok(Some(
                             match self.explicit_object(h, address, Interface::Resource12)? {
                                 Object::Texture(t) => Resource::Texture(t),
+                                Object::Feedback(m) => Resource::Feedback(m),
                                 Object::Buffer(b) => Resource::Buffer(b),
                                 _ => return Err(Error::INVALID_ARGUMENT),
                             },
@@ -419,12 +421,16 @@ impl Process {
         }
         for barrier in batch {
             match barrier {
-                Barrier::Transition(Object::Buffer(b), from, to, flag) => {
+                Barrier::Transition(Object::Buffer(b), _, from, to, flag) => {
                     list.transition_buffer(&b, from, to, flag)
                 }
-                Barrier::Transition(Object::Texture(t), from, to, flag) => {
+                Barrier::Transition(Object::Texture(t), _, from, to, flag) => {
                     list.transition_texture(&t, from, to, flag)
                 }
+                Barrier::Transition(Object::Feedback(m), index, from, to, flag) => {
+                    list.transition_feedback(&m, index, from, to, flag)
+                }
+                Barrier::Uav(Some(Object::Feedback(m))) => list.uav_feedback_barrier(&m),
                 Barrier::Uav(Some(Object::Texture(t))) => list.uav_texture_barrier(&t),
                 Barrier::Uav(Some(Object::Buffer(b))) => list.uav_barrier(Some(&b)),
                 Barrier::Uav(None) => list.uav_barrier(None),

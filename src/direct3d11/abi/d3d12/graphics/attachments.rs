@@ -42,12 +42,48 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<()> {
         use crate::graphics::modern::ResolveMode;
+        let region = if a[6] == 0 {
+            None
+        } else {
+            let raw = memory::read::<16>(h, a[6])?;
+            Some(Rect {
+                left: memory::at_u32(&raw, 0),
+                top: memory::at_u32(&raw, 4),
+                right: memory::at_u32(&raw, 8),
+                bottom: memory::at_u32(&raw, 12),
+            })
+        };
         let mode = match a.u32(8) {
             0 => ResolveMode::Decompress,
             1 => ResolveMode::Min,
             2 => ResolveMode::Max,
             3 => ResolveMode::Average,
-            4 | 5 => return Err(Error::UNSUPPORTED),
+            4 | 5 if a.u32(7) == 62 => {
+                let encode = a.u32(8) == 4;
+                let (opaque, bytes) = if encode { (0, 4) } else { (4, 0) };
+                let Object::Feedback(map) =
+                    self.explicit_object(h, a[opaque], Interface::Resource12)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let resource = self.explicit_object(h, a[bytes], Interface::Resource12)?;
+                let decoded = match &resource {
+                    Object::Buffer(b) => api::Decoded::Buffer(b),
+                    Object::Texture(t) => api::Decoded::Texture(t),
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                };
+                return Ok(list.transcode_feedback(
+                    &map,
+                    decoded,
+                    api::FeedbackRegion {
+                        map_index: a.u32(opaque + 1),
+                        decoded_index: a.u32(bytes + 1),
+                        source: region,
+                        origin: [a.u32(2), a.u32(3)],
+                        encode,
+                    },
+                )?);
+            }
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         let texture = |address, subresource: u32| {
@@ -70,17 +106,6 @@ impl Process {
         if aspect != from {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let region = if a[6] == 0 {
-            None
-        } else {
-            let raw = memory::read::<16>(h, a[6])?;
-            Some(Rect {
-                left: memory::at_u32(&raw, 0),
-                top: memory::at_u32(&raw, 4),
-                right: memory::at_u32(&raw, 8),
-                bottom: memory::at_u32(&raw, 12),
-            })
-        };
         list.resolve_subresource_region(&dest, [a.u32(2), a.u32(3)], &source, region, aspect, mode);
         Ok(())
     }

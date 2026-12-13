@@ -43,6 +43,14 @@ pub(in crate::direct3d::d3d12) struct Transcode {
 }
 
 impl CommandList {
+    pub(crate) fn uav_feedback_barrier(&mut self, map: &Map) {
+        if self.device().same_device(map.device()) {
+            self.uav_barrier(None);
+        } else {
+            self.defer_error(Error::INVALID_ARGUMENT);
+        }
+    }
+
     pub(crate) fn transition_feedback(
         &mut self,
         map: &Map,

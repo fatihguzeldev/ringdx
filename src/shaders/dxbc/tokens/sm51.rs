@@ -274,6 +274,7 @@ impl RegisterLink {
         if version & 0xffff == 0x50 && !link.shared.fixed_legacy {
             return legacy::remap(chunk, &parts, bytes, &mut link);
         }
+        legacy::validate_guest(chunk, |_| Ok(()))?;
         if version & 0xffff != 0x51 {
             return Ok((Cow::Borrowed(bytes), Registers::default()));
         }
@@ -775,6 +776,30 @@ fn lower_linked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_instructions_require_dxil_provenance() {
+        let bytes = crate::test_dxbc::compute_nonuniform_uavs();
+        let parts = Parts::parse(&bytes).unwrap();
+        for version in [0x50050, 0x50051] {
+            for op in [0x700, 0x703, 0x710, 0x72c] {
+                let forged = parts
+                    .with_specialized_program(&bytes, &[version, 3, 0x01000000 | op])
+                    .unwrap();
+                assert!(registers(&forged).is_err());
+                assert!(
+                    RegisterLink::default()
+                        .shader(&forged, &standalone)
+                        .is_err()
+                );
+            }
+        }
+        // A matching immediate in custom data is not an instruction.
+        let literal = parts
+            .with_specialized_program(&bytes, &[0x50050, 5, CUSTOM_DATA, 3, 0x01000700])
+            .unwrap();
+        assert!(registers(&literal).is_ok());
+    }
+
     #[test]
     fn nonuniform_thread_ids_select_cbv_and_structured_writes() {
         let bytes = crate::test_dxbc::compute_nonuniform_uavs();

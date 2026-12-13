@@ -4,13 +4,14 @@
 use super::*;
 use crate::shaders::dxbc::container::Chunk;
 
-fn declarations(
+pub(super) fn validate_guest(
     chunk: Chunk<'_>,
     mut claim: impl FnMut(u32) -> Result<(), ShaderError>,
 ) -> Result<(), ShaderError> {
+    let fixed_slots = chunk.word(0)? & 0xffff == 0x50;
     let mut pos = 8;
     while pos < chunk.bytes.len() {
-        let invalid = || ShaderError::invalid(chunk.offset + pos, "invalid SM5.0 instruction");
+        let invalid = || ShaderError::invalid(chunk.offset + pos, "invalid tokenized instruction");
         let header = chunk.word(pos)?;
         let op = header & 2047;
         let length = if op == CUSTOM_DATA {
@@ -21,7 +22,15 @@ fn declarations(
         if length == 0 || length as usize > (chunk.bytes.len() - pos) / 4 {
             return Err(invalid());
         }
-        if matches!(op, 156..=158) {
+        // The DXIL translator emits private instructions for feedback and
+        // waves. A raw program never gains that privilege by being linked.
+        if op >= 0x700 {
+            return Err(ShaderError::invalid(
+                chunk.offset + pos,
+                "private DXIL instruction",
+            ));
+        }
+        if fixed_slots && matches!(op, 156..=158) {
             if length < 3 || header >> 31 != 0 || chunk.word(pos + 4)? >> 20 != 1 {
                 return Err(invalid());
             }
@@ -43,7 +52,7 @@ impl RegisterLink {
                 && tag != b"DXIL"
                 && chunk.word(0)? & 0xffff == 0x50
             {
-                declarations(chunk, |slot| {
+                validate_guest(chunk, |slot| {
                     self.uav(slot, 0, 0, true, chunk.offset)?;
                     Ok(())
                 })?;
@@ -62,7 +71,7 @@ pub(super) fn remap<'a>(
 ) -> Result<(Cow<'a, [u8]>, Registers), ShaderError> {
     let mut slots = [None; UAV_SLOTS];
     let mut changed = false;
-    declarations(chunk, |slot| {
+    validate_guest(chunk, |slot| {
         let visibility = (link.lookup)(File::Uav, 0, slot).visibility();
         let mapped = link.shared.uav(slot, 0, visibility, true, chunk.offset)?;
         slots[slot as usize] = Some(mapped);

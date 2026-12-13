@@ -256,6 +256,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/branch_loop.cs.dxil"),
     include_bytes!("../support/dxil/wave_branch_loop.cs.dxil"),
+    include_bytes!("../support/dxil/break.cs.dxil"),
+    include_bytes!("../support/dxil/break_wave.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
     include_bytes!("../support/dxil/bits.cs.dxil"),
     include_bytes!("../support/dxil/division.cs.dxil"),
@@ -390,6 +392,41 @@ async fn verify_dxil_control_flow(
         }
         expected.push(sum);
     }
+    // A lane seeing 11 leaves before the exchange. A lane seeing 9
+    // contributes once more, then retires before the loop increment.
+    let limits = input.map(|x| x & 7);
+    let mut sums = [0u32; 8];
+    let mut waves = [0u32; 8];
+    let mut live = [true; 8];
+    for j in 0..7 {
+        let mut total = 0;
+        for i in 0..8 {
+            live[i] &= j < limits[i] as usize;
+            if !live[i] {
+                continue;
+            }
+            let x = input[(j + i) & 7];
+            if x == 11 {
+                sums[i] += 200;
+                waves[i] += 200;
+                live[i] = false;
+            } else {
+                total += x;
+            }
+        }
+        for i in 0..8 {
+            if live[i] {
+                let x = input[(j + i) & 7];
+                live[i] = x != 9;
+                let tail = if live[i] { 4 } else { 0 };
+                sums[i] += x + tail;
+                waves[i] += total + tail;
+            }
+        }
+    }
+    expected.extend(sums.into_iter().zip(limits).map(|(s, n)| s + n));
+    let count = limits.iter().filter(|&&n| n != 0).count() as u32;
+    expected.extend(waves.map(|s| s + count));
     for &x in &input {
         let f = x as f32 / 4.;
         let b = ((x as f32).sqrt() * 16.).round_ties_even();

@@ -56,7 +56,7 @@ impl Value {
                 file, index, lane, ..
             } => {
                 let operand = file << 12 | lane << 4 | 10;
-                if (32..=35).contains(&file) {
+                if matches!(file, 32..=34 | 36) {
                     words.push(operand);
                 } else {
                     words.extend([operand | 1 << 20, index]);

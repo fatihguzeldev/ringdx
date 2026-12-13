@@ -388,6 +388,79 @@ impl Body {
                 }
                 return Ok(None);
             }
+            (
+                78 | 79,
+                _,
+                [
+                    Handle {
+                        class: 1,
+                        id,
+                        index,
+                    },
+                    rest @ ..,
+                ],
+            ) => {
+                let (token, coords, data) = match (op, name, rest) {
+                    (78, "atomicBinOp.i32", [kind, x, y, z, value]) => {
+                        let token = [180, 181, 182, 183, 187, 186, 189, 188, 184]
+                            .get(kind.number(at)? as usize)
+                            .copied()
+                            .ok_or_else(bad)?;
+                        (token, [*x, *y, *z], std::slice::from_ref(value))
+                    }
+                    (79, "atomicCompareExchange.i32", [x, y, z, tail @ ..]) if tail.len() == 2 => {
+                        (185, [*x, *y, *z], tail)
+                    }
+                    _ => return Err(bad()),
+                };
+                for v in data {
+                    if v.float(at)? {
+                        return Err(bad());
+                    }
+                }
+                let lanes = match coords {
+                    [_, Undef, Undef] => 1,
+                    [_, _, Undef] => 2,
+                    _ => 3,
+                };
+                let address = self.vector(&coords[..lanes], false)?;
+                let dst = self.temp()?;
+                self.instruction(
+                    token,
+                    &[
+                        0x0010_0012,
+                        dst,
+                        0x0021_e000,
+                        *id,
+                        *index,
+                        0x0010_0e46,
+                        address,
+                    ],
+                    data,
+                )?;
+                Self::result(dst, false)
+            }
+            (80, "barrier", &[mode]) => {
+                let mode = mode.number(at)?;
+                if mode == 0 || mode & !15 != 0 {
+                    return Err(bad());
+                }
+                // DXIL and tokenized sync put the shared/global fences in
+                // opposite bit positions. The group-scoped flag is unchanged.
+                let flags =
+                    (mode & 1) << 11 | (mode & 2) << 13 | (mode & 4) << 11 | (mode & 8) << 9;
+                self.instruction(190 | flags, &[], &[])?;
+                return Ok(None);
+            }
+            (96, "flattenedThreadIdInGroup.i32", &[]) => {
+                self.thread_mask[3] = 16;
+                Scalar {
+                    file: 36,
+                    index: 0,
+                    lane: 0,
+                    float: false,
+                }
+            }
             (93, "threadId.i32", &[column])
             | (94, "groupId.i32", &[column])
             | (95, "threadIdInGroup.i32", &[column]) => {
@@ -601,7 +674,8 @@ pub(super) fn program(
     }
     for (i, mask) in body.thread_mask.into_iter().enumerate() {
         if mask != 0 {
-            words.extend([0x0200_005f, ((32 + i as u32) << 12) | mask | 2]);
+            let file = [32, 33, 34, 36][i];
+            words.extend([0x0200_005f, (file << 12) | mask | 2]);
         }
     }
     if body.temps > 0 {

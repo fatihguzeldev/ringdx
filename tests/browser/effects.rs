@@ -80,6 +80,61 @@ impl Probe {
                 }
             }
         }
+        // Blue changes fastest. Each entry stores (B, G*R, B*R); the
+        // ignored fourth channel is deliberately zero. Padded rows and
+        // planes plus unequal extents expose transposed addressing.
+        {
+            let mut data = [0xab; 70];
+            for r in 0..2 {
+                for g in 0..2 {
+                    for b in 0..3 {
+                        let offset = 38 * r + 16 * g + 4 * b;
+                        let blue = [0, 128, 255][b];
+                        data[offset..offset + 4].copy_from_slice(&[
+                            blue,
+                            (255 * g * r) as u8,
+                            blue * r as u8,
+                            0,
+                        ]);
+                    }
+                }
+            }
+            let table = d
+                .create_lookup_table_3d(1, [3, 2, 2], &data, [16, 38])
+                .map_err(js)?;
+            data.fill(0);
+            let lut = d.create_effect(Kind::LookupTable3D);
+            lut.set_value(0, Value::LookupTable3D(Some(table)))
+                .map_err(js)?;
+            let source = d
+                .create_bitmap(
+                    [1; 2],
+                    format,
+                    alpha,
+                    [96.; 2],
+                    Some((&[32, 64, 96, 128], 4)),
+                )
+                .map_err(js)?;
+            lut.set_input(0, Some(&Input::Bitmap(source))).map_err(js)?;
+            for (mode, expected) in [(1, [96u8, 16, 24, 128]), (2, [96, 8, 12, 128])] {
+                lut.set_value(1, Value::Enum(mode)).map_err(js)?;
+                let before = renderer.statistics().texture_bytes_uploaded;
+                target.begin_draw();
+                target.clear([0.; 4]);
+                target.draw_effect(&lut, [0.; 2], None, d2::Interpolation::Nearest);
+                target.end_draw(renderer).map_err(js)?;
+                let bytes = renderer.statistics().texture_bytes_uploaded - before;
+                let pixels = output.read_pixels(renderer).await.map_err(js)?;
+                let rgba = &pixels[..4];
+                if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1)
+                    || (mode == 2 && bytes != 0)
+                {
+                    return Err(js(format!(
+                        "lookup alpha mode {mode}: expected {expected:?}, got {rgba:?}, uploaded {bytes}"
+                    )));
+                }
+            }
+        }
         // The center of pixel x has gradient parameter (x + 0.5 - 4) / 4.
         // Cover negative and repeated periods independently of the CPU sampler.
         target.begin_draw();

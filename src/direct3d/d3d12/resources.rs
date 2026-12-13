@@ -27,11 +27,12 @@ pub enum HeapType {
 }
 
 impl HeapType {
-    fn class(self) -> Class {
+    fn buffer_class(self, flags: u32) -> Result<Class> {
         match self {
-            Self::Default => Class::Buffer,
-            Self::Upload => Class::Upload,
-            Self::Readback => Class::Readback,
+            Self::Default if flags & !5 == 0 => Ok(Class::Buffer { flags }),
+            Self::Upload if flags == 0 => Ok(Class::Upload),
+            Self::Readback if flags == 0 => Ok(Class::Readback),
+            _ => Err(Error::INVALID_ARGUMENT),
         }
     }
 }
@@ -88,22 +89,14 @@ impl BufferHeap {
             .pool(self.size().into(), self.residency()?, self.0.flags)
     }
 
-    fn place(
-        &self,
-        offset: u32,
-        size: u32,
-        initial: ResourceState,
-        allow_uav: bool,
-    ) -> Result<Buffer> {
+    fn place(&self, offset: u32, size: u32, initial: ResourceState, flags: u32) -> Result<Buffer> {
         if size == 0
-            || allow_uav && self.kind() != HeapType::Default
-            || !allow_uav && initial == ResourceState::UNORDERED_ACCESS
             || !offset.is_multiple_of(PLACEMENT_ALIGNMENT)
             || offset.checked_add(size).is_none_or(|end| end > self.size())
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let mut tracking = Tracking::new(self.kind().class(), initial)?;
+        let mut tracking = Tracking::new(self.kind().buffer_class(flags)?, initial)?;
         self.0.tiles.prepare_placement()?;
         tracking.charge = self.0.charge.clone();
         tracking.tiles = self.0.memory.tiled_resource().cloned();
@@ -114,7 +107,6 @@ impl BufferHeap {
             .map(|heap| heap.place(offset.into(), size.into()));
         let view = Rc::new(View {
             heap: self.clone(),
-            allow_uav,
             offset,
             size,
             tracking,
@@ -140,7 +132,6 @@ impl BufferHeap {
 pub(super) struct AddressSpace(RefCell<BTreeMap<(u64, usize), Weak<View>>>);
 
 struct View {
-    allow_uav: bool,
     heap: BufferHeap,
     offset: u32,
     size: u32,
@@ -196,7 +187,8 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let covers = |view: &View, base| {
-            (!needs_uav || view.allow_uav) && end - base <= u64::from(view.size)
+            (!needs_uav || view.tracking.resource_flags() & 4 != 0)
+                && end - base <= u64::from(view.size)
         };
         if heap.placements.is_none() {
             return if covers(&nearest, start) {
@@ -286,7 +278,7 @@ impl Device {
         if size == 0 || u64::from(size).next_multiple_of(4) > self.buffer_limit() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.bind_memory(memory, ResourceState::COMMON, true)
+        self.bind_memory(memory, ResourceState::COMMON, 4)
     }
 
     pub fn create_reserved_buffer(
@@ -294,6 +286,15 @@ impl Device {
         size: u32,
         initial: ResourceState,
         allow_uav: bool,
+    ) -> Result<Buffer> {
+        self.reserved_buffer_with_flags(size, initial, u32::from(allow_uav) << 2)
+    }
+
+    pub(crate) fn reserved_buffer_with_flags(
+        &self,
+        size: u32,
+        initial: ResourceState,
+        flags: u32,
     ) -> Result<Buffer> {
         use crate::graphics::tiled::{TileClass, TileLayout, TileMemory};
         self.validate_buffer_size(size)?;
@@ -303,14 +304,14 @@ impl Device {
             TileMemory::reserved(layout, TileClass::Buffer),
             true,
         );
-        self.bind_memory(memory, initial, allow_uav)
+        self.bind_memory(memory, initial, flags)
     }
 
     fn bind_memory(
         &self,
         memory: BufferMemory,
         initial: ResourceState,
-        allow_uav: bool,
+        flags: u32,
     ) -> Result<Buffer> {
         let size = memory.size();
         BufferHeap(Rc::new(Allocation {
@@ -325,7 +326,7 @@ impl Device {
             mappings: OnceCell::new(),
             tiles: Default::default(),
         }))
-        .place(0, size, initial, allow_uav)
+        .place(0, size, initial, flags)
     }
 
     pub fn create_buffer_heap(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
@@ -366,7 +367,7 @@ impl Device {
         initial: ResourceState,
         allow_uav: bool,
     ) -> Result<Buffer> {
-        self.committed_buffer_with_flags(kind, size, initial, allow_uav, 0)
+        self.committed_buffer_with_flags(kind, size, initial, u32::from(allow_uav) << 2, 0)
     }
 
     pub(crate) fn committed_buffer_with_flags(
@@ -374,17 +375,14 @@ impl Device {
         kind: HeapType,
         size: u32,
         initial: ResourceState,
-        allow_uav: bool,
         flags: u32,
+        heap_flags: u32,
     ) -> Result<Buffer> {
-        if !kind.class().allows(initial)
-            || allow_uav && kind != HeapType::Default
-            || !allow_uav && initial == ResourceState::UNORDERED_ACCESS
-        {
+        if !kind.buffer_class(flags)?.allows(initial) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, false, flags)?
-            .place(0, size, initial, allow_uav)
+        self.allocate_buffer(kind, size, false, heap_flags)?
+            .place(0, size, initial, flags)
     }
 
     pub fn create_placed_buffer(
@@ -399,7 +397,11 @@ impl Device {
             offset,
             size,
             initial,
-            heap.kind() == HeapType::Default,
+            if heap.kind() == HeapType::Default {
+                4
+            } else {
+                0
+            },
         )
     }
 
@@ -409,13 +411,13 @@ impl Device {
         offset: u32,
         size: u32,
         initial: ResourceState,
-        allow_uav: bool,
+        flags: u32,
     ) -> Result<Buffer> {
         self.check_live()?;
         if !heap.0.device.same_device(self.dxgi_device()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        heap.place(offset, size, initial, allow_uav)
+        heap.place(offset, size, initial, flags)
     }
 }
 
@@ -460,7 +462,11 @@ impl Buffer {
     }
 
     pub(crate) fn allows_uav(&self) -> bool {
-        self.0.allow_uav
+        self.flags() & 4 != 0
+    }
+
+    pub(crate) fn flags(&self) -> u32 {
+        self.tracking().resource_flags()
     }
 
     pub(crate) fn heap_flags(&self) -> u32 {
@@ -578,10 +584,10 @@ mod tests {
             .create_buffer_heap_with_flags(HeapType::Default, 131072, 0xc0)
             .unwrap();
         let wide = d
-            .create_placed_buffer_view(&heap, 0, 65568, ResourceState::COMMON, false)
+            .create_placed_buffer_view(&heap, 0, 65568, ResourceState::COMMON, 0)
             .unwrap();
         let narrow = d
-            .create_placed_buffer_view(&heap, 65536, 16, ResourceState::COMMON, true)
+            .create_placed_buffer_view(&heap, 65536, 16, ResourceState::COMMON, 4)
             .unwrap();
         let start = narrow.gpu_virtual_address();
         assert_eq!(start, wide.gpu_virtual_address() + 65536);
@@ -655,6 +661,34 @@ mod tests {
         assert_eq!(usage(), 131072);
         drop(other);
         assert_eq!(usage(), 0);
+    }
+
+    #[test]
+    fn buffer_output_flags_are_per_view_and_require_default_heaps() {
+        let d = device();
+        let make =
+            |kind, flags| d.committed_buffer_with_flags(kind, 16, S::RENDER_TARGET, flags, 0);
+        assert!(make(HeapType::Default, 0).is_err());
+        assert!(make(HeapType::Default, 2).is_err());
+        assert!(make(HeapType::Default, 4).is_err());
+        assert!(
+            d.committed_buffer_with_flags(HeapType::Upload, 16, S::GENERIC_READ, 1, 0)
+                .is_err()
+        );
+        let buffer = make(HeapType::Default, 5).unwrap();
+        assert_eq!(buffer.flags(), 5);
+        assert!(buffer.allows_uav());
+        let heap = d.create_buffer_heap(HeapType::Default, 65536).unwrap();
+        let placed = d
+            .create_placed_buffer_view(&heap, 0, 16, S::RENDER_TARGET, 1)
+            .unwrap();
+        let alias = d
+            .create_placed_buffer_view(&heap, 0, 16, S::COMMON, 4)
+            .unwrap();
+        assert!(!placed.allows_uav());
+        assert!(!alias.tracking().allows(S::RENDER_TARGET));
+        let sparse = d.reserved_buffer_with_flags(65536, S::COMMON, 1).unwrap();
+        assert!(sparse.tracking().allows(S::RENDER_TARGET));
     }
 
     #[test]

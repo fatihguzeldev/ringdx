@@ -219,7 +219,7 @@ impl Texture {
     }
 
     pub fn flags(&self) -> u32 {
-        self.color.tracking.texture_flags()
+        self.color.tracking.resource_flags()
     }
 
     pub(crate) fn sample_pattern(&self) -> SamplePattern {

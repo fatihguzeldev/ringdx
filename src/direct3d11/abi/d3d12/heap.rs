@@ -66,7 +66,7 @@ pub(super) fn buffer(desc: &[u8]) -> bool {
         && at(36) == 1
         && at(40) == 0
         && at(44) == 1
-        && matches!(at(48), 0 | 4)
+        && at(48) & !5 == 0
 }
 
 pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
@@ -309,7 +309,7 @@ impl Process {
                     offset,
                     at(16),
                     initial,
-                    at(48) == 4,
+                    at(48),
                 )?)
             }
             (Backing::Textures(backing), 2..=4) => {

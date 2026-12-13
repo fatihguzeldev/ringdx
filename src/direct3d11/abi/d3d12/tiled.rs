@@ -38,7 +38,7 @@ impl Process {
         device.validate_reserved_resource(layout, at(48), at(36))?;
         let object = match at(0) {
             1 if heap::buffer(&desc) && a[2] == 0 => {
-                Object::Buffer(device.create_reserved_buffer(at(16), initial, at(48) == 4)?)
+                Object::Buffer(device.reserved_buffer_with_flags(at(16), initial, at(48))?)
             }
             3 | 4 if at(44) == 2 => {
                 resource::validate_clear(host, &desc, a[2])?;

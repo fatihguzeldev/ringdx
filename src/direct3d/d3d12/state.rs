@@ -73,7 +73,7 @@ pub enum Transition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Class {
-    Buffer,
+    Buffer { flags: u32 },
     Upload,
     Readback,
     Texture { flags: u32, multisampled: bool },
@@ -83,13 +83,11 @@ impl Class {
     pub(super) fn allows(self, state: ResourceState) -> bool {
         use ResourceState as S;
         match self {
-            Self::Buffer => {
-                state.read_only()
-                    || matches!(
-                        state,
-                        S::COMMON | S::UNORDERED_ACCESS | S::COPY_DEST | S::STREAM_OUT
-                    )
-            }
+            Self::Buffer { flags } => match state {
+                S::RENDER_TARGET => flags & 1 != 0,
+                S::UNORDERED_ACCESS => flags & 4 != 0,
+                _ => state.read_only() || matches!(state, S::COMMON | S::COPY_DEST | S::STREAM_OUT),
+            },
             Self::Upload => state == S::GENERIC_READ,
             Self::Readback => state == S::COPY_DEST,
             Self::Texture {
@@ -124,7 +122,7 @@ impl Class {
         use ResourceState as S;
         self.allows(state)
             && match self {
-                Self::Buffer => true,
+                Self::Buffer { .. } => true,
                 // Depth/stencil images never promote from COMMON.
                 Self::Texture { flags, .. } if flags & 2 == 0 => {
                     state == S::COPY_DEST
@@ -230,10 +228,10 @@ impl Tracking {
         self.class.allows(state)
     }
 
-    pub(super) fn texture_flags(&self) -> u32 {
+    pub(super) fn resource_flags(&self) -> u32 {
         match self.class {
-            Class::Texture { flags, .. } => flags,
-            _ => unreachable!("only textures have resource flags"),
+            Class::Texture { flags, .. } | Class::Buffer { flags } => flags,
+            Class::Upload | Class::Readback => 0,
         }
     }
 
@@ -421,7 +419,7 @@ impl<'a> GroupStates<'a> {
         for (resource, mut usage) in self.touched.into_values() {
             if usage.target.is_none()
                 && match resource.class {
-                    Class::Buffer => true,
+                    Class::Buffer { .. } => true,
                     Class::Texture { .. } => {
                         queue == QueueType::Copy || usage.promoted && usage.state.read_only()
                     }
@@ -446,7 +444,7 @@ mod tests {
     fn overlapping_ranges_stay_pinned_across_splits_and_interop() {
         let heap = Rc::new(alias::Heap::default());
         let placed = |start| {
-            let mut resource = Tracking::new(Class::Buffer, S::COMMON).unwrap();
+            let mut resource = Tracking::new(Class::Buffer { flags: 4 }, S::COMMON).unwrap();
             resource.placement = Some(heap.place(start, 64));
             resource
         };
@@ -539,13 +537,17 @@ mod tests {
         assert!(!msaa.promotes(S::RESOLVE_SOURCE));
         assert!(!msaa.allows(S::PIXEL_SHADER_RESOURCE));
         assert!(!msaa.allows(S::UNORDERED_ACCESS));
-        assert!(!Class::Buffer.allows(S::DEPTH_WRITE));
-        assert!(Class::Buffer.allows(S::STREAM_OUT));
+        let buffer = Class::Buffer { flags: 1 };
+        assert!(!buffer.allows(S::DEPTH_WRITE));
+        assert!(buffer.allows(S::STREAM_OUT));
+        assert!(buffer.promotes(S::RENDER_TARGET));
+        assert!(!buffer.promotes(S::UNORDERED_ACCESS));
+        assert!(!(Class::Buffer { flags: 4 }).allows(S::RENDER_TARGET));
     }
 
     #[test]
     fn promoted_reads_accumulate_until_group_decay_but_uploads_remain_fixed() {
-        let src = Tracking::new(Class::Buffer, S::COMMON).unwrap();
+        let src = Tracking::new(Class::Buffer { flags: 4 }, S::COMMON).unwrap();
         let upload = Tracking::new(Class::Upload, S::GENERIC_READ).unwrap();
         let mut group = GroupStates::default();
         group.access(&src, S::COPY_SOURCE).unwrap();

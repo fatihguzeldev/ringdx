@@ -55,7 +55,7 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
     let mut desc = [0; 56];
     let (dimension, width, height, format, layout, flags): (u32, u32, u32, u32, u32, u32) =
         match obj {
-            Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
+            Object::Buffer(b) => (1, b.size(), 1, 0, 1, b.flags()),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
                 desc[40..44].copy_from_slice(&(t.sample_pattern() as u32).to_le_bytes());
@@ -142,9 +142,6 @@ impl Process {
         if at(20) != 0 || at(16) == 0 || at(24) == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if at(0) == 1 && at(28) != 0x10001 {
-            return Err(Error::UNSUPPORTED);
-        }
         let initial = ResourceState(a.u32(3));
         if a[6] != 0 {
             memory::validate_output(host, a[6], memory::pointer_bytes(host))?;
@@ -154,7 +151,7 @@ impl Process {
         }
         let obj = match at(0) {
             1 if a[4] == 0 && heap::buffer(&desc) => Object::Buffer(
-                device.committed_buffer_with_flags(kind, at(16), initial, at(48) == 4, a.u32(1))?,
+                device.committed_buffer_with_flags(kind, at(16), initial, at(48), a.u32(1))?,
             ),
             2..=4 if kind == HeapType::Default && at(44) == 0 => {
                 validate_clear(host, &desc, a[4])?;

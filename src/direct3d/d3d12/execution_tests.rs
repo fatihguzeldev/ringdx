@@ -968,7 +968,7 @@ fn nonresident_mips_and_buffer_reenter_the_budget_together_before_execution() {
             HeapType::Default,
             16,
             S::COPY_SOURCE,
-            false,
+            0,
             CREATE_NOT_RESIDENT,
         )
         .unwrap();

@@ -1028,3 +1028,6 @@ fn resolve_region_decodes_signed_rectangles_offsets_and_stencil_planes() {
         }
     }
 }
+
+#[path = "tests_pass12.rs"]
+mod pass;

@@ -54,6 +54,7 @@ impl Device {
             allocator: allocator.clone(),
             phase: allocator.begin()?,
             open_queries: Default::default(),
+            pass: None,
         })
     }
 }
@@ -96,6 +97,7 @@ pub(crate) enum ResourceHandle {
     Feedback(super::feedback::Map),
 }
 
+#[derive(Clone)]
 pub(super) enum Resource {
     Feedback(super::feedback::Map, usize),
     Buffer(Buffer),
@@ -136,7 +138,7 @@ pub(super) enum Command {
     ClearUav(super::root::heap::Clear),
     ClearBufferTarget(super::BufferRenderTarget, [f32; 4], Rc<[Rect]>),
     Alias(Option<Resource>, Option<Resource>),
-    Discard(Resource, ResourceState, bool),
+    Access(Resource, ResourceState, bool),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),
     FeedbackCopy(super::feedback::Map, super::feedback::Map),
@@ -183,6 +185,7 @@ pub struct CommandList {
     allocator: CommandAllocator,
     phase: Phase,
     pub(super) open_queries: super::queries::Recording,
+    pub(super) pass: Option<Box<super::pass::Pending>>,
 }
 
 impl Drop for CommandList {
@@ -209,7 +212,7 @@ impl CommandList {
             return Err(Error::FAIL);
         };
         self.allocator.0.recording.set(false);
-        if !self.open_queries.finished() {
+        if self.pass.take().is_some() || !self.open_queries.finished() {
             error.get_or_insert(Error::INVALID_ARGUMENT);
         }
         if let Some(error) = *error {
@@ -281,7 +284,9 @@ impl CommandList {
             match command {
                 Err(e) => *error = Some(e),
                 Ok(command) => {
-                    if commands.try_reserve(1).is_err() {
+                    if self.pass.as_ref().is_some_and(|p| !p.permits(&command)) {
+                        *error = Some(Error::INVALID_ARGUMENT);
+                    } else if commands.try_reserve(1).is_err() {
                         *error = Some(Error::OUT_OF_MEMORY);
                     } else {
                         commands.push(command);

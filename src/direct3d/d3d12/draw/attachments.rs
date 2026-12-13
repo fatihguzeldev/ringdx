@@ -57,6 +57,7 @@ impl Texture {
         let mut attachment = Attachment {
             first: Plane::Texture(first, image),
             read_only: range.read_only,
+            inactive: 0,
             layers: None,
         };
         if range.count > 1 {
@@ -90,6 +91,7 @@ impl From<BufferRenderTarget> for Attachment {
             first: Plane::Buffer(value),
             layers: None,
             read_only: DepthReadOnly::default(),
+            inactive: 0,
         }
     }
 }
@@ -98,6 +100,7 @@ pub(crate) struct Attachment {
     first: Plane,
     layers: Option<Box<Layers>>,
     pub(crate) read_only: DepthReadOnly,
+    pub(super) inactive: u32,
 }
 
 impl Attachment {
@@ -161,7 +164,9 @@ impl Attachment {
         let mask = self.read_only.bits();
         if let Some(o) = output {
             let r = &o.raster;
-            if mask & 1 != 0 && r.depth_write
+            if self.inactive & 1 != 0 && r.depth_test != crate::graphics::Compare::Always
+                || self.inactive & 2 != 0 && (r.stencil.is_some() || r.ccw_stencil.is_some())
+                || mask & 1 != 0 && r.depth_write
                 || mask & 2 != 0
                     && [r.stencil, r.ccw_stencil]
                         .into_iter()
@@ -179,12 +184,16 @@ impl Attachment {
             }
         };
         for t in self.textures() {
-            let history = states.check_depth(&t.color, positions)?;
-            if may_write && history == crate::direct3d::d3d12::state::DepthHistory::Unwritten {
-                states.set_depth(&t.color, positions, predicated)?;
+            if self.inactive & 1 == 0 {
+                let history = states.check_depth(&t.color, positions)?;
+                if may_write && history == crate::direct3d::d3d12::state::DepthHistory::Unwritten {
+                    states.set_depth(&t.color, positions, predicated)?;
+                }
+                states.access(&t.color.tracking, usage(1))?;
             }
-            states.access(&t.color.tracking, usage(1))?;
-            if let Some(stencil) = &t.color.stencil {
+            if self.inactive & 2 == 0
+                && let Some(stencil) = &t.color.stencil
+            {
                 states.access(stencil, usage(2))?;
             }
         }
@@ -225,51 +234,62 @@ impl CommandList {
     }
 
     pub(crate) fn set_attachments(&mut self, colors: Vec<Attachment>, depth: Option<Attachment>) {
-        self.record((|| {
-            if self.kind() != QueueType::Direct || colors.len() > modern::COLOR_TARGET_SLOTS {
+        self.record(self.attachment_command(colors, depth, false))
+    }
+
+    pub(super) fn attachment_command(
+        &self,
+        colors: Vec<Attachment>,
+        depth: Option<Attachment>,
+        forbid_uavs: bool,
+    ) -> Result<Command> {
+        if self.kind() != QueueType::Direct || colors.len() > modern::COLOR_TARGET_SLOTS {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut shape = None;
+        let mut ids = std::collections::HashSet::new();
+        for (slot, view) in colors.iter().chain(&depth).enumerate() {
+            let required = if slot == colors.len() { 2 } else { 1 };
+            let (device, flags) = match &view.first {
+                Plane::Texture(t, _) => (t.dxgi_device(), t.flags()),
+                Plane::Buffer(b) => (b.buffer().device(), b.buffer().flags()),
+            };
+            let dims = (
+                view.extent(),
+                view.image().sample_count(),
+                view.sample_pattern(),
+                view.buffer().is_some(),
+                view.layers().map_or(1, <[Image]>::len),
+            );
+            if flags & required == 0
+                || !self.device().same_device(device)
+                || shape.replace(dims).is_some_and(|prev| prev != dims)
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            let mut shape = None;
-            let mut ids = std::collections::HashSet::new();
-            for (slot, view) in colors.iter().chain(&depth).enumerate() {
-                let required = if slot == colors.len() { 2 } else { 1 };
-                let (device, flags) = match &view.first {
-                    Plane::Texture(t, _) => (t.dxgi_device(), t.flags()),
-                    Plane::Buffer(b) => (b.buffer().device(), b.buffer().flags()),
+            if colors.len() > 1 && slot < colors.len() {
+                let duplicated = if let Some(b) = view.buffer() {
+                    colors[..slot]
+                        .iter()
+                        .filter_map(Attachment::buffer)
+                        .any(|other| b.overlaps(other))
+                } else if view.layers.is_none() {
+                    colors[..slot]
+                        .iter()
+                        .any(|prior| prior.image().id() == view.image().id())
+                } else {
+                    view.textures().any(|t| !ids.insert(t.color.image.id()))
                 };
-                let dims = (
-                    view.extent(),
-                    view.image().sample_count(),
-                    view.sample_pattern(),
-                    view.buffer().is_some(),
-                    view.layers().map_or(1, <[Image]>::len),
-                );
-                if flags & required == 0
-                    || !self.device().same_device(device)
-                    || shape.replace(dims).is_some_and(|prev| prev != dims)
-                {
+                if duplicated {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if colors.len() > 1 && slot < colors.len() {
-                    let duplicated = if let Some(b) = view.buffer() {
-                        colors[..slot]
-                            .iter()
-                            .filter_map(Attachment::buffer)
-                            .any(|other| b.overlaps(other))
-                    } else if view.layers.is_none() {
-                        colors[..slot]
-                            .iter()
-                            .any(|prior| prior.image().id() == view.image().id())
-                    } else {
-                        view.textures().any(|t| !ids.insert(t.color.image.id()))
-                    };
-                    if duplicated {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                }
             }
-            Ok(Command::Graphics(Binding::Attachments(colors, depth)))
-        })());
+        }
+        Ok(Command::Graphics(Binding::Attachments(
+            colors,
+            depth,
+            forbid_uavs,
+        )))
     }
     pub fn set_blend_factor(&mut self, factor: [f32; 4]) {
         self.record(if self.graphics() {

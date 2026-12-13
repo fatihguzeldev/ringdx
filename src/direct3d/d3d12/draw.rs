@@ -33,6 +33,7 @@ mod streams;
 pub(crate) use pipeline::Element;
 pub use pipeline::ShaderSet;
 mod output;
+pub(crate) mod pass;
 pub(crate) use output::OutputState;
 
 #[derive(Clone)]
@@ -197,7 +198,7 @@ pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
     Topology(Option<modern::InputTopology>),
     Table(GraphicsTable),
-    Attachments(Vec<Attachment>, Option<Attachment>),
+    Attachments(Vec<Attachment>, Option<Attachment>, bool),
     Blend([f32; 4]),
     Stencil(u8),
     Stream(u32, Option<streams::Target>),
@@ -347,6 +348,7 @@ pub(super) struct Graphics<'a> {
     views: Option<&'a StageViews>,
     targets: &'a [Attachment],
     depth: Option<&'a Attachment>,
+    forbid_uav_writes: bool,
     blend: Option<[f32; 4]>,
     stencil: u8,
     streams: [Option<&'a streams::Target>; 4],
@@ -383,7 +385,8 @@ impl<'a> Graphics<'a> {
             Binding::Viewports(v) => self.viewports = v,
             Binding::Scissors(s) => self.scissors = s,
             Binding::SamplePositions(p) => self.positions = p.as_ref(),
-            Binding::Attachments(colors, depth) => {
+            Binding::Attachments(colors, depth, forbid_uavs) => {
+                self.forbid_uav_writes = *forbid_uavs;
                 self.targets = colors;
                 self.depth = depth.as_ref();
             }
@@ -417,6 +420,17 @@ impl<'a> Graphics<'a> {
         empty: bool,
         predicated: bool,
     ) -> Result<()> {
+        if self.forbid_uav_writes
+            && pipeline.uav_stages.as_ref().map_or_else(
+                || {
+                    !pipeline.pipeline.pixel_uavs.is_empty()
+                        || !pipeline.pipeline.pixel_storage_textures.is_empty()
+                },
+                |masks| masks.iter().any(|&m| m != 0),
+            )
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());
         if let Some(layout) = capture {
             self.validate_output(layout, states)?;

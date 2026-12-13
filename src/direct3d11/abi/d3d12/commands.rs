@@ -1,4 +1,5 @@
 mod copy;
+mod pass;
 use super::*;
 use api::{IndirectOperation, ResourceState, Transition};
 use std::cell::RefCell;
@@ -242,6 +243,19 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
+            68 => {
+                if let Err(error) = self.begin_pass12(h, list, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
+            69 => {
+                if let Err(error) = list.end_pass() {
+                    list.defer_error(error);
+                }
+            }
             79 => list.dispatch_mesh([a.u32(0), a.u32(1), a.u32(2)]),
             15 => list.copy_buffer_region(
                 &self.buffer12(h, a[0])?,

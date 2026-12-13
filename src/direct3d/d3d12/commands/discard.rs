@@ -80,10 +80,10 @@ impl CommandList {
             }
             whole = flags & 2 != 0 && covers(rects, w, h)?;
         }
-        self.record(Ok(Command::Discard(part, required, whole)));
+        self.record(Ok(Command::Access(part, required, whole)));
         for index in first + 1..end {
             let (part, _) = resource.part(index)?;
-            self.record(Ok(Command::Discard(part, required, whole)));
+            self.record(Ok(Command::Access(part, required, whole)));
         }
         Ok(())
     }

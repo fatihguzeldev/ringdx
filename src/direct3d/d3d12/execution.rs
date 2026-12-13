@@ -202,12 +202,21 @@ impl Command {
                         }
                         compute.validate(states)
                     }
-                    IndirectOperation::Draw | IndirectOperation::DrawIndexed => bindings
-                        .graphics
-                        .validate(states, cmd.operation == IndirectOperation::DrawIndexed),
+                    IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
+                        bindings.graphics.validate(
+                            states,
+                            cmd.operation == IndirectOperation::DrawIndexed,
+                            false,
+                            &bindings.queries,
+                        )
+                    }
                 }
             }
-            Self::Draw(args) => bindings.graphics.validate(states, args.indexed),
+            Self::Draw(args) => {
+                bindings
+                    .graphics
+                    .validate(states, args.indexed, args.is_empty(), &bindings.queries)
+            }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
@@ -224,9 +233,12 @@ impl Command {
             }
             Self::ClearBufferTarget(target, ..) => target.validate(states),
             Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),
-            Self::ClearDepth(target, depth, ..) => {
+            Self::ClearDepth(target, depth, _, rects) => {
                 states.access(&target.tracking, S::DEPTH_WRITE)?;
-                if depth.is_some() {
+                if depth.is_some()
+                    && (rects.is_empty()
+                        || rects.iter().any(|r| r.left < r.right && r.top < r.bottom))
+                {
                     states.set_depth(
                         target,
                         bindings.graphics.positions,

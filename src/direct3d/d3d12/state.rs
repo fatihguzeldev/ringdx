@@ -271,7 +271,16 @@ impl Tracking {
     }
 }
 
-type DepthCell = Cell<Option<SamplePositions>>;
+// New storage has no previous depth data to decompress. In particular,
+// transitioning it before its first clear must not select a sample pattern.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DepthHistory {
+    #[default]
+    Unwritten,
+    Written(Option<SamplePositions>),
+}
+
+pub(super) type DepthCell = Cell<DepthHistory>;
 
 /// One speculative state per touched allocation. A failed group publishes nothing.
 #[derive(Default)]
@@ -279,12 +288,12 @@ pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
     aliases: AliasChanges<'a>,
     has_tiles: bool,
-    depths: BTreeMap<*const DepthCell, (&'a DepthCell, Option<SamplePositions>)>,
+    depths: BTreeMap<*const DepthCell, (&'a DepthCell, DepthHistory)>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
 
 impl<'a> GroupStates<'a> {
-    fn previous_depth(&self, cell: &DepthCell) -> Option<SamplePositions> {
+    fn previous_depth(&self, cell: &DepthCell) -> DepthHistory {
         self.depths
             .get(&std::ptr::from_ref(cell))
             .map_or_else(|| cell.get(), |v| v.1)
@@ -294,13 +303,17 @@ impl<'a> GroupStates<'a> {
         &self,
         source: &Color,
         pattern: Option<&SamplePositions>,
-    ) -> Result<()> {
-        if let Some(cell) = &source.depth_positions
-            && self.previous_depth(cell).as_ref() != pattern
+    ) -> Result<DepthHistory> {
+        let history = source
+            .depth_positions
+            .as_deref()
+            .map_or(DepthHistory::Unwritten, |cell| self.previous_depth(cell));
+        if let DepthHistory::Written(previous) = history
+            && previous.as_ref() != pattern
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(())
+        Ok(history)
     }
 
     // Only changes of pattern need staging. A new depth clear or depth
@@ -318,14 +331,17 @@ impl<'a> GroupStates<'a> {
         if pattern.is_some_and(|p| p.sample_count() != dest.image.sample_count()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if self.previous_depth(cell).as_ref() != pattern {
+        let previous = self.previous_depth(cell);
+        let next = DepthHistory::Written(pattern.copied());
+        if previous != next {
             // A GPU predicate can choose either previous or new content.
             // Remapping tiled depth would also lose per-tile provenance.
-            if predicated || dest.tracking.tiles.is_some() {
+            if (predicated || dest.tracking.tiles.is_some())
+                && (pattern.is_some() || previous != DepthHistory::Unwritten)
+            {
                 return Err(Error::UNSUPPORTED);
             }
-            self.depths
-                .insert(std::ptr::from_ref(cell), (cell, pattern.copied()));
+            self.depths.insert(std::ptr::from_ref(cell), (cell, next));
         }
         Ok(())
     }

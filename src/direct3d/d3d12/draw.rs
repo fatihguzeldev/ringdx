@@ -159,6 +159,12 @@ pub(super) struct Draw {
     base_vertex: i32,
 }
 
+impl Draw {
+    pub(super) fn is_empty(&self) -> bool {
+        self.range.is_empty() || self.instances.is_empty()
+    }
+}
+
 impl CommandList {
     fn graphics(&self) -> bool {
         matches!(self.kind(), QueueType::Direct | QueueType::Bundle)
@@ -318,7 +324,13 @@ impl<'a> Graphics<'a> {
         }
     }
 
-    pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
+    pub fn validate(
+        &self,
+        states: &mut GroupStates<'a>,
+        indexed: bool,
+        empty: bool,
+        queries: &super::queries::Active,
+    ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());
         if let Some(layout) = capture {
@@ -353,7 +365,21 @@ impl<'a> Graphics<'a> {
             target.validate_color(states)?;
         }
         if let Some(depth) = self.depth {
-            depth.validate_depth(states, pipeline.output.as_deref(), self.positions)?;
+            let may_write = !empty
+                && pipeline
+                    .output
+                    .as_ref()
+                    .is_some_and(|o| o.raster.depth_write)
+                && !self.scissors.is_empty()
+                && self.viewports.iter().any(|v| v.width > 0. && v.height > 0.)
+                && capture.is_none_or(|layout| layout.rasterized_stream.is_some());
+            depth.validate_depth(
+                states,
+                pipeline.output.as_deref(),
+                self.positions,
+                may_write,
+                queries.predicate.is_some(),
+            )?;
         }
         if let Some(views) = self.views {
             // The pixel table owns the UAV slots shared by all five stages.
@@ -382,7 +408,7 @@ impl<'a> Graphics<'a> {
         indirect: Option<IndirectDraw<'_>>,
         queries: &super::queries::Active,
     ) -> Result<()> {
-        if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
+        if indirect.is_none() && args.is_empty() {
             return Ok(());
         }
         let attachment = self.targets.first().or(self.depth);

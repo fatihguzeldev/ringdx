@@ -2,7 +2,7 @@
 mod uav;
 use super::*;
 use crate::{
-    direct3d::d3d12::{Devices, Transition},
+    direct3d::d3d12::{Devices, Transition, state::DepthHistory},
     dxgi,
     graphics::{
         Draw, Image, PixelFormat, Rect, RenderError,
@@ -557,6 +557,14 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
     list.set_stencil_reference(0xf27);
     list.set_blend_factor([0.5; 4]);
     list.set_vertex_buffer(&vb, 0, 16);
+    // Neither zero vertices nor zero instances creates depth data. The first
+    // barriers may still use a different pattern from these empty draws.
+    list.draw_instanced(0..0, 0..1);
+    list.draw_instanced(0..3, 0..0);
+    list.set_sample_positions(4, 1, &[[1, 2]; 4]);
+    list.transition_texture(&depth, S::DEPTH_WRITE, S::DEPTH_READ, Transition::Full);
+    list.transition_texture(&depth, S::DEPTH_READ, S::DEPTH_WRITE, Transition::Full);
+    list.set_sample_positions(0, 0, &[]);
     list.draw_instanced(0..3, 0..1);
     list.close().unwrap();
     Group::accept(&d, QueueType::Direct, 1, &[&list])
@@ -564,6 +572,10 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
         .execute(&mut gpu)
         .unwrap();
     assert_eq!(gpu.events, ["MRT"]);
+    assert_eq!(
+        depth.color.depth_positions.as_ref().unwrap().get(),
+        DepthHistory::Written(None)
+    );
 }
 
 #[test]
@@ -1020,7 +1032,7 @@ fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
         d.create_texture_2d([4, 4], PixelFormat::Z24S8, 4, 2, state)
             .unwrap()
     };
-    let src = depth(S::DEPTH_WRITE);
+    let src = depth(S::COMMON);
     let dst = depth(S::COPY_DEST);
     let pattern = [[-8, 7], [7, -8], [0, 0], [-1, -1]];
     let submit = |mut list: CommandList, gpu: &mut Gpu| {
@@ -1031,6 +1043,7 @@ fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
     };
     let clear = |list: &mut CommandList| {
         list.set_sample_positions(4, 1, &pattern);
+        list.transition_texture(&src, S::COMMON, S::DEPTH_WRITE, Transition::Full);
         list.clear_depth_stencil(&src, Some(0.75), Some(7));
     };
     clear(&mut list);
@@ -1038,8 +1051,11 @@ fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
     list.transition_texture(&src, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
     assert_eq!(submit(list, &mut gpu), Err(Error::INVALID_ARGUMENT));
     assert!(gpu.events.is_empty());
-    assert_eq!(src.state(), S::DEPTH_WRITE);
-    assert_eq!(src.color.depth_positions.as_ref().unwrap().get(), None);
+    assert_eq!(src.state(), S::COMMON);
+    assert_eq!(
+        src.color.depth_positions.as_ref().unwrap().get(),
+        DepthHistory::Unwritten
+    );
 
     let mut copy = new_list();
     clear(&mut copy);
@@ -1059,6 +1075,11 @@ fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
     next.transition_texture(&dst, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
     submit(next, &mut gpu).unwrap();
     assert_eq!(gpu.events, ["depth", "copy", "depth"]);
+    let mut changed = new_list();
+    changed.set_sample_positions(4, 1, &pattern);
+    changed.transition_texture(&dst, S::COPY_SOURCE, S::DEPTH_WRITE, Transition::Full);
+    assert_eq!(submit(changed, &mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(dst.state(), S::COPY_SOURCE);
 }
 
 #[test]
@@ -1120,7 +1141,10 @@ fn partial_stencil_copy_ignores_depth_pattern_and_requires_copy_states() {
         .execute(&mut gpu)
         .unwrap();
     assert_eq!(gpu.events, ["decompress", "decompress"]);
-    assert_eq!(dest.color.depth_positions.as_ref().unwrap().get(), None);
+    assert_eq!(
+        dest.color.depth_positions.as_ref().unwrap().get(),
+        DepthHistory::Written(None)
+    );
     let (_, _, mut bad) = setup();
     bad.copy_depth_stencil_plane(&dest, [2, 1], &source, rect, Depth);
     assert_eq!(bad.close(), Err(Error::INVALID_ARGUMENT));

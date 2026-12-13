@@ -152,6 +152,8 @@ impl Attachment {
         states: &mut GroupStates<'a>,
         output: Option<&OutputState>,
         positions: Option<&modern::SamplePositions>,
+        may_write: bool,
+        predicated: bool,
     ) -> Result<()> {
         let mask = self.read_only.bits();
         if let Some(o) = output {
@@ -168,7 +170,10 @@ impl Attachment {
         }
         let read = mask & 1 != 0 && (mask & 2 != 0 || !self.image().format().has_stencil());
         for t in self.textures() {
-            states.check_depth(&t.color, positions)?;
+            let history = states.check_depth(&t.color, positions)?;
+            if may_write && history == crate::direct3d::d3d12::state::DepthHistory::Unwritten {
+                states.set_depth(&t.color, positions, predicated)?;
+            }
             states.access(
                 &t.color.tracking,
                 if read { S::DEPTH_READ } else { S::DEPTH_WRITE },

@@ -27,8 +27,7 @@ enum Allocation<'a> {
 
 // Identically placed depth views must agree on the last sample pattern
 // even when each alias has an independent resource state.
-pub(super) type DepthPositions =
-    Rc<std::cell::Cell<Option<crate::graphics::modern::SamplePositions>>>;
+pub(super) type DepthPositions = Rc<super::state::DepthCell>;
 
 pub(super) struct Color {
     pub depth_positions: Option<DepthPositions>,

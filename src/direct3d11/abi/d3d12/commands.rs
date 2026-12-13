@@ -244,7 +244,7 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            81..=85 => list.defer_error(api::Error::UNSUPPORTED),
+            81..=85 | 94..=97 => list.defer_error(api::Error::UNSUPPORTED),
             68 | 80 | 86 | 87 => {
                 let result = if slot == 68 {
                     self.begin_pass12(h, list, a)
@@ -271,11 +271,11 @@ impl Process {
                 narrow(a[3])?,
                 narrow(a[4])?,
             ),
-            16..=18 => {
-                let result = if slot == 18 {
-                    self.copy_tiles12(h, list, a)
-                } else {
-                    self.copy12(h, list, slot, a)
+            16..=18 | 88..=91 => {
+                let result = match slot {
+                    18 | 91 => self.copy_tiles12(h, list, a),
+                    88..=90 => self.batch_copy12(h, list, slot, a),
+                    _ => self.copy12(h, list, slot, a),
                 };
                 if let Err(error) = result {
                     if error == super::super::POINTER {
@@ -284,7 +284,7 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
-            19 | 64 => {
+            19 | 64 | 92 => {
                 if let Err(error) = self.resolve12(h, list, slot, a) {
                     if error == super::super::POINTER {
                         return Err(error);
@@ -343,7 +343,7 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
-            52..=55 => {
+            52..=55 | 93 => {
                 if let Err(error) = self.query12(h, list, slot, a) {
                     if error == super::super::POINTER {
                         return Err(error);
@@ -414,7 +414,7 @@ impl Process {
         match slot {
             52 => list.begin_query(&heap.value, ty, a.u32(2)),
             53 => list.end_query(&heap.value, ty, a.u32(2)),
-            54 => list.resolve_query_data(
+            54 | 93 => list.resolve_query_data(
                 &heap.value,
                 ty,
                 interval(a.u32(2), a.u32(3))?,

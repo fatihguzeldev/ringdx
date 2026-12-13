@@ -52,7 +52,7 @@ impl Object {
             Self::Allocator(_) => Interface::CommandAllocator12,
             Self::Root(_) => Interface::RootSignature12_1,
             Self::Pipeline(_) => Interface::PipelineState12_1,
-            Self::List(_) => Interface::GraphicsCommandList12_11,
+            Self::List(_) => Interface::GraphicsCommandList12_12,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,

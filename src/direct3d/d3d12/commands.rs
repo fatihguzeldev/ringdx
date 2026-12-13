@@ -1,3 +1,5 @@
+mod batch;
+pub(crate) use batch::BufferRegion;
 mod discard;
 mod enhanced;
 pub(crate) use enhanced::Barriers;

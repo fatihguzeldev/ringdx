@@ -1191,6 +1191,22 @@ impl Interface {
             }
             Self::GraphicsCommandList12_10 => const { &[v(2), v(2)] },
             Self::GraphicsCommandList12_11 => const { &[v(6), v(5).with_wide_argument(4)] }, // 86 WaitBarrier / 87 SignalBarrier
+            Self::GraphicsCommandList12_12 => {
+                const {
+                    &[
+                        v(7),
+                        v(3),
+                        v(4),                       // 88-90 batched copies
+                        v(7).with_wide_argument(5), // 91 CopyTilesAsync
+                        v(10),
+                        v(7).with_wide_argument(6), // 92-93 region and query resolves
+                        with_float(v(6), 2),
+                        v(5),
+                        v(3),
+                        v(3), // 94-97 clears and fills
+                    ]
+                }
+            }
             Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {

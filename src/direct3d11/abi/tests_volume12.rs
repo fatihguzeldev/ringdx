@@ -9,6 +9,7 @@ struct Transfers {
     rows: Vec<(u64, BufferImageCopy)>,
     copies: Vec<(u64, u64)>,
     planes: Vec<(TextureAspect, u32, bool)>,
+    buffers: Vec<[u32; 3]>,
 }
 
 impl Renderer for Transfers {
@@ -42,6 +43,17 @@ impl Renderer for Transfers {
             layout.plane_byte_len(image, aspect).unwrap(),
             layout.to_image,
         ));
+        Ok(())
+    }
+    fn copy_modern_buffer(
+        &mut self,
+        _: &BufferMemory,
+        from: u32,
+        _: &BufferMemory,
+        to: u32,
+        size: u32,
+    ) -> std::result::Result<(), RenderError> {
+        self.buffers.push([from, to, size]);
         Ok(())
     }
     fn copy_buffer_image(
@@ -94,7 +106,10 @@ fn words(h: &mut Guest, start: usize, values: &[u32]) -> u64 {
 
 #[test]
 fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
-    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (width, batch) in [PointerWidth::Bits32, PointerWidth::Bits64]
+        .into_iter()
+        .flat_map(|w| [(w, false), (w, true)])
+    {
         let mut h = Guest::new(width);
         let mut p = Process::new(factory());
         let mut gpu = Transfers::default();
@@ -103,7 +118,7 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
         let d = memory::pointer(&h, out).unwrap();
         let qiid = h.store(96, &Interface::CommandQueue12.iid());
         let aiid = h.store(112, &Interface::CommandAllocator12.iid());
-        let liid = h.store(128, &Interface::GraphicsCommandList12.iid());
+        let liid = h.store(128, &Interface::GraphicsCommandList12_12.iid());
         let riid = h.store(144, &Interface::Resource12.iid());
         let queue_desc = h.base + 160;
         let default = words(&mut h, 176, &[1]);
@@ -152,13 +167,44 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
         let dst_box = words(&mut h, 608, &[1, 2, 1, 5, 5, 3]);
         let barrier = h.base + 632;
         words(&mut h, 640 + n, &[1, 0x400, 0x800]);
-        call!(list, 16, &[a, 2, 3, 2, from, src_box]).unwrap();
+        // Exercise the same subresources and boxes through all three
+        // D3D12_TEXTURE_COPY_DESC layouts. Overwrite guest arrays each time.
+        macro_rules! region {
+            ($kind:expr,$d:expr,$s:expr,$texture:expr,$buffer:expr,$xyz:expr,$box:expr) => {{
+                let [x, y, z] = $xyz;
+                if batch {
+                    let desc = words(&mut h, 720, &[$kind, 1]);
+                    let regions = words(&mut h, 800, &[x, y, z]);
+                    h.store(728, &regions.to_le_bytes()[..n]);
+                    h.store(800 + 12usize.next_multiple_of(n), &$box.to_le_bytes()[..n]);
+                    if $kind == 0 {
+                        h.store(736, &dst.to_le_bytes()[..n]);
+                        words(&mut h, 736 + n, &[1]);
+                        h.store(736 + 2 * n, &src.to_le_bytes()[..n]);
+                        words(&mut h, 736 + 3 * n, &[1]);
+                    } else {
+                        h.store(736, &$buffer.to_le_bytes()[..n]);
+                        h.store(736 + n, &$texture.to_le_bytes()[..n]);
+                        words(&mut h, 736 + 2 * n, &[1]);
+                        words(
+                            &mut h,
+                            736 + (2 * n + 4).next_multiple_of(8),
+                            &[512, 0, 28, 7, 6, 4, 256],
+                        );
+                    }
+                    call!(list, 89, &[1, desc]).unwrap();
+                } else {
+                    call!(list, 16, &[$d, x.into(), y.into(), z.into(), $s, $box]).unwrap();
+                }
+            }};
+        }
+        region!(1, a, from, src, input, [2, 3, 2], src_box);
         h.store(640, &src.to_le_bytes()[..n]);
         call!(list, 26, &[1, barrier]).unwrap();
-        call!(list, 16, &[b, 1, 2, 1, a, middle_box]).unwrap();
+        region!(0, b, a, src, input, [1, 2, 1], middle_box);
         h.store(640, &dst.to_le_bytes()[..n]);
         call!(list, 26, &[1, barrier]).unwrap();
-        call!(list, 16, &[to, 1, 2, 1, b, dst_box]).unwrap();
+        region!(2, to, b, dst, output, [1, 2, 1], dst_box);
         call!(list, 9, &[]).unwrap();
         let lists = h.store(680, &list.to_le_bytes()[..n]);
         call!(queue, 10, &[1, lists]).unwrap();
@@ -303,5 +349,62 @@ fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
             call!(bad, 16, &[linear, 0, 0, 0, surface, src_box]).unwrap();
             assert_eq!(call!(bad, 9, &[]), Err(Error::INVALID_ARGUMENT));
         }
+    }
+}
+
+#[test]
+fn batched_copies_snapshot_wide_arrays_and_reject_interdependent_writes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut gpu = Transfers::default();
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let n = memory::pointer_bytes(&h);
+        let queue_desc = h.base + 128;
+        let upload = words(&mut h, 160, &[2]);
+        let readback = words(&mut h, 192, &[3]);
+        let desc = words(&mut h, 224, &[1, 0, 0, 0, 64, 0, 1, 0x10001, 0, 1, 0, 1]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! make{
+            ($iid:ident,$s:expr,$($a:expr),*)=>{{
+                let iid=h.store(96,&Interface::$iid.iid());
+                call!(d,$s,&[$($a,)*iid,out]).unwrap();
+                memory::pointer(&h,out).unwrap()
+            }};
+        }
+        let q = make!(CommandQueue12, 8, queue_desc);
+        let a = make!(CommandAllocator12, 9, 0);
+        let src = make!(Resource12, 27, upload, 0, desc, 0xac3, 0);
+        let dst = make!(Resource12, 27, readback, 0, desc, 0x400, 0);
+        let inputs = h.store(320, &src.to_le_bytes()[..n].repeat(2));
+        let outputs = h.store(336, &dst.to_le_bytes()[..n].repeat(2));
+        let x = words(&mut h, 352, &[0, 0, 16, 0]);
+        let y = words(&mut h, 368, &[4, 0, 4, 0]);
+        let len = words(&mut h, 384, &[16, 0, 16, 0]);
+        for (second, high, alias) in [(8, 0, false), (16, 1, false), (16, 0, true)] {
+            let list = make!(GraphicsCommandList12_12, 12, 0, 0, a, 0);
+            words(&mut h, 360, &[second, high]);
+            call!(
+                list,
+                88,
+                &[2, outputs, x, if alias { outputs } else { inputs }, y, len]
+            )
+            .unwrap();
+            assert_eq!(call!(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
+        let list = make!(GraphicsCommandList12_12, 12, 0, 0, a, 0);
+        call!(list, 88, &[2, outputs, x, inputs, y, len]).unwrap();
+        call!(list, 90, &[1, outputs, inputs]).unwrap();
+        h.store(320, &[0xff; 80]);
+        call!(list, 9, &[]).unwrap();
+        let lists = h.store(400, &list.to_le_bytes()[..n]);
+        call!(q, 10, &[1, lists]).unwrap();
+        assert_eq!(gpu.buffers, [[4, 0, 16], [4, 16, 16], [0, 0, 64]]);
     }
 }

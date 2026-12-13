@@ -1,3 +1,4 @@
+mod batch;
 use super::*;
 use crate::graphics::{
     BufferImageCopy, PixelFormat, Rect,

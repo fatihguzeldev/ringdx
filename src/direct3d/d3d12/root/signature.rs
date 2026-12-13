@@ -115,8 +115,7 @@ impl<'a> Decoder<'a> {
 }
 
 impl Signature {
-    #[cfg(test)]
-    pub(super) fn decode(part: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(part: &[u8]) -> Result<Self> {
         Self::decode_with(&super::StaticSamplers::default(), part)
     }
 

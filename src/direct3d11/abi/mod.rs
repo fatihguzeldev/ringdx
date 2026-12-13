@@ -20,6 +20,7 @@ mod creation;
 mod d3d10;
 mod d3d12;
 mod d3d9on12;
+mod root_serialization;
 pub use d3d9on12::D3d9Host;
 mod dxgi_12_present;
 mod dxgi_13;
@@ -352,6 +353,7 @@ pub trait Host {
 
 #[derive(Clone)]
 enum Object {
+    RootData(Rc<root_serialization::RootData>),
     Canvas(Rc<canvas::Canvas>),
     D3d12(d3d12::Object),
     CoreFactory(crate::dxcore::Factory),
@@ -416,6 +418,7 @@ impl IdentityRecord {
 impl Object {
     fn primary(&self) -> Interface {
         match self {
+            Self::RootData(value) => value.interface,
             Self::Canvas(value) => value.primary(),
             Self::D3d12(object) => object.primary(),
             Self::CoreFactory(_) => Interface::DxCoreFactory1,
@@ -563,6 +566,7 @@ impl Object {
     fn identity(&self) -> (Identity, Option<WeakNative>) {
         let interface = self.primary();
         let (ordinal, owner) = match self {
+            Self::RootData(value) => (0, weak_native(value)),
             Self::Canvas(value) => (0, value.native_owner()),
             Self::D3d12(object) => object.native_owner(),
             Self::CoreFactory(value) => (0, value.weak_native()),

@@ -752,6 +752,11 @@ impl Interface {
                     ]
                 }
             }
+            Self::Blob => const { &[Signature::new(1, ReturnKind::Pointer); 2] },
+            Self::RootDeserializer12 => const { &[Signature::new(1, ReturnKind::Pointer)] },
+            Self::VersionedRootDeserializer12 => {
+                const { &[h(3), Signature::new(1, ReturnKind::Pointer)] }
+            }
             Self::RootSignature12 => &[],
             Self::DxCoreFactory => const { &[h(5), h(4), u(2), h(6), h(2)] },
             Self::DxCoreFactory1 => const { &[h(6)] },

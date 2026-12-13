@@ -319,6 +319,10 @@ pub enum Export {
     D3D10CreateDevice1,
     D3D10CreateDeviceAndSwapChain1,
     D3D12CreateDevice,
+    D3D12SerializeRootSignature,
+    D3D12SerializeVersionedRootSignature,
+    D3D12CreateRootSignatureDeserializer,
+    D3D12CreateVersionedRootSignatureDeserializer,
     D3D11On12CreateDevice,
     D3D11CreateDevice,
     D3D11CreateDeviceAndSwapChain,
@@ -756,7 +760,11 @@ impl Process {
             Export::D3D10CreateDeviceAndSwapChain => 8,
             Export::D3D10CreateDevice1 => 7,
             Export::D3D10CreateDeviceAndSwapChain1 => 9,
-            Export::D3D12CreateDevice => 4,
+            Export::D3D12SerializeVersionedRootSignature => 3,
+            Export::D3D12CreateDevice
+            | Export::D3D12SerializeRootSignature
+            | Export::D3D12CreateRootSignatureDeserializer
+            | Export::D3D12CreateVersionedRootSignatureDeserializer => 4,
             Export::D3D11On12CreateDevice | Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
             Export::DxCoreCreateAdapterFactory
@@ -795,6 +803,12 @@ impl Process {
                     ),
                 )
                 .await
+            }
+            Export::D3D12SerializeRootSignature
+            | Export::D3D12SerializeVersionedRootSignature
+            | Export::D3D12CreateRootSignatureDeserializer
+            | Export::D3D12CreateVersionedRootSignatureDeserializer => {
+                self.root_export(host, export, words[..4].try_into().unwrap())
             }
             Export::D3D12CreateDevice => {
                 self.d3d12_create_device(host, renderer, words[..4].try_into().unwrap())

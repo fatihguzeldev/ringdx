@@ -385,6 +385,12 @@ impl Drop for Bound {
 }
 
 impl Bound {
+    pub(super) fn live(&self, file: File, offset: u32) -> u32 {
+        self.heap
+            .extent(file)
+            .saturating_sub(self.base.saturating_add(offset))
+    }
+
     pub(super) fn new<'a>(
         heap: Rc<Heap>,
         base: u32,
@@ -487,7 +493,7 @@ impl Link {
                 }
             }
         } else if let Some(Projection::Samplers { srv, count }) = self.projection {
-            let live = heap.extent(File::Sampler).saturating_sub(index).min(count);
+            let live = self.table.live(File::Sampler, self.offset).min(count);
             let entries = heap.entries.borrow();
             let span = entries
                 .get(index as usize..(index + live) as usize)
@@ -501,7 +507,7 @@ impl Link {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live
             // descriptor when a volatile table grows after command recording.
-            if heap.extent(self.file) > index.saturating_add(remaining) {
+            if self.table.live(self.file, self.offset) > remaining {
                 return Err(Error::UNSUPPORTED);
             }
             if let Some(Some(view)) = heap.entries.borrow().get(index as usize)

@@ -158,6 +158,8 @@ impl Probe {
             return Err(js("D3D11On12 four-sample color was lost during resolve"));
         }
 
+        verify_wrapped_sparse(renderer, &native, &device).await?;
+
         let mut chain = factory
             .create_swap_chain_for_queue(
                 &queue,
@@ -344,4 +346,152 @@ impl Probe {
         }
         Ok(result)
     }
+}
+
+async fn verify_wrapped_sparse(
+    renderer: &mut Renderer,
+    native: &ringdx::direct3d::d3d12::Device,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d::d3d12::{
+            HeapType, QueueType, Reserved, ResourceState as S, TextureHeap, TileHeap,
+        },
+        direct3d11::on12::ResourceFlags,
+        graphics::{
+            BufferImageCopy, Rect,
+            tiled::{TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion},
+        },
+    };
+    fn stage<E: std::fmt::Debug>(name: &'static str) -> impl FnOnce(E) -> JsValue {
+        move |error| js(format!("{name} failed with {error:?}"))
+    }
+    if device.tiled_resources_tier() == 0 {
+        return Ok(());
+    }
+    let queue = &device
+        .direct_queues()
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?[0];
+    let ctx = device.immediate_context();
+    let buffer = native
+        .create_reserved_buffer(PAGE * 2, S::COMMON, true)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let texture = native
+        .create_reserved_texture_2d([256, 128], PixelFormat::Abgr8888, 1, S::COMMON)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let buffers = native
+        .create_buffer_heap(HeapType::Default, PAGE)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let images = TextureHeap::new(native, PAGE.into(), PAGE.into(), 0x84)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let start = TileCoordinate::default();
+    for (resource, heap) in [
+        (Reserved::Buffer(&buffer), TileHeap::Buffers(&buffers)),
+        (Reserved::Texture(&texture), TileHeap::Textures(&images)),
+    ] {
+        queue
+            .update_tile_mappings(
+                resource,
+                &[(
+                    start,
+                    TileRegion {
+                        tiles: 1,
+                        box_size: None,
+                    },
+                )],
+                Some(heap),
+                vec![TileRange {
+                    count: 1,
+                    kind: TileRangeKind::Sequential { first_tile: 0 },
+                }],
+            )
+            .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    }
+    native
+        .submit(renderer)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let before = renderer.statistics().readbacks;
+    let storage = device
+        .create_wrapped_buffer(
+            &buffer,
+            ResourceFlags {
+                misc: 0x20,
+                ..Default::default()
+            },
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+        )
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let color = device
+        .create_wrapped_texture(
+            &texture,
+            Default::default(),
+            S::RENDER_TARGET,
+            S::COPY_SOURCE,
+        )
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let output = device
+        .create_buffer_unordered_access_view(&storage, PAGE / 4 - 4..PAGE / 4 + 1)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let rtv = device
+        .create_render_target_view(&color)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    // Both operations straddle the boundary between a resident and a null page.
+    ctx.clear_unordered_access_view_uint(renderer, &output, [0x12345678; 4])
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    device
+        .release_wrapped_resources(None)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    ctx.flush(renderer)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let readback = native
+        .create_buffer(HeapType::Readback, 520, S::COPY_DEST)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let allocator = native
+        .create_command_allocator(QueueType::Direct)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    let mut list = native
+        .create_command_list(0, &allocator)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    list.copy_buffer_region(&readback, 0, &buffer, PAGE - 4, 8);
+    list.copy_buffer_texture(
+        &readback,
+        &texture,
+        BufferImageCopy {
+            offset: 512,
+            pitch: 256,
+            region: Rect {
+                left: 127,
+                top: 0,
+                right: 129,
+                bottom: 1,
+            },
+            to_image: false,
+        },
+    );
+    list.close()
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    queue
+        .execute_command_lists(&[&list])
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    native
+        .submit(renderer)
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    if renderer.statistics().readbacks != before {
+        return Err(js("D3D11On12 sparse clears read back before Map"));
+    }
+    let data = readback
+        .readback(renderer, 0, 520)
+        .await
+        .map_err(stage(concat!("wrapped sparse line ", line!())))?;
+    if data[..8] != 0x12345678u64.to_le_bytes() || data[512..] != 0xff0000ffu64.to_le_bytes() {
+        return Err(js(format!(
+            "D3D11On12 sparse buffer {:?}, color {:?}",
+            &data[..8],
+            &data[512..]
+        )));
+    }
+    Ok(())
 }

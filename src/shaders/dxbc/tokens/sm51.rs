@@ -53,6 +53,7 @@ pub(crate) struct Registers {
     buffers: Vec<BufferArray>,
     textures: Vec<TextureArray>,
     samplers: Vec<SamplerArray>,
+    pub(crate) open_textures: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -97,6 +98,7 @@ pub(crate) struct RegisterLink {
     uavs: BTreeMap<(u32, u32, u32), u32>,
     occupied: u64,
     fixed_legacy: bool,
+    layer_open_textures: bool,
 }
 
 pub(crate) enum BindingRange {
@@ -207,6 +209,15 @@ pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), Shad
 }
 
 impl RegisterLink {
+    /// The compact projection preserves unrelated views in open texture
+    /// ranges. Only select the layered form once a live table outgrows it.
+    pub(crate) fn layered() -> Self {
+        Self {
+            layer_open_textures: true,
+            ..Default::default()
+        }
+    }
+
     fn uav(
         &mut self,
         register: u32,
@@ -297,6 +308,7 @@ struct Dynamic {
     native_srvs: BTreeSet<u32>,
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
+    layer_open_textures: bool,
     widths: [u32; 4],
 }
 
@@ -305,7 +317,9 @@ impl Dynamic {
         // If both the root and the shader leave the width open, the live
         // table can still be a small set of unrelated textures. Preserve its
         // per-view bindings. Only a known large range needs a layered view.
-        if !(arrays::is_buffer(token) || textures::is_2d(token) && high != u32::MAX) {
+        if !(arrays::is_buffer(token)
+            || textures::is_2d(token) && (high != u32::MAX || self.layer_open_textures))
+        {
             return false;
         }
         (high == u32::MAX || high.saturating_sub(low) >= File::Srv.limit() as u32)
@@ -314,7 +328,10 @@ impl Dynamic {
 }
 
 fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dynamic, ShaderError> {
-    let mut dynamic = Dynamic::default();
+    let mut dynamic = Dynamic {
+        layer_open_textures: link.shared.layer_open_textures,
+        ..Dynamic::default()
+    };
     if !words
         .iter()
         .any(|&word| matches!(word >> 25 & 7, 2 | 3) && File::operand(word).is_some())
@@ -528,6 +545,9 @@ fn lower_linked(
                     continue;
                 }
                 if projected {
+                    if textures::is_2d(packet[0]) && !dynamic.native_srvs.contains(&id) {
+                        registers.open_textures = true;
+                    }
                     let width = dynamic.widths[file as usize];
                     if width == 0 || matches!(binding, BindingRange::Unlinked) {
                         return Err(ShaderError::unsupported(

@@ -1,5 +1,4 @@
-//! Wide sampler tables are state, not control flow. Each selection reads
-//! one compact row before the sample, independently of its texture index.
+//! Fetch each wide sampler from one compact row independently of its texture index.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -114,5 +113,29 @@ mod tests {
             .unwrap();
         }
         assert!(lengths.iter().all(|len| *len == lengths[0]));
+    }
+
+    #[test]
+    fn open_texture_and_sampler_ranges_only_pack_on_demand() {
+        let code = include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil");
+        let open = |_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(u32::MAX),
+        };
+        let (compact_tokens, compact) = RegisterLink::default().shader(code, &open).unwrap();
+        assert!(compact.open_textures);
+        assert_eq!(compact.projection(File::Srv, 0), Some(128));
+        assert_eq!(compact.projection(File::Sampler, 0), Some(16));
+        ComputeShader::parse_with_bindings(&compact_tokens, compact.binding_model()).unwrap();
+        let (tokens, packed) = RegisterLink::layered().shader(code, &open).unwrap();
+        assert!(!packed.open_textures);
+        let shader = ComputeShader::parse_with_bindings(&tokens, packed.binding_model()).unwrap();
+        assert_eq!(shader.textures().len(), 1);
+        assert_eq!(shader.samplers().len(), 1);
+        assert_eq!(packed.sampler_array(0).unwrap().1, u32::MAX);
+        assert_eq!(
+            packed.texture_array(shader.textures()[0].slot).unwrap().1,
+            u32::MAX
+        );
     }
 }

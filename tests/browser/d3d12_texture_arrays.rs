@@ -8,8 +8,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
     const BYTES: u32 = 96 + 9 * 24;
     let before = renderer.statistics().readbacks;
-    // One constant-red BC4 block for the +X face of the first cube.
-    let mut h = mapped_guest::Guest::new(&[64, 0, 0, 0, 0, 0, 0, 0], BYTES as usize);
+    // The signed BC4 and BC5 views read the same aligned block. BC5's
+    // green endpoint distinguishes the second cube from the first.
+    const BLOCKS: [u8; 528] = {
+        let mut bytes = [0; 528];
+        bytes[0] = 64;
+        bytes[512] = 32;
+        bytes[520] = 127;
+        bytes
+    };
+    let mut h = mapped_guest::Guest::new(&BLOCKS, BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -244,6 +252,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(list, 26, &[1, 512]);
         call!(list, 15, &[result, offset, resource, 0, size]);
     }
+    h.host.words(384, &[2]);
+    let size = BLOCKS.len() as u32;
+    h.host
+        .words(896, &[1, 0, 0, 0, size, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+    let upload = create!(Resource12, 27, 384, 0, 896, 0xac3, 0);
+    // Preserve the prefilled blocks with an empty Map read range.
+    call!(upload, 8, &[0, 32, 64]);
+    call!(upload, 9, &[0, 0]);
     // Each shape uses its own heap so the GPU sees the exact descriptor
     // class at acceptance, including repeated indices and one null.
     h.host.words(384, &[1]);
@@ -281,25 +297,31 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         );
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
             let oversized = shape == 8 && red == 0.5;
-            let compressed = shape == 6 && red == 0.25;
+            // (format, upload offset, destination +X face, component routes)
+            let block = match (shape, red == 0.25) {
+                (6, true) => Some((80, 0, 0, 0x1688)),     // BC4 UNORM
+                (10, true) => Some((81, 512, 0, 0x1688)),  // BC4 SNORM
+                (10, false) => Some((84, 512, 6, 0x1681)), // BC5 SNORM, green to red
+                _ => None,
+            };
             if shape == 2 {
                 // Single-channel R16F and dual-channel RG16F share one table.
                 let format = if red == 0.25 { 54 } else { 34 };
                 h.host.words(448, &[format]);
                 h.host.words(744, &[format]);
             }
-            if shape == 6 {
+            if matches!(shape, 6 | 10) {
                 // Equal-size BC4 and BGRA8 cubes need independent decoding.
-                let format = if compressed { 80 } else { 87 };
+                let (format, _, _, routes) = block.unwrap_or((87, 0, 0, 0x1688));
                 h.host.words(432, &[4, 0, 4]);
                 h.host.words(448, &[format]);
-                h.host.words(464, &[u32::from(!compressed)]);
-                h.host.words(744, &[format]);
+                h.host.words(464, &[u32::from(block.is_none())]);
+                h.host.words(744, &[format, dimension, routes]);
             }
             if oversized {
                 h.host.words(444, &[0x10000 | 680]);
             }
-            let initial = if compressed { 0x400u32 } else { 4 };
+            let initial = if block.is_some() { 0x400u32 } else { 4 };
             let image = create!(Resource12, 27, 384, 0, 416, u64::from(initial), 0);
             let target_view = if shape >= 7 {
                 // The first SRV has one logical slice and its neighbor two.
@@ -317,19 +339,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             } else {
                 0
             };
-            if compressed {
-                h.host.words(384, &[2]);
-                h.host
-                    .words(896, &[1, 0, 0, 0, 8, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
-                let upload = create!(Resource12, 27, 384, 0, 896, 0xac3, 0);
-                h.host.words(384, &[1]);
-                // Preserve the prefilled block with an empty Map read range.
-                call!(upload, 8, &[0, 32, 64]);
-                call!(upload, 9, &[0, 0]);
+            if let Some((format, offset, face, _)) = block {
                 h.host.memory[800..808].copy_from_slice(&upload.to_le_bytes());
-                h.host.words(808, &[1, 0, 0, 0, 80, 4, 4, 1, 256]);
+                h.host.words(808, &[1, 0, offset, 0, format, 4, 4, 1, 256]);
                 h.host.memory[848..856].copy_from_slice(&image.to_le_bytes());
-                h.host.words(856, &[0; 10]);
+                h.host.words(856, &[0, 0, face, 0, 0, 0, 0, 0, 0, 0]);
                 call!(list, 16, &[848, 0, 0, 0, 800, 0]);
             } else {
                 call!(dev, 20, &[image, target_view, rtv]);
@@ -498,12 +512,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             let slices = if array { red } else { 0 };
             // Load(slice=1) must miss the one-slice view. SampleLevel(cube=5)
             // must clamp to the last cube inside each SRV.
-            let load =
-                if array && red == 64 && kind != "CubeArray" || kind == "2DArray" && lane == 4 {
-                    0
-                } else {
-                    red
-                };
+            let load = if kind == "CubeArray" && red == 128 {
+                255 // BC5 SNORM green is 127 / 127.
+            } else if array && red == 64 && kind != "CubeArray" || kind == "2DArray" && lane == 4 {
+                0
+            } else {
+                red
+            };
             let (green, alpha) = if matches!(kind, "2DMS" | "2DMSArray") && red != 0 {
                 (96, 128) // Sample 1 has X = 6/16, and the count is 4/8.
             } else {

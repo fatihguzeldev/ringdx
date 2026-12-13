@@ -206,13 +206,24 @@ impl PixelFormat {
     /// Missing channels are supplied by the selector. Keep the entire
     /// family's range available in shared sampler borders and load defaults.
     pub(crate) fn indexed_sampling(self) -> (Self, u8) {
-        if let Self::Typed(format) = self {
-            let (family, channels) = format.sampling_layout();
-            (Self::Typed(family), channels)
-        } else if let Some(channels) = self.unorm8_channels() {
-            (Self::Abgr8888, channels)
-        } else {
-            (self, 0xf)
+        use TypedFormat::{Rgba8Snorm, Rgba8Unorm, Rgba16Snorm, Rgba16Unorm};
+        // Mixed planes are decoded separately before sampling. Normalized
+        // widths share border ranges, while signed and unsigned stay distinct.
+        match self {
+            Self::Typed(format) => {
+                let (family, channels) = format.sampling_layout();
+                let sampler = match family {
+                    Rgba8Unorm | Rgba16Unorm => Self::Abgr8888,
+                    Rgba16Snorm => Self::Typed(Rgba8Snorm),
+                    _ => Self::Typed(family),
+                };
+                (sampler, channels)
+            }
+            Self::Compressed(CompressedFormat::Bc4Snorm) => (Self::Typed(Rgba8Snorm), 1),
+            Self::Compressed(CompressedFormat::Bc5Snorm) => (Self::Typed(Rgba8Snorm), 3),
+            _ => self
+                .unorm8_channels()
+                .map_or((self, 0xf), |channels| (Self::Abgr8888, channels)),
         }
     }
 
@@ -1119,18 +1130,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indexed_typed_families_keep_signedness_width_and_normalization() {
+    fn indexed_typed_families_preserve_sampler_ranges() {
         use PixelFormat::Typed;
         use TypedFormat::*;
         let groups = [
             [R8Sint, Rg8Sint, Rgba8Sint],
             [R8Uint, Rg8Uint, Rgba8Uint],
-            [R8Snorm, Rg8Snorm, Rgba8Snorm],
-            [R8Unorm, Rg8Unorm, Rgba8Unorm],
             [R16Sint, Rg16Sint, Rgba16Sint],
             [R16Uint, Rg16Uint, Rgba16Uint],
-            [R16Snorm, Rg16Snorm, Rgba16Snorm],
-            [R16Unorm, Rg16Unorm, Rgba16Unorm],
             [R16Float, Rg16Float, Rgba16Float],
             [R32Sint, Rg32Sint, Rgba32Sint],
             [R32Uint, Rg32Uint, Rgba32Uint],
@@ -1147,6 +1154,25 @@ mod tests {
                     );
                 }
             }
+        }
+        for (unsigned, signed, channels) in [
+            (R8Unorm, R8Snorm, 1),
+            (Rg8Unorm, Rg8Snorm, 3),
+            (Rgba8Unorm, Rgba8Snorm, 15),
+            (R16Unorm, R16Snorm, 1),
+            (Rg16Unorm, Rg16Snorm, 3),
+            (Rgba16Unorm, Rgba16Snorm, 15),
+        ] {
+            assert_eq!(
+                Typed(unsigned).indexed_sampling(),
+                (PixelFormat::Abgr8888, channels)
+            );
+            assert_eq!(
+                Typed(signed).indexed_sampling(),
+                (Typed(Rgba8Snorm), channels)
+            );
+            assert!(!Typed(signed).shares_indexed_sampling(Typed(unsigned)));
+            assert!(!Typed(signed).shares_indexed_sampling(Typed(R16Float)));
         }
         for (rgb, rgba) in [
             (Rgb32Uint, Rgba32Uint),

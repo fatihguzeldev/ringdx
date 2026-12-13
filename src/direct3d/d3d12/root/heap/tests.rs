@@ -823,8 +823,10 @@ fn indexed_defaults_precede_descriptor_component_mapping() {
     let r = [5, 0, 4, 4];
     let rg = [5, 0, 4, 1];
     let rgba = [3, 0, 2, 1];
+    use crate::graphics::TypedFormat as F;
     let formats = [
         (R8Unorm, r),
+        (Typed(F::Rg16Unorm), rg),
         (Rg8Unorm, rg),
         (Xrgb8888Srgb, [5, 0, 2, 1]),
         (A8Unorm, [3, 4, 4, 4]),
@@ -836,7 +838,12 @@ fn indexed_defaults_precede_descriptor_component_mapping() {
         (Compressed(Bc5Unorm), rg),
         (Compressed(Bc7UnormSrgb), rgba),
     ];
-    use crate::graphics::TypedFormat as F;
+    let signed = [
+        (Compressed(Bc4Snorm), r),
+        (Typed(F::Rgba16Snorm), rgba),
+        (Compressed(Bc5Snorm), rg),
+        (Typed(F::R8Snorm), r),
+    ];
     let half = [
         (Typed(F::R16Float), r),
         (Typed(F::Rg16Float), rg),
@@ -848,7 +855,7 @@ fn indexed_defaults_precede_descriptor_component_mapping() {
         (Typed(F::Rgb32Float), [5, 0, 2, 1]),
         (Typed(F::Rgba32Float), rgba),
     ];
-    for formats in [&formats[..], &half, &float] {
+    for formats in [&formats[..], &signed, &half, &float] {
         let count = formats.len() as u32;
         let heap = Heap::new(false, count, None).unwrap();
         let images: Vec<_> = formats

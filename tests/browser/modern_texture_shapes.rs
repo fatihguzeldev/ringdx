@@ -1057,10 +1057,16 @@ async fn verify_compressed_integer_copy(
             bind: TextureBind(0),
             ..target
         };
-        let data = [
+        let mut data = [
             0x91, 0x12, 0x69, 0x3e, 0xfe, 0xc4, 0xbe, 0xe1, 0x17, 0x89, 0xce, 0x95, 0x00, 0xfe,
             0x61, 0xa8,
         ];
+        if matches!(format, Bc::Bc4Snorm | Bc::Bc5Snorm) {
+            // Read -128 and -127 directly, then sample the interpolation
+            // table. The second BC5 channel exercises -128 in endpoint B.
+            data[..3].copy_from_slice(&[0x80, 0x81, 0x08]);
+            data[8..11].copy_from_slice(&[0x7f, 0x80, 0x01]);
+        }
         let bytes = &data[..format.block_bytes() as usize];
         let input = device
             .create_texture_2d(
@@ -1164,7 +1170,7 @@ async fn verify_compressed_integer_copy(
             .map_err(fail)?;
         let unorm = |byte: u8| f32::from(byte) / 255.;
         let snorm = |value: f32| half::f16::from_f32(value).to_f32();
-        for (x, y) in [(0, 0), (1, 1), (2, 1), (3, 3)] {
+        for (x, y) in [(0, 0), (1, 0), (1, 1), (2, 1), (3, 3)] {
             let pixel = (x + 4 * y) as usize;
             let mut expected = match format {
                 Bc::Bc4Unorm => [unorm(decoded[pixel]), 0., 0., 1.],

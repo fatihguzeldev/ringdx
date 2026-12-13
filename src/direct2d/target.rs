@@ -10,7 +10,7 @@ use super::{
 };
 use crate::graphics::{
     Image, Renderer,
-    overlay::{Overlay, Quad, Span},
+    overlay::{Chroma, Overlay, Quad, Span},
 };
 pub use layer::{Layer, LayerOptions, LayerParameters};
 
@@ -589,6 +589,17 @@ impl RenderTarget {
         mask: Option<Image>,
         blend: PrimitiveBlend,
     ) {
+        self.append_planes(quads, source, mask, None, blend)
+    }
+
+    pub(super) fn append_planes(
+        &mut self,
+        quads: &[Quad],
+        source: Option<Image>,
+        mask: Option<Image>,
+        chroma: Option<Chroma>,
+        blend: PrimitiveBlend,
+    ) {
         if quads.is_empty() {
             return;
         }
@@ -614,6 +625,7 @@ impl RenderTarget {
             && last.opaque == opaque
             && last.target.id() == target.id()
             && last.source.as_ref().map(Image::id) == source.as_ref().map(Image::id)
+            && last.chroma.as_deref().map(Chroma::key) == chroma.as_ref().map(Chroma::key)
             && last.mask.as_ref().map(Image::id) == mask.as_ref().map(Image::id)
         {
             last.instances.end = end;
@@ -623,6 +635,7 @@ impl RenderTarget {
                 target: target.clone(),
                 source,
                 mask,
+                chroma: chroma.map(Box::new),
                 instances: index..end,
                 composite: blend,
                 opaque,

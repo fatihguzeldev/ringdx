@@ -136,19 +136,38 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         memory::validate_output(host, a[4], memory::pointer_bytes(host))?;
-        if a.u32(1) != 1 || a.u32(3) > 1 {
+        if !(1..=3).contains(&a.u32(1)) || a.u32(3) > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let properties = d2::DxgiImageProperties {
             color_space: a.u32(2),
             low_quality_primary_conversion: a.u32(3) != 0,
         };
-        let ptr = memory::pointer(host, a[0])?;
-        let view = self.surface_bitmap(host, ptr, &target.device, [0; 4], Some((0, None)))?;
-        let source = target
-            .context
-            .device()
-            .create_image_source_from_dxgi(std::slice::from_ref(view.bitmap()?), properties)?;
+        let device = target.context.device();
+        let source = match properties.color_space {
+            0 if a.u32(1) == 1 => {
+                let ptr = memory::pointer(host, a[0])?;
+                let view =
+                    self.surface_bitmap(host, ptr, &target.device, [0; 4], Some((0, None)))?;
+                device.create_image_source_from_dxgi(
+                    std::slice::from_ref(view.bitmap()?),
+                    properties,
+                )?
+            }
+            5..=11 => {
+                let count = a.u32(1);
+                let mut planes = Vec::with_capacity(3);
+                for ptr in memory::pointers(host, a[0], count)? {
+                    self.bitmap_surface(host, ptr?)?.video_planes(
+                        device,
+                        count == 1,
+                        &mut planes,
+                    )?;
+                }
+                device.create_image_source_from_dxgi(&planes, properties)?
+            }
+            _ => return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
+        };
         self.canvas_output(
             host,
             a[4],

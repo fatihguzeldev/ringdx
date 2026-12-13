@@ -34,7 +34,24 @@ enum Origin {
         lazy: bool,
     },
     Released,
-    Dxgi(DxgiImageProperties),
+    Dxgi {
+        properties: DxgiImageProperties,
+        chroma: Option<ChromaPlanes>,
+    },
+}
+
+struct ChromaPlanes {
+    cb: Bitmap,
+    cr: Option<Bitmap>,
+}
+
+impl ChromaPlanes {
+    fn images(&self) -> crate::graphics::overlay::Chroma {
+        crate::graphics::overlay::Chroma {
+            cb: self.cb.image().clone(),
+            cr: self.cr.as_ref().map(|plane| plane.image().clone()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -77,16 +94,29 @@ impl Device {
         surfaces: &[Bitmap],
         properties: DxgiImageProperties,
     ) -> Result<ImageSource> {
-        let [bitmap] = surfaces else {
+        let [bitmap, rest @ ..] = surfaces else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        self.validate(bitmap.device())?;
-        if bitmap.options() & Bitmap::CANNOT_DRAW != 0 || bitmap.surface().is_none() {
-            return Err(Error::INVALID_ARGUMENT);
+        for surface in surfaces {
+            self.validate(surface.device())?;
+            if surface.options() & Bitmap::CANNOT_DRAW != 0 || surface.surface().is_none() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
         }
-        if properties.color_space != 0 {
-            return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
-        }
+        let chroma = match (properties.color_space, rest) {
+            (0, []) if bitmap.alpha_mode().supported(bitmap.pixel_format()) => None,
+            (5..=11, [cb, other @ ..]) if other.len() <= 1 => {
+                let planes = ChromaPlanes {
+                    cb: cb.clone(),
+                    cr: other.first().cloned(),
+                };
+                if !planes.images().valid_for(bitmap.image(), None) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Some(planes)
+            }
+            _ => return Err(Error::UNSUPPORTED_PIXEL_FORMAT),
+        };
         let info = WicDescription {
             size: bitmap.pixel_size(),
             format: bitmap.pixel_format(),
@@ -95,7 +125,7 @@ impl Device {
         Ok(ImageSource(Rc::new(Storage {
             device: self.clone(),
             info,
-            origin: Origin::Dxgi(properties),
+            origin: Origin::Dxgi { properties, chroma },
             cache: RefCell::new(Cache {
                 tiles: vec![Tile {
                     area: info.bounds(),
@@ -281,7 +311,7 @@ impl ImageSource {
     }
     pub fn dxgi_properties(&self) -> Option<DxgiImageProperties> {
         match self.0.origin {
-            Origin::Dxgi(properties) => Some(properties),
+            Origin::Dxgi { properties, .. } => Some(properties),
             _ => None,
         }
     }

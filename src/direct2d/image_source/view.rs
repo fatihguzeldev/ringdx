@@ -170,9 +170,25 @@ impl RenderTarget {
             return Ok(());
         };
         let tiles = image.source.samples(area, mode)?;
-        for (_, tile) in &tiles {
-            self.validate_source(&tile.bitmap)?;
-            self.retain_bitmap(&tile.bitmap)?;
+        let video = if let Origin::Dxgi {
+            properties,
+            chroma: Some(planes),
+        } = &image.source.0.origin
+        {
+            Some((properties, planes))
+        } else {
+            None
+        };
+        let inputs = tiles.iter().map(|(_, tile)| &tile.bitmap).chain(
+            video
+                .into_iter()
+                .flat_map(|(_, planes)| std::iter::once(&planes.cb).chain(&planes.cr)),
+        );
+        for bitmap in inputs.clone() {
+            self.validate_source(bitmap)?;
+        }
+        for bitmap in inputs {
+            self.retain_bitmap(bitmap)?;
         }
         let split = tiles.len() > 1;
         for (owner, tile) in tiles {
@@ -201,7 +217,23 @@ impl RenderTarget {
                         continue;
                     }
                 }
-                self.append_instances(&[quad], ink.source, None, self.state.blend);
+                if let Some((properties, planes)) = video {
+                    quad.color = [
+                        properties.color_space as f32,
+                        u32::from(properties.low_quality_primary_conversion) as f32,
+                        u32::from(planes.cr.is_some()) as f32,
+                        0.,
+                    ];
+                    self.append_planes(
+                        &[quad],
+                        ink.source,
+                        None,
+                        Some(planes.images()),
+                        self.state.blend,
+                    );
+                } else {
+                    self.append_instances(&[quad], ink.source, None, self.state.blend);
+                }
             }
         }
         Ok(())

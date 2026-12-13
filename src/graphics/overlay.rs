@@ -42,6 +42,44 @@ pub enum Composite {
     DestinationOut,
 }
 
+/// For video, source contains Y, with either one interleaved CbCr plane
+/// or two individual chroma planes. Quad.color carries the DXGI color space,
+/// primary conversion flag and separate-Cr flag in its first three fields.
+#[derive(Clone, Debug)]
+pub struct Chroma {
+    pub cb: Image,
+    pub cr: Option<Image>,
+}
+
+impl Chroma {
+    pub(crate) fn valid_for(&self, y: &Image, target: Option<&Image>) -> bool {
+        use super::{
+            PixelFormat::Typed,
+            TypedFormat::{R8Unorm, Rg8Unorm},
+        };
+        let compatible = |full: u32, sub: u32| sub == full || sub == full.div_ceil(2);
+        let expected = if self.cr.is_some() { R8Unorm } else { Rg8Unorm };
+        y.format() == Typed(R8Unorm)
+            && self.cb.format() == Typed(expected)
+            && compatible(y.width(), self.cb.width())
+            && compatible(y.height(), self.cb.height())
+            && self.cr.as_ref().is_none_or(|cr| {
+                cr.format() == Typed(R8Unorm)
+                    && cr.width() == self.cb.width()
+                    && cr.height() == self.cb.height()
+            })
+            && std::iter::once(y)
+                .chain([&self.cb])
+                .chain(&self.cr)
+                .all(|plane| {
+                    plane.sample_count() == 1 && target.is_none_or(|t| plane.id() != t.id())
+                })
+    }
+    pub(crate) fn key(&self) -> (u64, Option<u64>) {
+        (self.cb.id(), self.cr.as_ref().map(Image::id))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Span {
     pub filter: Option<Box<FilterPass>>,
@@ -49,6 +87,7 @@ pub struct Span {
     pub source: Option<Image>,
     /// Optional R8 coverage page, independent of a gradient's color ramp.
     pub mask: Option<Image>,
+    pub chroma: Option<Box<Chroma>>,
     pub instances: Range<u32>,
     pub composite: Composite,
     pub opaque: bool,
@@ -59,10 +98,17 @@ pub struct Overlay {
     pub spans: Vec<Span>,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const PLANAR_SHADER: &str = concat!(
+    include_str!("../webgpu/overlay.wgsl"),
+    "\n",
+    include_str!("../webgpu/overlay/ycbcr.wgsl")
+);
+
 #[test]
 fn shader_matches_the_packed_instance_layout() {
     assert_eq!(std::mem::size_of::<Quad>(), 128);
-    let module = naga::front::wgsl::parse_str(include_str!("../webgpu/overlay.wgsl")).unwrap();
+    let module = naga::front::wgsl::parse_str(PLANAR_SHADER).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),

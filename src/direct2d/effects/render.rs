@@ -131,6 +131,7 @@ impl Recording<'_> {
             target: image.clone(),
             source: Some(src.image),
             mask: None,
+            chroma: None,
             instances: 0..0,
             filter: Some(Box::new(filter)),
             composite: PrimitiveBlend::Copy,

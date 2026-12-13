@@ -157,3 +157,92 @@ impl Process {
         self.output_optional(host, out, source.map(Surface::object), I::DxgiSurface)
     }
 }
+
+// A native planar allocation owns the bytes. A normalized reinterpretation
+// shares the physical plane's ID, revision and overlay reader lease.
+struct Plane {
+    texture: Texture2D,
+    image: Image,
+}
+
+impl d2::BitmapSurface for Plane {
+    fn device(&self) -> &dxgi::Device {
+        self.texture.device.dxgi_device()
+    }
+    fn accessible(&self, writing: bool) -> bool {
+        !writing && self.texture.check_keyed_access(false).is_ok()
+    }
+    fn image(&self) -> &Image {
+        &self.image
+    }
+}
+
+impl Surface {
+    pub(super) fn video_planes(
+        &self,
+        device: &d2::Device,
+        single: bool,
+        planes: &mut Vec<Bitmap>,
+    ) -> Result<()> {
+        use crate::graphics::{TypedFormat, VideoFormat};
+        let texture = self.texture();
+        let TextureStorage::Owned(storage) = &texture.storage else {
+            return Err(Error::UNSUPPORTED);
+        };
+        if storage.shared.is_some()
+            || texture.image().tiled_resource().is_some()
+            || storage.typeless_color.is_some()
+            || !matches!(
+                storage.desc.usage,
+                TextureUsage::Default | TextureUsage::Immutable
+            )
+            || !storage.desc.bind.contains(TextureBind::SHADER_RESOURCE)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let [mip, layer] = match self {
+            Self::Texture(_) => [0, 0],
+            Self::Subresource(view) => surface_image(texture, view.index)?.1,
+        };
+        let mut push = |image: Image| -> Result<()> {
+            planes.push(device.import_video_plane(Box::new(Plane {
+                texture: texture.clone(),
+                image,
+            }))?);
+            Ok(())
+        };
+        match (single, texture.format()) {
+            (true, PixelFormat::Video(VideoFormat::Nv12)) => {
+                for (index, format) in [TypedFormat::R8Unorm, TypedFormat::Rg8Unorm]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let raw = &storage
+                        .video_plane_images(index, mip, layer..layer + 1)
+                        .ok_or(Error::INVALID_ARGUMENT)?[0];
+                    push(
+                        raw.reinterpret_video(PixelFormat::Typed(format))
+                            .map_err(d2::Error::from)?,
+                    )?;
+                }
+            }
+            (false, PixelFormat::R8Unorm | PixelFormat::Rg8Unorm) => {
+                let format = if texture.format() == PixelFormat::R8Unorm {
+                    TypedFormat::R8Unorm
+                } else {
+                    TypedFormat::Rg8Unorm
+                };
+                push(
+                    d2::BitmapSurface::image(self)
+                        .reinterpret(PixelFormat::Typed(format))
+                        .map_err(d2::Error::from)?,
+                )?;
+            }
+            (false, PixelFormat::Typed(TypedFormat::R8Unorm | TypedFormat::Rg8Unorm)) => {
+                push(d2::BitmapSurface::image(self).clone())?;
+            }
+            _ => return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
+        }
+        Ok(())
+    }
+}

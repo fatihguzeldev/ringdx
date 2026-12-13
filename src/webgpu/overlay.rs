@@ -14,7 +14,7 @@ pub(super) struct Cache {
     instances: Stream,
     tables: lookup::Tables,
     filters: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
-    pipelines: HashMap<(Composite, wgpu::ColorWrites), wgpu::RenderPipeline>,
+    pipelines: HashMap<(Composite, wgpu::ColorWrites, bool), wgpu::RenderPipeline>,
     fixed: Option<(wgpu::TextureView, wgpu::Sampler)>,
 }
 
@@ -28,8 +28,16 @@ fn pipeline(
     device: &wgpu::Device,
     op: Composite,
     write_mask: wgpu::ColorWrites,
+    planar: bool,
 ) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::include_wgsl!("overlay.wgsl"));
+    let module = if planar {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("planar image overlay"),
+            source: wgpu::ShaderSource::Wgsl(crate::graphics::overlay::PLANAR_SHADER.into()),
+        })
+    } else {
+        device.create_shader_module(wgpu::include_wgsl!("overlay.wgsl"))
+    };
     let add = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::One,
@@ -82,10 +90,11 @@ fn pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some(if op == Composite::Min {
-                "min_color"
-            } else {
-                "fs"
+            entry_point: Some(match (planar, op == Composite::Min) {
+                (true, true) => "planar_min",
+                (true, false) => "planar",
+                (false, true) => "min_color",
+                (false, false) => "fs",
             }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
@@ -141,6 +150,17 @@ impl Renderer {
                 }
                 params.push((data, self.lookup_view(&filter.stages)?));
             }
+            if let Some(chroma) = span.chroma.as_deref() {
+                let Some(luma) = &span.source else {
+                    return Err(RenderError::InvalidCall);
+                };
+                if span.filter.is_some()
+                    || span.mask.is_some()
+                    || !chroma.valid_for(luma, Some(&span.target))
+                {
+                    return Err(RenderError::InvalidCall);
+                }
+            }
             if span.instances.end as usize > frame.quads.len()
                 || span.instances.is_empty() != span.filter.is_some()
                 || !(rgba(span.target.format())
@@ -178,6 +198,12 @@ impl Renderer {
             }
             if let Some(mask) = &span.mask {
                 self.realize(mask, false)?;
+            }
+            if let Some(chroma) = &span.chroma {
+                self.realize(&chroma.cb, false)?;
+                if let Some(cr) = &chroma.cr {
+                    self.realize(cr, false)?;
+                }
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -265,40 +291,52 @@ impl Renderer {
                 } else {
                     wgpu::ColorWrites::ALL
                 };
+                let planar = span.chroma.is_some();
                 let pipeline = self
                     .overlay
                     .pipelines
-                    .entry((span.composite, write_mask))
-                    .or_insert_with(|| pipeline(&self.device, span.composite, write_mask));
+                    .entry((span.composite, write_mask, planar))
+                    .or_insert_with(|| pipeline(&self.device, span.composite, write_mask, planar));
                 let mask = span
                     .mask
                     .as_ref()
+                    .or_else(|| span.chroma.as_ref().map(|p| &p.cb))
                     .map_or(&empty, |m| &self.images[&m.id()].gpu.view);
+                let cr = span
+                    .chroma
+                    .as_ref()
+                    .and_then(|p| p.cr.as_ref())
+                    .map_or(&empty, |m| &self.images[&m.id()].gpu.view);
+                let entries = [
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: data,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(length),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(mask),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(cr),
+                    },
+                ];
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("overlay span"),
                     layout: &pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: data,
-                                offset: 0,
-                                size: wgpu::BufferSize::new(length),
-                            }),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(mask),
-                        },
-                    ],
+                    entries: &entries[..4 + usize::from(planar)],
                 });
                 bindings.push((pipeline.clone(), group));
             }

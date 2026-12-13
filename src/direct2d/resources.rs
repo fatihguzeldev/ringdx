@@ -172,6 +172,22 @@ impl Device {
         alpha: AlphaMode,
         dpi: Point,
     ) -> Result<Bitmap> {
+        self.surface_view(surface, alpha, dpi, false)
+    }
+
+    // Typed video planes are read-only inputs to an image source. Keep
+    // their formats out of ordinary bitmap creation and render targets.
+    pub(crate) fn import_video_plane(&self, surface: Box<dyn BitmapSurface>) -> Result<Bitmap> {
+        self.surface_view(surface, AlphaMode::Premultiplied, [96.; 2], true)
+    }
+
+    fn surface_view(
+        &self,
+        surface: Box<dyn BitmapSurface>,
+        alpha: AlphaMode,
+        dpi: Point,
+        video: bool,
+    ) -> Result<Bitmap> {
         if !self.0.device.same_device(surface.device()) {
             return Err(Error::WRONG_RESOURCE_DOMAIN);
         }
@@ -180,7 +196,18 @@ impl Device {
             return Err(Error::INVALID_TARGET);
         }
         self.check_size([image.width(), image.height()])?;
-        validate(image.format(), alpha, dpi)?;
+        if video {
+            if !matches!(
+                image.format(),
+                PixelFormat::Typed(
+                    graphics::TypedFormat::R8Unorm | graphics::TypedFormat::Rg8Unorm
+                )
+            ) {
+                return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
+            }
+        } else {
+            validate(image.format(), alpha, dpi)?;
+        }
         Ok(Bitmap(Rc::new(Storage {
             device: self.clone(),
             options: 0,

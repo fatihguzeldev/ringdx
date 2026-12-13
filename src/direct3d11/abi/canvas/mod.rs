@@ -176,8 +176,8 @@ impl Canvas {
             Self::Stroke { .. } => I::D2dStrokeStyle1,
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
-            Self::Layers(_) => I::WriteColorGlyphRunEnumerator,
-            Self::Writing(..) => I::WriteFactory3,
+            Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
+            Self::Writing(..) => I::WriteFactory4,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference,
             Self::Set(_) => I::WriteFontSet,
@@ -193,7 +193,7 @@ impl Canvas {
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
-            Self::Face(_) => I::WriteFontFace3,
+            Self::Face(_) => I::WriteFontFace4,
         }
     }
 }
@@ -267,7 +267,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory3
+            I::WriteFactory4
         } else {
             I::D2dFactory1
         };
@@ -381,7 +381,8 @@ impl Process {
                 }
                 4..=9 | 13 | 14 => self.create_file(host, factory, slot, args),
                 26 | 27 => self.create_fallback(host, factory, slot, args[0]),
-                28 => self.translate_color(host, args),
+                28 | 40 => self.translate_color(host, slot, args),
+                41 | 42 => self.glyph_origins(host, slot, args),
                 22 => self.create_substitution(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
                 23 | 30 => self.run_analysis(host, slot, args),
@@ -400,8 +401,14 @@ impl Process {
             }
             Canvas::Face(face) if slot == 4 => self.face_files(host, face, args),
             Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),
-            Canvas::Face(_) if slot == 13 => {
-                self.canvas.tables.release(host, id, args[0]);
+            Canvas::Face(face) if slot == 49 => {
+                let formats = face.glyph_formats(args.u32(0) as u16, args.u32(1), args.u32(2))?;
+                memory::bytes(host, args[3], &formats.to_le_bytes())
+            }
+            Canvas::Face(face) if slot == 50 => Ok(face.glyph_image_formats().into()),
+            Canvas::Face(face) if slot == 51 => self.canvas.tables.image(host, id, face, args),
+            Canvas::Face(_) if slot == 13 || slot == 52 => {
+                self.canvas.tables.release(host, id, args[0], slot == 52);
                 Ok(0)
             }
             Canvas::Layers(layers) => self.layer_call(host, id, layers, slot, args[0]),

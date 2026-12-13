@@ -2216,3 +2216,81 @@ fn loader_callbacks_are_factory_scoped_and_keys_survive_unregistration() {
 
 #[path = "tests_canvas_sets.rs"]
 mod sets;
+
+#[test]
+fn factory4_selects_bitmap_runs_and_releases_only_matching_image_cookies() {
+    use crate::directwrite::FontFace;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, factory) = writing(width);
+        let n = memory::pointer_bytes(&h);
+        let out = h.base + 32;
+        h.memory.resize(65536, 0);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let iid = h.store(96, &Interface::WriteFactory4.iid());
+        call!(factory, 0, &[iid, out]).unwrap();
+        let f = memory::pointer(&h, out).unwrap();
+        let face = FontFace::from_bytes(font_test_data::NOTO_HANDWRITING_SBIX, 0).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace4,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let ids = h.store(128, &7u16.to_le_bytes());
+        let mut run = face.to_le_bytes()[..n].to_vec();
+        run.extend(80f32.to_le_bytes());
+        run.extend(1u32.to_le_bytes());
+        run.extend(&ids.to_le_bytes()[..n]);
+        run.resize(4 * n + 16, 0);
+        let run = h.store(192, &run);
+        let origin = u64::from(1.75f32.to_bits()) | (u64::from(8f32.to_bits()) << 32);
+        call!(f, 41, &[run, origin, out]).unwrap();
+        assert_eq!(memory::read::<8>(&h, out).unwrap(), origin.to_le_bytes());
+        call!(f, 42, &[run, 1, origin, 0, out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 2f32.to_le_bytes());
+        assert_eq!(
+            call!(f, 40, &[origin, run, 0, 7, 0, 0, 0, out]),
+            Err(crate::directwrite::Error::NO_COLOR.into())
+        );
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        call!(f, 40, &[origin, run, 0, 16, 1, 0, 0, out]).unwrap();
+        let e = memory::pointer(&h, out).unwrap();
+        call!(e, 3, &[out]).unwrap();
+        call!(e, 5, &[out]).unwrap();
+        let current = memory::pointer(&h, out).unwrap();
+        let offset = if n == 4 { 64 } else { 88 };
+        assert_eq!(
+            memory::read::<8>(&h, current + offset).unwrap(),
+            [16, 0, 0, 0, 1, 0, 0, 0]
+        );
+        call!(e, 4, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), current);
+        call!(e, 2, &[]).unwrap();
+        assert_ne!(call!(face, 50, &[]).unwrap() & 16, 0);
+        call!(face, 49, &[7, 109, 109, out]).unwrap();
+        assert_ne!(u32::from_le_bytes(memory::read(&h, out).unwrap()) & 16, 0);
+        let cookie = out + 64;
+        call!(face, 51, &[7, 80, 8, out, cookie]).unwrap();
+        assert_eq!(memory::pointer(&h, cookie).unwrap(), 0);
+        assert!(call!(face, 51, &[7, 80, 16, out, out]).is_err());
+        assert!(!h.mapped);
+        call!(face, 51, &[7, 80, 16, out, cookie]).unwrap();
+        let data = memory::pointer(&h, out).unwrap();
+        assert_eq!(&memory::read::<4>(&h, data).unwrap(), b"\x89PNG");
+        assert_eq!(
+            memory::read::<4>(&h, out + n as u64 + 8).unwrap(),
+            109u32.to_le_bytes()
+        );
+        let token = memory::pointer(&h, cookie).unwrap();
+        call!(face, 13, &[token]).unwrap();
+        assert!(h.mapped);
+        call!(face, 52, &[token]).unwrap();
+        assert!(!h.mapped);
+    }
+}

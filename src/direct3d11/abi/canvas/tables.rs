@@ -6,6 +6,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Table(u32),
+    Image(dw::GlyphImageId),
     Fragment(u64, u64),
     Reference,
 }
@@ -90,6 +91,54 @@ impl Tables {
             Key::Table(tag),
             || Ok(face.table(tag.to_le_bytes())),
             |host, view, cookie| publish(host, a, view, cookie),
+        )
+    }
+
+    pub(super) fn image(
+        &mut self,
+        host: &mut impl Host,
+        id: u64,
+        face: &dw::FontFace,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let format = a.u32(2);
+        if format & 0xf8 == 0 || !format.is_power_of_two() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let p = memory::pointer_bytes(host);
+        let size = (p + 52).next_multiple_of(p);
+        let mut data = [0; 64];
+        let image = match face.glyph_image(a.u32(0) as u16, a.u32(1), format) {
+            Ok(image) => image,
+            Err(dw::Error::NO_COLOR) => {
+                return analysis::publish(host, [(a[3], &data[..size]), (a[4], &data[..p])]);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let origins = image.origins(face)?;
+        data[p + 4..p + 8].copy_from_slice(&image.data_id().to_le_bytes());
+        data[p + 8..p + 12].copy_from_slice(&image.id.ppem.to_le_bytes());
+        data[p + 12..p + 20].copy_from_slice(image.size.map(u32::to_le_bytes).as_flattened());
+        for (point, out) in origins.iter().zip(data[p + 20..].chunks_exact_mut(8)) {
+            out.copy_from_slice(point.map(i32::to_le_bytes).as_flattened());
+        }
+        self.map(
+            host,
+            id,
+            Key::Image(image.id),
+            || Ok(Some(image.bytes())),
+            |host, view, cookie| {
+                let view = view.unwrap();
+                data[..p].copy_from_slice(&view.address.to_le_bytes()[..p]);
+                data[p..p + 4].copy_from_slice(&view.size.to_le_bytes());
+                analysis::publish(
+                    host,
+                    [
+                        (a[3], &data[..size]),
+                        (a[4], &u64::from(cookie).to_le_bytes()[..p]),
+                    ],
+                )
+            },
         )
     }
 
@@ -221,16 +270,20 @@ impl Tables {
         Ok(0)
     }
 
-    pub(super) fn release(&mut self, host: &mut impl Host, id: u64, cookie: u64) {
+    pub(super) fn release(&mut self, host: &mut impl Host, id: u64, cookie: u64, image: bool) {
         let Some(state) = self.owners.get_mut(&id) else {
             return;
         };
         let Ok(key) = u32::try_from(cookie) else {
             return;
         };
-        let Some(tag) = state.contexts.remove(&key) else {
+        let Some(&tag) = state.contexts.get(&key) else {
             return;
         };
+        if image != matches!(tag, Key::Image(_)) {
+            return;
+        }
+        state.contexts.remove(&key);
         let view = state.views.get_mut(&tag).unwrap();
         view.refs -= 1;
         if view.refs == 0 {

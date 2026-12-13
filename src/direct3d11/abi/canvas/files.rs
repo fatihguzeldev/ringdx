@@ -193,7 +193,7 @@ impl Process {
             }
             (Canvas::Stream(f), 3) => self.canvas.tables.fragment(host, id, f, a),
             (Canvas::Stream(_), 4) => {
-                self.canvas.tables.release(host, id, a[0]);
+                self.canvas.tables.release(host, id, a[0], false);
                 Ok(0)
             }
             (Canvas::Stream(f), 5) => {

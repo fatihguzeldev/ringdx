@@ -7,6 +7,7 @@ use std::{cell::Cell, ops::Range};
 pub(in super::super) struct Layers {
     pub(in super::super) face: Cell<Option<InterfaceRef>>,
     runs: Vec<dw::ColorGlyphRun>,
+    measuring_mode: u32,
     description: Option<Description>,
     cursor: Cell<usize>,
 }
@@ -83,7 +84,8 @@ impl Layers {
         let glyph = layer.run.glyphs[0];
         let p = memory::pointer_bytes(host);
         let end = 4 * p + 16;
-        let fixed = (end + p + 26).next_multiple_of(p);
+        let extension = (end + p + 26).next_multiple_of(p);
+        let fixed = extension + 8;
         let desc = fixed + 16;
         let text = desc + 5 * p;
         let range = self
@@ -124,6 +126,12 @@ impl Layers {
                     .as_flattened(),
             );
             put(&mut bytes, end + p + 24, &layer.palette_index.to_le_bytes());
+            put(&mut bytes, extension, &layer.image_format.to_le_bytes());
+            put(
+                &mut bytes,
+                extension + 4,
+                &self.measuring_mode.to_le_bytes(),
+            );
             put(&mut bytes, fixed, &glyph.id.to_le_bytes());
             put(&mut bytes, fixed + 4, &glyph.advance.to_le_bytes());
             put(
@@ -183,21 +191,69 @@ impl Layers {
     }
 }
 
+fn measuring_mode(host: &impl Host, mode: u32, address: u64) -> Result<dw::MeasuringMode> {
+    let transform = if address == 0 {
+        [1., 0., 0., 1.]
+    } else {
+        let m = floats::<6>(host, address)?;
+        if !m.into_iter().all(f32::is_finite) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        [m[0], m[1], m[2], m[3]]
+    };
+    Ok(match mode {
+        0 => dw::MeasuringMode::Natural,
+        1 => dw::MeasuringMode::GdiClassic {
+            pixels_per_dip: 1.,
+            transform,
+        },
+        2 => dw::MeasuringMode::GdiNatural {
+            pixels_per_dip: 1.,
+            transform,
+        },
+        _ => return Err(Error::INVALID_ARGUMENT),
+    })
+}
+
 impl Process {
+    pub(super) fn glyph_origins(
+        &self,
+        host: &mut impl Host,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let (origin, mode, out) = if slot == 41 {
+            (point(a[1]), dw::MeasuringMode::Natural, a[2])
+        } else {
+            (point(a[2]), measuring_mode(host, a.u32(1), a[3])?, a[4])
+        };
+        let (run, _) = self.glyph_run(host, a[0])?;
+        let bytes: Vec<_> = run
+            .origins(origin, mode)?
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        analysis::publish(host, [(out, &bytes)])
+    }
+
     pub(super) fn translate_color(
         &mut self,
         host: &mut impl Host,
+        slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let origin = [a.u32(0), a.u32(1)].map(f32::from_bits);
-        if a.u32(4) > 2 || a[5] != 0 && !floats::<6>(host, a[5])?.into_iter().all(f32::is_finite) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let (run, face) = self.glyph_run(host, a[2])?;
-        let description = (a[3] != 0)
-            .then(|| Description::read(host, a[3], run.glyphs.len()))
+        let (origin, base, formats) = if slot == 28 {
+            ([a.u32(0), a.u32(1)].map(f32::from_bits), 2, 7)
+        } else {
+            (point(a[0]), 1, a.u32(3))
+        };
+        let mode = measuring_mode(host, a.u32(4), a[5])?;
+        let (run, face) = self.glyph_run(host, a[base])?;
+        let description = (a[base + 1] != 0)
+            .then(|| Description::read(host, a[base + 1], run.glyphs.len()))
             .transpose()?;
-        let runs = match run.color_runs(origin, a.u32(6)) {
+        let runs = match run.color_runs_with_formats(origin, a.u32(6), formats, mode) {
             Ok(runs) => runs,
             Err(e) => {
                 self.output_optional(host, a[7], None, I::WriteColorGlyphRunEnumerator)?;
@@ -207,6 +263,7 @@ impl Process {
         let value = Rc::new(Canvas::Layers(Layers {
             face: Cell::new(None),
             runs,
+            measuring_mode: a.u32(4),
             description,
             cursor: Cell::new(0),
         }));
@@ -242,7 +299,7 @@ impl Process {
                 }
                 layers.cursor.set(next);
             }
-            4 => {
+            4 | 5 => {
                 if let Some(address) = self.borrowed_mappings.get(&id) {
                     let p = memory::pointer_bytes(host);
                     return memory::bytes(host, out, &address.to_le_bytes()[..p]);

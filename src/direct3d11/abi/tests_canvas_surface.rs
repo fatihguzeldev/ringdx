@@ -249,3 +249,113 @@ fn dxgi_image_views_share_live_producer_leases_and_reject_the_active_target() {
         assert_eq!(gpu.0[0].bounds, [0., 0., 8., 8.]);
     }
 }
+
+#[test]
+fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_draw() {
+    use crate::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureStorage, TextureUsage},
+        graphics::{PixelFormat, VideoFormat},
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let d3d = h
+            .interfaces
+            .values()
+            .find_map(|r| match p.object(*r).ok()? {
+                Object::Device(device) => Some(device.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let mut surface = |format, [width, height]: [u32; 2]| {
+            let texture = d3d
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width,
+                        height,
+                        mip_levels: 1,
+                        format,
+                        usage: TextureUsage::Default,
+                        bind: TextureBind::SHADER_RESOURCE,
+                    },
+                    None,
+                )
+                .unwrap();
+            p.output(
+                &mut h,
+                out,
+                Object::Texture2D(texture.clone()),
+                Interface::DxgiSurface,
+            )
+            .unwrap();
+            (memory::pointer(&h, out).unwrap(), texture)
+        };
+        let r = PixelFormat::R8Unorm;
+        let (y, luma) = surface(r, [7, 5]);
+        let (cb, blue) = surface(r, [4, 3]);
+        let (cr, red) = surface(r, [4, 3]);
+        let (uv, both) = surface(PixelFormat::Rg8Unorm, [4, 3]);
+        let (bad, _) = surface(PixelFormat::Rg8Unorm, [3, 3]);
+        let (nv, packed) = surface(PixelFormat::Video(VideoFormat::Nv12), [8, 6]);
+        let pointer = memory::pointer_bytes(&h);
+        macro_rules! create {
+            ($ids:expr) => {{
+                let ids = $ids;
+                let bytes = ids
+                    .into_iter()
+                    .flat_map(|v| v.to_le_bytes().into_iter().take(pointer))
+                    .collect::<Vec<_>>();
+                let address = h.store(256, &bytes);
+                super::modern::drawing(
+                    &mut h,
+                    &mut p,
+                    &mut gpu,
+                    ctx,
+                    100,
+                    &[address, ids.len() as u64, 8, 0, out],
+                )
+            }};
+        }
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        assert_eq!(create!([y, bad]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(create!([y, cb]), Err(Error::INVALID_ARGUMENT));
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        for index in 0..3 {
+            match index {
+                0 => create!([y, cb, cr]),
+                1 => create!([y, uv]),
+                _ => create!([nv]),
+            }
+            .unwrap();
+            let source = memory::pointer(&h, out).unwrap();
+            call!(ctx, 83, &[source, 0, 0, 0, 0]).unwrap();
+            call!(source, 2, &[]).unwrap();
+        }
+        let TextureStorage::Owned(video) = &packed.storage else {
+            panic!()
+        };
+        for ptr in [y, cb, cr, uv, nv] {
+            call!(ptr, 2, &[]).unwrap();
+        }
+        let planes = [
+            luma.image(),
+            blue.image(),
+            red.image(),
+            both.image(),
+            &video.levels[0],
+            &video.levels[1],
+        ];
+        assert!(planes.iter().all(|p| p.overlay_readers() == Some(1)));
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert!(planes.iter().all(|p| p.overlay_readers() == Some(0)));
+        assert_eq!(gpu.0.len(), 3);
+        assert_eq!(gpu.0[0].color, [8., 0., 1., 0.]);
+        assert_eq!(gpu.0[1].color, [8., 0., 0., 0.]);
+        assert_eq!(gpu.0[2].bounds, [0., 0., 8., 6.]);
+    }
+}

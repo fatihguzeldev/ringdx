@@ -10,7 +10,7 @@ use crate::graphics::{
     Image, Renderer,
     overlay::{Overlay, Quad, Span},
 };
-pub use layer::{Layer, LayerParameters};
+pub use layer::{Layer, LayerOptions, LayerParameters};
 
 pub use crate::graphics::overlay::Composite as PrimitiveBlend;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -248,6 +248,12 @@ impl RenderTarget {
             tags: self.state.tags,
         });
     }
+    fn opaque(&self) -> bool {
+        self.layers.last().map_or_else(
+            || self.bound().alpha_mode() == AlphaMode::Ignore,
+            |layer| layer.ignore_alpha,
+        )
+    }
     fn bound(&self) -> &Bitmap {
         self.bitmap.as_ref().expect("validated target")
     }
@@ -344,6 +350,9 @@ impl RenderTarget {
         }
         let result = self.submit(renderer);
         self.clips.clear();
+        if let Some(first) = self.layers.first() {
+            self.state.text_antialias = first.text_antialias;
+        }
         self.layers.clear();
         self.writers.clear();
         self.recorders.clear();
@@ -478,7 +487,7 @@ impl RenderTarget {
             .layers
             .last()
             .map_or(self.bitmap.as_ref().unwrap().image(), |layer| &layer.image);
-        let opaque = self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore;
+        let opaque = self.opaque();
         if let Some(last) = self.frame.spans.last_mut()
             && last.filter.is_none()
             && last.composite == blend
@@ -505,7 +514,7 @@ impl RenderTarget {
             return;
         }
         let mut c = color;
-        if self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore {
+        if self.opaque() {
             c[3] = 1.;
         }
         self.emit(

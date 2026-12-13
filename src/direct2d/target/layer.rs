@@ -35,6 +35,12 @@ impl Drop for Lease {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct LayerOptions {
+    pub initialize_from_background: bool,
+    pub ignore_alpha: bool,
+}
+
 #[derive(Clone)]
 pub struct LayerParameters {
     pub bounds: Rect,
@@ -71,6 +77,8 @@ impl LayerParameters {
 pub(super) struct Active {
     pub image: Image,
     pub origin: Point,
+    pub ignore_alpha: bool,
+    pub text_antialias: TextAntialias,
     clip: Rect,
     pub depth: usize,
     opacity: f32,
@@ -97,14 +105,27 @@ impl RenderTarget {
     }
 
     pub fn push_layer_with(&mut self, params: &LayerParameters, layer: Option<&Layer>) {
-        if !self.capture(|| Command::PushLayerWith(params.clone(), layer.cloned()))
+        self.push_layer_with_options(params, layer, LayerOptions::default());
+    }
+    pub fn push_layer_with_options(
+        &mut self,
+        params: &LayerParameters,
+        layer: Option<&Layer>,
+        options: LayerOptions,
+    ) {
+        if !self.capture(|| Command::PushLayerWith(params.clone(), layer.cloned(), options))
             && self.active()
-            && let Err(e) = self.begin_layer(params, layer)
+            && let Err(e) = self.begin_layer(params, layer, options)
         {
             self.fail(e);
         }
     }
-    fn begin_layer(&mut self, params: &LayerParameters, layer: Option<&Layer>) -> Result<()> {
+    fn begin_layer(
+        &mut self,
+        params: &LayerParameters,
+        layer: Option<&Layer>,
+        options: LayerOptions,
+    ) -> Result<()> {
         let lease = params.acquire(self.device(), layer)?;
         let mut opacity = params.opacity.clamp(0., 1.);
         let world = self.transform();
@@ -177,9 +198,29 @@ impl RenderTarget {
                 size[i].max([w, h][i] as f32 * 96. / self.dpi[i])
             }));
         }
+        let initial = if options.initialize_from_background {
+            let (source, parent) = self
+                .layers
+                .last()
+                .map_or((self.bound().image(), [0.; 2]), |l| (&l.image, l.origin));
+            Ink {
+                source: Some(source.clone()),
+                coords: std::array::from_fn(|i| bounds[i] - parent[i % 2]),
+                mode: if options.ignore_alpha || self.opaque() {
+                    5
+                } else {
+                    1
+                },
+                color: [1.; 4],
+            }
+        } else {
+            Ink::solid([0., 0., 0., if options.ignore_alpha { 1. } else { 0. }])
+        };
         self.layers.push(Active {
             image,
             origin,
+            ignore_alpha: false,
+            text_antialias: self.state.text_antialias,
             clip: self.clip,
             depth: self.clips.len(),
             opacity,
@@ -188,15 +229,22 @@ impl RenderTarget {
             _lease: lease,
         });
         if !empty(clip) {
-            // Clear the entire allocation before reusing its edge pixels.
+            // Initialize alpha once, before disabling alpha writes for an opaque layer.
             self.clip = bounds;
             self.emit(
                 self.clip,
                 [0.; 2],
                 Matrix::IDENTITY,
-                Ink::solid([0.; 4]),
+                initial,
                 PrimitiveBlend::Copy,
             );
+        }
+        self.layers.last_mut().unwrap().ignore_alpha = options.ignore_alpha;
+        if !options.initialize_from_background
+            && !options.ignore_alpha
+            && self.state.text_antialias == TextAntialias::ClearType
+        {
+            self.state.text_antialias = TextAntialias::Grayscale;
         }
         self.clip = clip;
         Ok(())
@@ -217,6 +265,7 @@ impl RenderTarget {
         if visible && let Some((rect, matrix, paint)) = layer.opacity_paint.take() {
             // Multiply the whole isolated group once. Its subpixel clip
             // already affected the content and must not attenuate it twice.
+            layer.ignore_alpha = false;
             let [x, y] = layer.origin;
             self.clip = [
                 x,
@@ -232,8 +281,10 @@ impl RenderTarget {
             origin: [x, y],
             opacity,
             mask,
+            text_antialias,
             ..
         } = self.layers.pop().unwrap();
+        self.state.text_antialias = text_antialias;
         self.clip = clip;
         if visible {
             let w = image.width() as f32;
@@ -459,4 +510,51 @@ fn masked_copy_attenuates_by_coverage_independently_of_group_opacity() {
         .unwrap();
     assert_eq!(frame.quads[2].color, [1.; 4]);
     assert_eq!(frame.quads[3].color, [0.25; 4]);
+}
+
+#[test]
+fn nested_background_copy_reads_its_parent_and_restores_text_and_alpha_state() {
+    let (mut gpu, d, mut target) = crate::direct2d::tests::setup();
+    let parent = target.target().unwrap();
+    let list = Rc::new(d.create_command_list());
+    let params = LayerParameters {
+        bounds: [7., 10., 12., 14.],
+        opacity: 0.4,
+        geometry: None,
+        mask_transform: Matrix::IDENTITY,
+        mask_antialias: Antialias::Aliased,
+        opacity_brush: None,
+    };
+    let options = LayerOptions {
+        initialize_from_background: true,
+        ignore_alpha: true,
+    };
+    target.set_command_target(&list).unwrap();
+    target.begin_draw();
+    target.push_layer_with_options(&params, None, options);
+    target.clear([0.25, 0.5, 1., 0.1]);
+    target.pop_layer();
+    target.end_draw(&mut gpu).unwrap();
+    list.close().unwrap();
+    target.set_target(Some(&parent));
+    target.begin_draw();
+    target.set_text_antialias_mode(TextAntialias::ClearType);
+    target.push_layer([4., 6., 14., 16.], 1.);
+    assert_eq!(target.state().text_antialias, TextAntialias::Grayscale);
+    target.draw_command_list(&list);
+    target.pop_layer();
+    assert_eq!(target.state().text_antialias, TextAntialias::ClearType);
+    target.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    let [parent, initial, content, composite, _] = frame.spans.as_slice() else {
+        panic!()
+    };
+    assert_eq!(parent.target.id(), initial.source.as_ref().unwrap().id());
+    assert_eq!(frame.quads[1].source, [3., 4., 8., 8.]);
+    assert_eq!(frame.quads[1].params[2], 5.);
+    assert!(!initial.opaque);
+    assert!(content.opaque);
+    assert_eq!(frame.quads[2].color, [0.25, 0.5, 1., 1.]);
+    assert_eq!(composite.source.as_ref().unwrap().id(), content.target.id());
+    assert_eq!(frame.quads[3].color, [0.4; 4]);
 }

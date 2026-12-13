@@ -2064,6 +2064,18 @@ fn both_layer_revisions_read_aligned_masks_and_report_deferred_errors() {
         );
         assert_eq!(u64::from_le_bytes(memory::read(&h, out).unwrap()), 13);
         assert_eq!(u64::from_le_bytes(memory::read(&h, out + 8).unwrap()), 17);
+
+        for (slot, flags) in [(40, 1u32), (86, 3)] {
+            h.store(368 + n * 2, &flags.to_le_bytes());
+            call!(ctx, 48, &[]).unwrap();
+            call!(ctx, slot, &[params, layer]).unwrap();
+            call!(ctx, 41, &[]).unwrap();
+            call!(ctx, 49, &[0, 0]).unwrap();
+            h.store(368 + n * 2, &(flags + 1).to_le_bytes());
+            call!(ctx, 48, &[]).unwrap();
+            call!(ctx, slot, &[params, layer]).unwrap();
+            assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
+        }
     }
 }
 

@@ -530,6 +530,7 @@ impl Process {
         &self,
         host: &impl Host,
         ctx: &mut d2::RenderTarget,
+        slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
         // Both parameter revisions have the same layout up to the options.
@@ -541,10 +542,15 @@ impl Process {
         let float = |i| f32::from_bits(memory::at_u32(&bytes, i));
         let geometry = memory::at_pointer(host, &bytes, 16);
         let brush = memory::at_pointer(host, &bytes, 48 + ptr);
-        if memory::at_u32(&bytes, options) != 0 {
-            ctx.fail(d2::Error::UNSUPPORTED);
+        let flags = memory::at_u32(&bytes, options);
+        if flags > if slot == 40 { 1 } else { 3 } {
+            ctx.fail(d2::Error::INVALID_ARGUMENT);
             return Ok(0);
         }
+        let options = d2::LayerOptions {
+            initialize_from_background: flags & 1 != 0,
+            ignore_alpha: flags & 2 != 0,
+        };
         let Ok(mask_antialias) = antialias(memory::at_u32(&bytes, 16 + ptr)) else {
             ctx.fail(d2::Error::INVALID_ARGUMENT);
             return Ok(0);
@@ -567,7 +573,7 @@ impl Process {
             Some(_) => return Err(Error::INVALID_ARGUMENT),
             None => None,
         };
-        ctx.push_layer_with(&params, layer);
+        ctx.push_layer_with_options(&params, layer, options);
         Ok(0)
     }
 
@@ -803,7 +809,7 @@ impl Process {
             }
             38 => ctx.set_tags([a[0], a[1]]),
             39 => return tags(host, a, ctx.state().tags),
-            40 | 86 => return self.push_layer(host, ctx, a),
+            40 | 86 => return self.push_layer(host, ctx, slot, a),
             41 => ctx.pop_layer(),
             42 | 49 => {
                 for address in [a[0], a[1]] {

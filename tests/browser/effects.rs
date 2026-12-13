@@ -382,6 +382,66 @@ impl Probe {
                 )));
             }
         }
+
+        // Preserve the blue backdrop through a half-transparent red fill,
+        // then attenuate the isolated result by the image's alpha.
+        image
+            .copy_from_memory([0, 0, 16, 16], &[0, 0, 0, 128].repeat(16 * 16), 64)
+            .map_err(js)?;
+        let opacity = d
+            .create_image_brush(
+                Some(Input::Bitmap(image)),
+                d2::ImageBrushProperties {
+                    source: [0., 0., 16., 16.],
+                    extend: [0; 2],
+                    interpolation: 0,
+                },
+            )
+            .map_err(js)?;
+        target.set_transform(d2::Matrix::IDENTITY);
+        target.set_primitive_blend(d2::PrimitiveBlend::SourceOver);
+        target.begin_draw();
+        target.clear([0., 0., 1., 1.]);
+        target.push_layer_with_options(
+            &d2::LayerParameters {
+                bounds: [2., 3., 12., 9.],
+                geometry: None,
+                mask_transform: d2::Matrix::IDENTITY,
+                mask_antialias: d2::Antialias::Aliased,
+                opacity: 1.,
+                opacity_brush: Some(opacity.clone()),
+            },
+            None,
+            d2::LayerOptions {
+                initialize_from_background: true,
+                ignore_alpha: true,
+            },
+        );
+        opacity.set_opacity(0.);
+        target.fill_rectangle(
+            [0., 0., 16., 16.],
+            &d.create_solid_color_brush([1., 0., 0., 0.5]),
+        );
+        target.pop_layer();
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+            let expected = if (2..12).contains(&(i % 16)) && (3..9).contains(&(i / 16)) {
+                [64, 0, 191, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                return Err(js(format!(
+                    "background layer pixel {i} expected {expected:?}, got {rgba:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

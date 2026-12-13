@@ -14,7 +14,7 @@ pub enum Command {
     PushClip(Rect, Antialias),
     PopClip,
     PushLayer(Rect, f32),
-    PushLayerWith(LayerParameters, Option<Layer>),
+    PushLayerWith(LayerParameters, Option<Layer>, LayerOptions),
     PopLayer,
     Clear(Color),
     Fill(Rect, Point, Brush),
@@ -44,7 +44,7 @@ impl Command {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
             }
-            Self::PushLayerWith(params, _) => {
+            Self::PushLayerWith(params, ..) => {
                 if let Some(brush) = &mut params.opacity_brush {
                     *brush = brush.snapshot();
                 }
@@ -155,7 +155,7 @@ impl CommandList {
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
                 let lease = match &command {
-                    Command::PushLayerWith(params, layer) => {
+                    Command::PushLayerWith(params, layer, _) => {
                         params.acquire(&self.device, layer.as_ref())?
                     }
                     Command::PushLayer(_, opacity) if !opacity.is_finite() => {
@@ -352,8 +352,8 @@ impl RenderTarget {
                 Command::PushClip(r, mode) => self.push_axis_aligned_clip(*r, *mode),
                 Command::PopClip => self.pop_axis_aligned_clip(),
                 Command::PushLayer(r, opacity) => self.push_layer(*r, *opacity),
-                Command::PushLayerWith(params, layer) => {
-                    self.push_layer_with(params, layer.as_ref())
+                Command::PushLayerWith(params, layer, options) => {
+                    self.push_layer_with_options(params, layer.as_ref(), *options)
                 }
                 Command::PopLayer => self.pop_layer(),
                 Command::Clear(color) => self.clear(*color),

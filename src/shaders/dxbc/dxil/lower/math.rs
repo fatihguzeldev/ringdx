@@ -46,8 +46,18 @@ impl Body {
             (30, "unary.i32", 1) => 141,
             (31, "unaryBits.i32", 1) => 134,
             (32, "unaryBits.i32", 1) => 136,
-            (33, "unaryBits.i32", 1) => 135,
-            (34, "unaryBits.i32", 1) => 137,
+            (33 | 34, "unaryBits.i32", 1) => {
+                // DXC emits 31 - result for HLSL firstbithigh. Count from
+                // the MSB without changing the legacy token path. Zero (or
+                // signed -1) must still produce the all-ones sentinel.
+                let mut bits = args[0];
+                if op == 34 {
+                    let sign = self.scalar(42, &[bits, Value::Constant(31, false)], false)?;
+                    bits = self.scalar(87, &[bits, sign], false)?;
+                }
+                let reversed = self.scalar(141, &[bits], false)?;
+                return self.scalar(136, &[reversed], false);
+            }
             (35, "binary.f32", 2) => 52,
             (36, "binary.f32", 2) => 51,
             (37 | 38, "binary.i32", 2) => op - 1,

@@ -1,22 +1,26 @@
 // Opaque maps carry the paired dimensions and log2(region) in the unused
 // typed-layout fields of their bounds. A null UAV has a zero word count.
-fn dx_feedbackLABEL(uv: vec3f, dx: vec2f, dy: vec2f, bias: f32, has_level: bool, minimum: f32, state: vec4u) {
+fn dx_feedbackLABEL(uv: vec3f, dx: vec2f, dy: vec2f, bias: f32, has_level: bool, minimum: f32, state: vec4u, view: u32, resource_min: f32) {
     let map = BOUNDS;
     if map.y == 0u { return; }
     let size = vec2u(map.z & 65535u, map.z >> 16u);
     let shift = vec2u(map.w & 15u, (map.w >> 4u) & 15u);
-    let mips = (map.w >> 8u) & 15u;
+    let start_mip = view & 15u;
+    let mips = (view >> 4u) & 15u;
+    let start_layer = (view >> 8u) & 2047u;
+    let last_layer = view >> 19u;
+    if mips == 0u || resource_min > f32(mips - 1u) { return; }
     let layers = map.w >> 12u;
-    let slice = u32(clamp(round(uv.z), 0.0, f32(layers - 1u)));
+    let slice = start_layer + u32(clamp(round(uv.z), 0.0, f32(last_layer)));
     let base = slice * (map.y / layers);
     let grid = ((size - 1u) >> shift) + 1u;
     let modes = vec2u(state.y, state.y >> 3u) & vec2u(7u);
-    let extent = vec2f(size);
+    let extent = vec2f(max(size >> vec2u(start_mip), vec2u(1u)));
     let footprint = dx_sample_footprint(vec3f(dx * extent, 0.0), vec3f(dy * extent, 0.0), (state.y >> 12u) & 31u);
     let lod = select(footprint.lod + bias, bias, has_level);
-    let clamped = max(dx_sampler_lod(lod, state), minimum);
+    let clamped = max(dx_sampler_lod(lod, state), max(resource_min, minimum));
     let linear = (state.y & select(512u, 1024u, clamped <= 0.0)) != 0u;
-    let mip = round(clamp(clamped, 0.0, f32(mips - 1u)) * 256.0) / 256.0;
+    let mip = f32(start_mip) + round(clamp(clamped, 0.0, f32(mips - 1u)) * 256.0) / 256.0;
     let interpolate = (state.y & 2048u) != 0u;
     let first = u32(select(floor(mip + 0.5), floor(mip), interpolate));
     let last = select(first, u32(ceil(mip)), interpolate);

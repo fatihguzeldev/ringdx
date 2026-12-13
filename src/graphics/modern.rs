@@ -1142,6 +1142,9 @@ impl Default for ComponentMapping {
 
 #[derive(Clone, Debug)]
 pub struct TextureView {
+    /// Origin in the full resource, for sampler feedback writes.
+    pub first_mip: u32,
+    pub first_layer: u32,
     pub components: ComponentMapping,
     pub levels: Rc<[Image]>,
     pub aspect: TextureAspect,

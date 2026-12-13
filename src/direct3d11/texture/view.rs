@@ -41,6 +41,8 @@ impl ViewState {
         };
         let levels = self.levels();
         TextureView {
+            first_mip: 0,
+            first_layer: 0,
             levels: levels.clone(),
             aspect: self.aspect,
             dimension: self.dimension,

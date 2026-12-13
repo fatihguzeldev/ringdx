@@ -1,6 +1,6 @@
 use super::{Registers, StorageKind, compute, source_bits};
 use crate::shaders::dxbc::{
-    SamplerUse,
+    SamplerUse, TEXTURE_FEEDBACK_OFFSET, TEXTURE_VIEW_OFFSET, TextureUse,
     tokens::{
         Storage,
         feedback::{FeedbackWrite, Method},
@@ -40,6 +40,11 @@ pub(super) fn emit(result: &mut String, write: &FeedbackWrite, registers: Regist
         || "-3.402823e38".to_owned(),
         |src| format!("{}.x", value(src)),
     );
+    let slot = registers.stage.resources().sampled_metadata_lane() * TextureUse::SLOTS
+        + write.texture as usize;
+    let word = |offset: usize| format!("dx_load_alpha[{}][{}]", offset + slot / 4, slot % 4);
+    let view = word(TEXTURE_FEEDBACK_OFFSET);
+    let resource_min = word(TEXTURE_VIEW_OFFSET);
     let explicit = matches!(write.method, Method::Level(_));
-    writeln!(result,"dx_feedback{binding}({coords}, {dx}, {dy}, {level}, {explicit}, {minimum}, dx_sampler_settings{sampler});").unwrap();
+    writeln!(result,"dx_feedback{binding}({coords}, {dx}, {dy}, {level}, {explicit}, {minimum}, dx_sampler_settings{sampler}, {view}, bitcast<f32>({resource_min}));").unwrap();
 }

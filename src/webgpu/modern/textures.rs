@@ -17,9 +17,9 @@ use crate::{
     shaders::dxbc::{
         ComputeShader, HULL_SAMPLED_BASE, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair,
         SampledResources, SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
-        TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET,
-        TEXTURE_RASTER_OFFSET, TEXTURE_VIEW_OFFSET, TextureUse, native_sampled_binding,
-        raster_srv_binding, texture_metadata_vectors,
+        TEXTURE_FEEDBACK_OFFSET, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
+        TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET, TEXTURE_VIEW_OFFSET, TextureUse,
+        native_sampled_binding, raster_srv_binding, texture_metadata_vectors,
     },
 };
 use std::{
@@ -1130,6 +1130,8 @@ struct View {
     srgb: bool,
     aspect: TextureAspect,
     min_lod: f32,
+    first_mip: u32,
+    first_layer: u32,
     components: ComponentMapping,
 }
 
@@ -1224,6 +1226,8 @@ impl Bindings {
                             && old.srgb == new.srgb
                             && old.aspect == new.aspect
                             && old.min_lod == new.resource_min_lod
+                            && old.first_mip == new.first_mip
+                            && old.first_layer == new.first_layer
                             && old.components == new.components
                             && old
                                 .revisions
@@ -1699,6 +1703,8 @@ impl Renderer {
                     srgb: view.srgb,
                     aspect: view.aspect,
                     min_lod: view.resource_min_lod,
+                    first_mip: view.first_mip,
+                    first_layer: view.first_layer,
                     components: view.components,
                     tile_revision: view
                         .levels
@@ -1723,6 +1729,13 @@ impl Renderer {
                     } else {
                         view.resource_min_lod.to_bits()
                     };
+                if binding.feedback_uavs != 0 {
+                    // D3D12 Texture2D has at most 15 levels and 2048 array layers.
+                    let layers = view.depth_or_array_layers;
+                    let levels = view.levels.len() as u32 / layers;
+                    load_defaults[TEXTURE_FEEDBACK_OFFSET + view_slot / 4][view_slot % 4] =
+                        view.first_mip | levels << 4 | view.first_layer << 8 | (layers - 1) << 19;
+                }
                 // Pack two mappings per word. Zero-initialized (null) slots
                 // retain their zero result rather than applying forced channels.
                 if binding.mapped_components {

@@ -1030,6 +1030,8 @@ impl Renderer {
             (Rc::from([source.clone()]), 1)
         };
         let view = TextureView {
+            first_mip: 0,
+            first_layer: 0,
             levels,
             dimension: TextureDimension::D2Array,
             aspect: TextureAspect::Color,

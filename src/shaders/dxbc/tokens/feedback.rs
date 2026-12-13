@@ -16,6 +16,7 @@ pub(in crate::shaders::dxbc) enum Method {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::shaders::dxbc) struct FeedbackWrite {
     pub storage: StorageUse,
+    pub texture: u32,
     pub sampler: u32,
     pub uv: Source,
     pub method: Method,
@@ -99,6 +100,7 @@ impl Target {
         };
         Ok(FeedbackWrite {
             storage: self.storage,
+            texture: self.texture,
             sampler: self.sampler,
             uv,
             method,

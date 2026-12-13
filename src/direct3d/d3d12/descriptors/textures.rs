@@ -28,6 +28,8 @@ impl ShaderTable {
         planes: Rc<[Rc<Color>]>,
     ) -> Result<()> {
         let view = TextureView {
+            first_mip: range.mip,
+            first_layer: range.layer,
             levels: planes.iter().map(|p| p.image.clone()).collect(),
             aspect: range.aspect,
             dimension: range.dimension,

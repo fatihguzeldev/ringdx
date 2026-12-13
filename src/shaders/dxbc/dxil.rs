@@ -424,6 +424,8 @@ mod tests {
     fn mesh_payload_crosses_a_single_parent_group_barrier() {
         let ms = MeshShader::parse(fixture!("payload.ms")).unwrap();
         let parent = Amplification::parse(fixture!("payload.as"), ms.payload_bytes).unwrap();
+        assert!(!ms.compute.writes_mesh_uavs(&ms.resources));
+        assert!(!parent.compute.writes_mesh_uavs(&parent.resources));
         assert_eq!(ms.payload_bytes, 8);
         assert_eq!(parent.stride, 32);
         assert_eq!(parent.capacity([2, 1, 1]), 2);
@@ -456,6 +458,7 @@ mod tests {
     #[test]
     fn mesh_fanout_from_a_gpu_buffer_keeps_parent_writes() {
         let parent = Amplification::parse(fixture!("fanout.as"), 8).unwrap();
+        assert!(parent.compute.writes_mesh_uavs(&parent.resources));
         assert_eq!(parent.indirect_capacity(), None);
         assert_eq!(parent.capacity([2, 1, 1]), 65535);
         assert_eq!(parent.resources.len(), 2);
@@ -466,6 +469,7 @@ mod tests {
     fn mesh_resource_locations_survive_internal_register_allocation() {
         use crate::shaders::dxbc::BindingFile::*;
         let mesh = MeshShader::parse(fixture!("buffers.ms")).unwrap();
+        assert!(mesh.compute.writes_mesh_uavs(&mesh.resources));
         let locations = mesh
             .resources
             .iter()
@@ -477,6 +481,7 @@ mod tests {
         );
         assert_eq!(mesh.compute.storage_buffers().len(), 5);
         let parent = Amplification::parse(fixture!("buffers.as"), 8).unwrap();
+        assert!(!parent.compute.writes_mesh_uavs(&parent.resources));
         assert_eq!(parent.indirect_capacity(), Some(2));
         assert_eq!(parent.resources.len(), 2);
         assert_eq!(parent.resources[0].size, 4);
@@ -489,6 +494,7 @@ mod tests {
     fn mesh_typed_buffers_require_views_and_keep_separate_component_types() {
         use crate::shaders::dxbc::BindingFile::*;
         let mesh = MeshShader::parse(fixture!("typed.ms")).unwrap();
+        assert!(mesh.compute.writes_mesh_uavs(&mesh.resources));
         let bindings = mesh
             .resources
             .iter()

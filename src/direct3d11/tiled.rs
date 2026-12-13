@@ -506,43 +506,14 @@ impl ImmediateContext {
                 }
                 let memory = check_tiled_resource(&self.0, resource)?;
                 let tiles = indices(&memory, *start, *region, false)?;
-                let linear = &buffer.1.memory;
-                let zero = BufferMemory::zeroed(TILE_BYTES);
-                let mut copies = Vec::new();
-                copies
-                    .try_reserve_exact(tiles.len())
-                    .map_err(|_| Error::OUT_OF_MEMORY)?;
-                for (index, tile) in tiles.enumerate() {
-                    let offset = u32::try_from(*buffer_offset + tile_bytes(index)?)
-                        .map_err(|_| Error::INVALID_ARGUMENT)?;
-                    let accesses = memory.accesses(tile);
-                    copies
-                        .try_reserve(accesses.len())
-                        .map_err(|_| Error::OUT_OF_MEMORY)?;
-                    for access in accesses {
-                        let ((source, source_offset), (destination, destination_offset)) =
-                            match direction {
-                                TileCopyDirection::BufferToTiles => {
-                                    let Some(page) = access.memory else {
-                                        continue;
-                                    };
-                                    ((linear.clone(), offset), (page, 0))
-                                }
-                                TileCopyDirection::TilesToBuffer => (
-                                    (access.memory.unwrap_or_else(|| zero.clone()), 0),
-                                    (linear.clone(), offset),
-                                ),
-                            };
-                        copies.push(TileBufferCopy {
-                            source,
-                            source_offset,
-                            destination,
-                            destination_offset,
-                            size: TILE_BYTES,
-                            predicates: access.predicates,
-                        });
-                    }
-                }
+                let copies = memory
+                    .copies(
+                        tiles,
+                        &buffer.1.memory,
+                        *buffer_offset,
+                        *direction == TileCopyDirection::BufferToTiles,
+                    )
+                    .map_err(|e| self.0.render_error(e))?;
                 renderer
                     .copy_tile_buffers(&copies, predicate.as_ref())
                     .map_err(|e| self.0.render_error(e))?;

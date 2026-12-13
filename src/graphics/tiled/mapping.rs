@@ -1,4 +1,4 @@
-use super::{TILE_BYTES, TileIndices, TileLayout};
+use super::{TILE_BYTES, TileBufferCopy, TileIndices, TileLayout};
 use crate::graphics::{
     RenderError,
     modern::{BufferMemory, Predicate, WeakBufferMemory},
@@ -475,12 +475,59 @@ impl TileMemory {
         binding.memory
     }
 
-    pub(crate) fn update(
+    /// Resolve at execution, after queue-ordered remapping. A null page
+    /// reads as zero and has no write destination.
+    pub(crate) fn copies(
         &self,
+        tiles: TileIndices,
+        linear: &BufferMemory,
+        offset: u64,
+        to_tiles: bool,
+    ) -> Result<Vec<TileBufferCopy>, RenderError> {
+        let offset = u32::try_from(offset).map_err(|_| RenderError::InvalidCall)?;
+        if offset > linear.size() || tiles.len() > ((linear.size() - offset) / TILE_BYTES) as usize
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let mut zero = None;
+        let mut copies = Vec::new();
+        copies
+            .try_reserve_exact(tiles.len())
+            .map_err(|_| RenderError::OutOfMemory)?;
+        for (index, tile) in tiles.enumerate() {
+            let offset = offset + index as u32 * TILE_BYTES;
+            let accesses = self.accesses(tile);
+            copies
+                .try_reserve(accesses.len())
+                .map_err(|_| RenderError::OutOfMemory)?;
+            for access in accesses {
+                let ((source, source_offset), (destination, destination_offset)) = if to_tiles {
+                    let Some(page) = access.memory else { continue };
+                    ((linear.clone(), offset), (page, 0))
+                } else {
+                    let page = access.memory.unwrap_or_else(|| {
+                        zero.get_or_insert_with(|| BufferMemory::zeroed(TILE_BYTES))
+                            .clone()
+                    });
+                    ((page, 0), (linear.clone(), offset))
+                };
+                copies.push(TileBufferCopy {
+                    source,
+                    source_offset,
+                    destination,
+                    destination_offset,
+                    size: TILE_BYTES,
+                    predicates: access.predicates,
+                });
+            }
+        }
+        Ok(copies)
+    }
+
+    pub(crate) fn validate_update(
         pool: Option<&TilePool>,
-        regions: Vec<TileIndices>,
+        regions: &[TileIndices],
         ranges: &[TileRange],
-        predicate: Option<&Predicate>,
     ) -> Result<(), RenderError> {
         let total = regions
             .iter()
@@ -501,6 +548,17 @@ impl TileMemory {
                 return Err(RenderError::InvalidCall);
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn update(
+        &self,
+        pool: Option<&TilePool>,
+        regions: Vec<TileIndices>,
+        ranges: &[TileRange],
+        predicate: Option<&Predicate>,
+    ) -> Result<(), RenderError> {
+        Self::validate_update(pool, &regions, ranges)?;
         let mut updates = HashMap::new();
         let mut tiles = regions.into_iter().flatten();
         let mapped = self.0.mappings.borrow();

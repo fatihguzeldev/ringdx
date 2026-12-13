@@ -162,7 +162,7 @@ mod tests {
         let mut link = RegisterLink::default();
         let (tokens, compact) = link.shader(code, &lookup).unwrap();
         let shader = ComputeShader::parse_with_bindings(&tokens, compact.binding_model()).unwrap();
-        assert!(link.wider().unwrap().layer_open_textures);
+        assert!(link.wider().unwrap().pack_srvs);
         assert_eq!(shader.textures().len(), 127);
         assert_eq!(shader.samplers().len(), 1);
         assert_eq!(compact.sampler_array(0).unwrap().1, 2048);

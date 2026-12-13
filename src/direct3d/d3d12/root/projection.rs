@@ -11,13 +11,21 @@ impl Pipeline {
         let mut layout = Some(dxbc::RegisterLink::default());
         let mut compile_next = || {
             while let Some(mut candidate) = layout.take() {
-                let result = link(&mut candidate);
-                layout = candidate.wider();
-                // A compact selector switch can exceed the shader budget.
-                // Only unsupported layouts may be skipped. Invalid guest
-                // input and allocation failures still abort PSO creation.
-                if !matches!(result, Err(Error::UNSUPPORTED)) {
-                    return result.map(Some);
+                match link(&mut candidate) {
+                    Ok(pipeline) => {
+                        // A finite layout has no live extent guard that
+                        // could select another variant at submission.
+                        layout = candidate.wider().filter(|_| {
+                            pipeline.inputs.iter().any(|input| {
+                                matches!(input.projection, Some(heap::Projection::Tail(_)))
+                            })
+                        });
+                        return Ok(Some(pipeline));
+                    }
+                    // A compact selector switch can exceed the shader budget.
+                    // Invalid input and allocation errors must still abort.
+                    Err(Error::UNSUPPORTED) => layout = candidate.wider(),
+                    Err(error) => return Err(error),
                 }
             }
             Ok(None)

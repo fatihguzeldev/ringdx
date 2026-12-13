@@ -915,15 +915,48 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
 }
 
+fn sampled_root(textures: u32, samplers: u32) -> Rc<super::super::Signature> {
+    use super::super::Signature;
+    #[rustfmt::skip]
+    let words = [
+        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104,
+        0, textures, 17, 5, 0, 3, samplers, 3, 6, 0,
+    ];
+    Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap())
+}
+
+#[test]
+fn full_finite_texture_bank_still_allows_independent_sampler_growth() {
+    use super::super::Pipeline;
+    let device = device(&Gpu::default());
+    let code = include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil");
+    for samplers in [2048, u32::MAX] {
+        let pipeline = Pipeline::new(&device, sampled_root(128, samplers), code).unwrap();
+        let wide = if samplers == u32::MAX {
+            assert_eq!(pipeline.inputs.len(), 128 + 16 + 1);
+            pipeline.next_layout.as_deref().unwrap()
+        } else {
+            pipeline.as_ref()
+        };
+        assert!(
+            wide.inputs
+                .iter()
+                .any(|r| matches!(r.projection, Some(Projection::Layers { count: 128, .. })))
+        );
+        assert!(wide.inputs.iter().any(|r| matches!(r.projection, Some(Projection::Samplers { count, .. }) if count == samplers)));
+    }
+    for samplers in [16, 17] {
+        let compact = Pipeline::new(&device, sampled_root(128, samplers), code).unwrap();
+        assert_eq!(compact.inputs.len(), 128 + samplers as usize + 1);
+        assert!(compact.next_layout.is_none());
+    }
+}
+
 #[test]
 fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_states() {
-    use super::super::{Pipeline, Program, Signature, State, sampler};
+    use super::super::{Pipeline, Program, State, sampler};
     let device = device(&Gpu::default());
-    let words = [
-        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104, 0, 1_000_000, 17,
-        5, 0, 3, 2048, 3, 6, 0,
-    ];
-    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let root = sampled_root(1_000_000, 2048);
     let pipeline = Pipeline::new(
         &device,
         root.clone(),
@@ -1135,14 +1168,9 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
 
 #[test]
 fn compact_expansion_budget_does_not_reject_indexable_open_tables() {
-    use super::super::{Pipeline, Signature};
+    use super::super::Pipeline;
     let device = device(&Gpu::default());
-    #[rustfmt::skip]
-    let words = [
-        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104,
-        0, u32::MAX, 17, 5, 0, 3, u32::MAX, 3, 6, 0,
-    ];
-    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let root = sampled_root(u32::MAX, u32::MAX);
     let code = crate::test_dxbc::compute_dependent_samples();
     let pipeline = Pipeline::new(&device, root, &code).unwrap();
     assert!(
@@ -1170,14 +1198,9 @@ fn compact_expansion_budget_does_not_reject_indexable_open_tables() {
 
 #[test]
 fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
-    use super::super::{Kind, Pipeline, Signature, State, sampler};
+    use super::super::{Kind, Pipeline, State, sampler};
     let device = device(&Gpu::default());
-    #[rustfmt::skip]
-    let words = [
-        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104,
-        0, u32::MAX, 17, 5, 0, 3, u32::MAX, 3, 6, 0,
-    ];
-    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let root = sampled_root(u32::MAX, u32::MAX);
     let pipeline = Pipeline::new(
         &device,
         root.clone(),

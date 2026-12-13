@@ -58,6 +58,7 @@ impl Usage {
         let mut tails = [0u32; 4];
         let mut occupied = link.shared.occupied;
         let mut sampler_arrays = Vec::new();
+        let mut finite = Vec::new();
         for (
             &(file, id),
             &Declaration {
@@ -128,14 +129,40 @@ impl Usage {
                     textures::shape(token).is_some() && !dynamic.native_srvs.contains(&id);
                 tails[i] += 1;
             } else {
-                reserved[i] = reserved[i].saturating_add(end.saturating_sub(low) + 1);
+                let width = end.saturating_sub(low) + 1;
+                if file == File::Srv
+                    && width > 2
+                    && matches!(binding, BindingRange::Root { table_end: Some(limit), .. } if end <= limit)
+                    && !dynamic.native_srvs.contains(&id)
+                    && (arrays::is_buffer(token) || textures::shape(token).is_some())
+                {
+                    finite.push((width, id));
+                }
+                reserved[i] = reserved[i].saturating_add(width);
+            }
+        }
+        let srv = File::Srv as usize;
+        let sampler = File::Sampler as usize;
+        // Finite arrays can fill the bank before a wide sampler gets its
+        // metadata slot. On the wide layout, pack the fewest eligible ranges
+        // needed to fit. Each packed range costs two SRVs.
+        let mut needed = reserved[srv].saturating_add(tails[srv] + sampler_arrays.len() as u32);
+        if needed > File::Srv.limit() as u32 {
+            finite.sort_unstable();
+            for (width, id) in finite.into_iter().rev() {
+                dynamic.finite_srvs.insert(id);
+                if dynamic.pack_srvs {
+                    reserved[srv] -= width - 2;
+                }
+                needed -= width - 2;
+                if needed <= File::Srv.limit() as u32 {
+                    break;
+                }
             }
         }
         // Two open ranges retain the compact 128 x 16 fallback. A finite
         // wide sampler would multiply every projected texture by up to 2048
         // cases, so reserve its metadata before dividing the texture bank.
-        let srv = File::Srv as usize;
-        let sampler = File::Sampler as usize;
         for (id, count) in sampler_arrays {
             if (tails[srv] == 0
                 || dynamic.open_textures && (count.is_some() || link.shared.index_open_samplers))

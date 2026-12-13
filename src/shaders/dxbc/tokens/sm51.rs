@@ -97,10 +97,10 @@ pub(crate) struct RegisterLink {
     uavs: BTreeMap<(u32, u32, u32), u32>,
     occupied: u64,
     fixed_legacy: bool,
-    open_textures: bool,
+    can_pack_srvs: bool,
     open_samplers: bool,
     index_open_samplers: bool,
-    layer_open_textures: bool,
+    pack_srvs: bool,
 }
 
 pub(crate) enum BindingRange {
@@ -215,7 +215,7 @@ impl RegisterLink {
     /// Track candidates before emitting instructions so the next layout is
     /// available even when selector expansion exceeds the program budget.
     pub(crate) fn wider(&self) -> Option<Self> {
-        if !self.open_textures || self.layer_open_textures {
+        if !self.can_pack_srvs || self.pack_srvs {
             return None;
         }
         if self.open_samplers && !self.index_open_samplers {
@@ -228,11 +228,11 @@ impl RegisterLink {
         }
     }
 
-    /// The compact projection preserves unrelated views in open texture
-    /// ranges. Only select the layered form once a live table outgrows it.
+    /// Pack large ranges and any finite ranges that would exhaust the
+    /// register file. Keep other finite views individually addressable.
     pub(crate) fn layered() -> Self {
         Self {
-            layer_open_textures: true,
+            pack_srvs: true,
             ..Default::default()
         }
     }
@@ -328,7 +328,8 @@ struct Dynamic {
     native_srvs: BTreeSet<u32>,
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
-    layer_open_textures: bool,
+    finite_srvs: BTreeSet<u32>,
+    pack_srvs: bool,
     open_textures: bool,
     widths: [u32; 4],
 }
@@ -337,20 +338,22 @@ impl Dynamic {
     fn pack_srv(&self, token: u32, id: u32, low: u32, high: u32) -> bool {
         // If both the root and the shader leave the width open, the live
         // table can still be a small set of unrelated textures. Preserve its
-        // per-view bindings. Only a known large range needs a layered view.
+        // per-view bindings while the compact projection still fits.
         if !(arrays::is_buffer(token)
-            || textures::shape(token).is_some() && (high != u32::MAX || self.layer_open_textures))
+            || textures::shape(token).is_some() && (high != u32::MAX || self.pack_srvs))
         {
             return false;
         }
-        (high == u32::MAX || high.saturating_sub(low) >= File::Srv.limit() as u32)
+        (high == u32::MAX
+            || high.saturating_sub(low) >= File::Srv.limit() as u32
+            || self.pack_srvs && self.finite_srvs.contains(&id))
             && !self.native_srvs.contains(&id)
     }
 }
 
 fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dynamic, ShaderError> {
     let mut dynamic = Dynamic {
-        layer_open_textures: link.shared.layer_open_textures,
+        pack_srvs: link.shared.pack_srvs,
         ..Dynamic::default()
     };
     if !words
@@ -438,8 +441,9 @@ fn lower_linked(
         ));
     }
     let dynamic = dynamic_ids(words, offset, link)?;
-    link.shared.open_textures |= dynamic.open_textures;
-    link.shared.open_samplers |= dynamic.widths[File::Sampler as usize] != 0;
+    link.shared.can_pack_srvs |= dynamic.open_textures || !dynamic.finite_srvs.is_empty();
+    link.shared.open_samplers |=
+        dynamic.open_textures && dynamic.widths[File::Sampler as usize] != 0;
     let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();

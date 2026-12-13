@@ -326,7 +326,8 @@ fn writes_before_raster(draw: &Draw<'_>) -> bool {
 }
 
 pub(in crate::webgpu) fn requires_primitive_order(draw: &Draw<'_>) -> bool {
-    writes_before_raster(draw)
+    draw.pipeline.software.as_ref().is_some_and(|s| s.mesh.is_some())
+        || writes_before_raster(draw)
         // ROV visibility follows primitive submission order across attachment slices.
         || draw.pipeline.selects_target_layer()
             && draw.render_layers.layer_count() > 1
@@ -848,6 +849,12 @@ fn software_select_layer(row: u32) {}"
                 resident_source = Some(source);
                 fragment
             }
+            Some(pixel) if let Some(mesh) = &stages.mesh => mesh.fragment(
+                pixel,
+                inline_vertex.ok_or(RenderError::Unsupported)?,
+                [key.buffer_arena[0], key.buffer_arena[1]],
+                key.packed_constants,
+            ),
             Some(pixel) => pixel
                 .software_fragment_source_with_vertex(
                     key.buffer_arena[1],
@@ -1175,7 +1182,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             )
             .unwrap();
             if key.ordered_vertices {
-                let lanes = ordered_raster_lanes(draw, ordered_atomics);
+                let lanes = stages.mesh.as_ref().map_or_else(
+                    || ordered_raster_lanes(draw, ordered_atomics),
+                    |mesh| mesh.lanes(),
+                );
                 writeln!(
                     fragment,
                     "const SOFTWARE_ORDERED_STATISTICS = {};",
@@ -1194,7 +1204,12 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 writeln!(fragment,
                     "const ORDERED_RASTER_LANES = {lanes}u;\nfn software_begin_ordered(lane: u32) {{ software_begin_workgroup(lane); {workspace} }}",
                 ).unwrap();
-                if key.inline_vertex.is_some_and(|mode| {
+                if stages.mesh.is_some() {
+                    concat!(
+                        include_str!("../mesh_grid.wgsl"),
+                        include_str!("draw/ordered_mesh.wgsl")
+                    )
+                } else if key.inline_vertex.is_some_and(|mode| {
                     matches!(
                         mode,
                         inline::Mode::Geometry { .. } | inline::Mode::Tessellation { .. }
@@ -2163,6 +2178,11 @@ impl Renderer {
             && inline::direct_buffers_fit(draw, self.limits.max_storage_buffer_binding_size)
         {
             return Some(direct);
+        }
+        // The resident mesh input is an AS payload with its own byte stride,
+        // never a vertex arena. Its parent window already fits one binding.
+        if draw.pipeline.software.as_ref()?.mesh.is_some() {
+            return None;
         }
         let linear = mode(Some(InlineArenaMode::Buffer));
         let arena = self

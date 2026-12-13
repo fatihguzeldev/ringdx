@@ -644,6 +644,7 @@ impl ConstantBuffer {
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Debug)]
 pub(crate) struct SoftwareStages {
+    pub mesh: Option<crate::shaders::dxbc::ResidentMesh>,
     pub vertex: SoftwareVertex,
     pub pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
     pub clips_or_culls: bool,
@@ -668,6 +669,7 @@ impl SoftwareStages {
             clips_or_culls |= output.system_value.is_clip_or_cull();
         }
         Self {
+            mesh: None,
             vertex,
             pixel,
             clips_or_culls,

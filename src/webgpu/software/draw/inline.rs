@@ -485,7 +485,16 @@ pub(super) fn passthrough_geometry<'a>(
 
 pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
     use crate::graphics::modern::{Adjacency, InputTopology};
-    let mut source = fetch_source(draw, shader, mode);
+    let mut source = if draw
+        .pipeline
+        .software
+        .as_ref()
+        .is_some_and(|s| s.mesh.is_some())
+    {
+        mesh_inputs(shader)
+    } else {
+        fetch_source(draw, shader, mode)
+    };
     let [width, step, flags] =
         match passthrough_geometry(draw).map(|geometry| geometry.pipeline.topology) {
             Some(InputTopology::Adjacency(Adjacency::LineList)) => [4, 4, 4],
@@ -503,6 +512,29 @@ const SOFTWARE_ADJACENCY_FLAGS = {flags}u;"
     .unwrap();
     source.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     source.push_str(include_str!("inline_vertices.wgsl"));
+    source
+}
+
+// The only stream is the amplification output. Vertex and index words
+// are owned by the workgroup and are reused after each child retires.
+fn mesh_inputs(shader: &Shader) -> String {
+    let mut source = format!("
+@group(0) @binding(5) var<uniform> inline_metadata: array<vec4u, 1>;
+@group(0) @binding({STREAM_BINDING}) var<storage, read> mesh_parents: array<u32>;
+fn mesh_parent_word(word: u32) -> u32 {{ return mesh_parents[(inline_metadata[0].x >> 2u) + word]; }}
+const SOFTWARE_INLINE_INDEXED = true;
+const SOFTWARE_INLINE_STRIP = false;
+fn inline_index(row: u32) -> u32 {{ return mesh_indices[row]; }}
+fn inline_is_cut(raw: u32) -> bool {{ return false; }}
+fn software_inline_vertex(raw: u32, instance: u32) -> array<vec4u, 32> {{
+    var values: array<vec4u, 32>;
+    let base = raw * MESH_VERTEX_WORDS;
+");
+    for input in shader.inputs() {
+        let slot = input.location;
+        writeln!(source, "for (var i = 0u; i < 4u; i++) {{ values[{slot}][i] = mesh_vertices[base + {slot}u * 4u + i]; }}").unwrap();
+    }
+    source.push_str("return dx_software_vertex(values);\n}\n");
     source
 }
 

@@ -804,3 +804,117 @@ fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_sta
         Err(Error::INVALID_ARGUMENT)
     ));
 }
+
+#[test]
+fn open_textures_reselect_after_volatile_growth_and_shrink() {
+    use super::super::{Kind, Pipeline, Signature, State};
+    use crate::{
+        direct3d::d3d12::{OutputState, ShaderSet},
+        graphics::{
+            modern::{InputTopology, LineRasterization, Sampling},
+            programmable::Assembly,
+        },
+    };
+    let device = device(&Gpu::default());
+    #[rustfmt::skip]
+    let words = [
+        1u32, 2, 24, 0, 0, 0, 0, 0, 48, 4, 0, 56, 1, 64, 0, 0, 0, u32::MAX, 17, 5, 2,
+    ];
+    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let pso = Pipeline::new(
+        &device,
+        root.clone(),
+        include_bytes!("../../../../../tests/support/dxil/large_textures.cs.dxil"),
+    )
+    .unwrap();
+    let (vs, ps) = crate::test_dxbc::graphics_open_textures();
+    let graphics = Pipeline::link_graphics(
+        &device,
+        root.clone(),
+        ShaderSet {
+            vertex: &vs,
+            pixel: &ps,
+            ..Default::default()
+        },
+        InputTopology::Regular(Assembly::Triangles),
+        &[],
+        OutputState {
+            strip_cut: None,
+            formats: vec![PixelFormat::Abgr8888],
+            depth: None,
+            sampling: Sampling::SINGLE,
+            raster: Default::default(),
+            outputs: Default::default(),
+            alpha_to_coverage: false,
+            bias_slope: 0.,
+            bias_clamp: 0.,
+            depth_clip: true,
+            front_ccw: false,
+            lines: LineRasterization::Aliased,
+        },
+    )
+    .unwrap();
+    let super::super::Program::Graphics(wide) = &graphics.layered.as_ref().unwrap().program else {
+        panic!()
+    };
+    let module = naga::front::wgsl::parse_str(wide.pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+    let heap = Heap::new(false, 132, None).unwrap();
+    let output = device
+        .create_buffer(HeapType::Default, 32, ResourceState::COMMON)
+        .unwrap();
+    let mut state = State::default();
+    state.graphics.signature(Some(root.clone()));
+    state.compute.signature(Some(root));
+    state
+        .set_heaps(QueueType::Direct, [Some(heap.clone()), None])
+        .unwrap();
+    state.table(true, 0, heap.clone(), false, 1).unwrap();
+    state.table(false, 0, heap.clone(), false, 1).unwrap();
+    state
+        .compute
+        .descriptor(&device, 1, Kind::Uav, output.gpu_virtual_address())
+        .unwrap();
+    let table = pso.compute_table(&state.compute).unwrap();
+    let draw = graphics.graphics_table(&state.graphics).unwrap();
+    drop(state);
+    let make = |width| {
+        device
+            .create_texture_2d(
+                [width, 1],
+                PixelFormat::Abgr8888,
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    };
+    let first = make(1);
+    let other = make(2);
+    let a = Rc::new(Descriptor::texture(&first, false).unwrap());
+    let b = Rc::new(Descriptor::texture(&other, false).unwrap());
+    // Table base 1 plus range offset 2 leaves exactly 128 ordinary views.
+    heap.write(3, a.clone()).unwrap();
+    heap.write(130, b.clone()).unwrap();
+    assert!(!table.exceeds_projection());
+    table.capture(&device).unwrap();
+    draw.capture(&device).unwrap();
+    heap.write(131, a.clone()).unwrap();
+    assert!(table.exceeds_projection());
+    assert!(matches!(table.capture(&device), Err(Error::UNSUPPORTED)));
+    assert!(matches!(draw.capture(&device), Err(Error::UNSUPPORTED)));
+    heap.write(130, a).unwrap();
+    table.capture(&device).unwrap();
+    draw.capture(&device).unwrap();
+    heap.write(131, Rc::new(Descriptor::constant(None).unwrap()))
+        .unwrap();
+    heap.write(130, b).unwrap();
+    assert!(!table.exceeds_projection());
+    table.capture(&device).unwrap();
+    draw.capture(&device).unwrap();
+}

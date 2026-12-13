@@ -610,8 +610,25 @@ impl TileMemory {
         &self.0.layout
     }
 
+    // A cached view has one revision pair. Use it only when it describes
+    // every tiled layer in the immutable view, including aliased pools.
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub(crate) fn binding_revision(&self) -> Option<[u64; 2]> {
+    pub(crate) fn shared_binding_revision<'a>(
+        mut layers: impl Iterator<Item = &'a Self>,
+    ) -> Option<[u64; 2]> {
+        let Some(first) = layers.next() else {
+            return Some([0; 2]);
+        };
+        let revision = first.binding_revision()?;
+        layers
+            .all(|memory| {
+                Rc::ptr_eq(&memory.0, &first.0) || memory.binding_revision() == Some(revision)
+            })
+            .then_some(revision)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn binding_revision(&self) -> Option<[u64; 2]> {
         let mappings = self.0.mappings.borrow();
         let pool = if let Some(PoolBinding::Value(pool)) = &mappings.pool {
             pool.0.revision.get()
@@ -1284,6 +1301,34 @@ mod tests {
         assert!(dest.page(0).is_none());
         assert_eq!(dest.page(1).unwrap().id(), b.page(0).unwrap().bytes.id());
     }
+    #[test]
+    fn packed_view_drops_its_cached_revision_when_a_later_pool_changes() {
+        let [a, b] = [(); 2].map(|_| {
+            let memory = TileMemory::new(TileLayout::buffer(TILE_BYTES).unwrap());
+            let pool = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+            memory
+                .update(
+                    Some(&pool),
+                    vec![linear(&memory, 0, 1)],
+                    &[TileRange {
+                        count: 1,
+                        kind: TileRangeKind::Reuse { tile: 0 },
+                    }],
+                    None,
+                )
+                .unwrap();
+            memory
+        });
+        let revision =
+            |layers: [&TileMemory; 2]| TileMemory::shared_binding_revision(layers.into_iter());
+        let before = revision([&a, &b]).unwrap();
+        b.page(0).unwrap().mark_gpu_write();
+        assert_eq!(revision([&a, &b]), None);
+        assert_eq!(revision([&b, &a]), None);
+        assert_eq!(revision([&a, &a]), Some(before));
+        assert_ne!(revision([&b, &b]), Some(before));
+    }
+
     #[test]
     fn shared_physical_writes_invalidate_every_uniform_mapping() {
         let pool = TilePool::new(u64::from(TILE_BYTES)).unwrap();

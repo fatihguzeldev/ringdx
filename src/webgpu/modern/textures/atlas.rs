@@ -4,7 +4,7 @@ use crate::{
         modern::{
             SamplerReduction, TextureAspect, TextureComponent, TextureDimension, TextureView,
         },
-        tiled::{TILE_BYTES, TileAccesses},
+        tiled::{TILE_BYTES, TileAccesses, TileMemory},
     },
     shaders::dxbc::{
         SAMPLED_ATLAS_COMPRESSED_COUNT, SAMPLED_ATLAS_COMPRESSED_FIRST,
@@ -63,13 +63,17 @@ fn bank_binding(bank: usize) -> u32 {
     SAMPLED_ATLAS_COMPRESSED_FIRST + bank as u32
 }
 
-fn is_tiled(view: &TextureView) -> bool {
+fn tiled_layers(view: &TextureView) -> impl Iterator<Item = &TileMemory> {
     // Packed SRVs can mix dense and reserved resources. Their planes are
     // mip-major, so the first mip covers every independently backed layer.
     view.levels
         .iter()
         .take(view.depth_or_array_layers as usize)
-        .any(|image| image.tiled_resource().is_some())
+        .filter_map(|image| image.tiled_resource().map(|tile| &tile.memory))
+}
+
+fn is_tiled(view: &TextureView) -> bool {
+    tiled_layers(view).next().is_some()
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -91,6 +95,13 @@ fn retained_slot(binding: u32) -> usize {
 }
 
 impl Mode {
+    pub(super) fn tile_revision(self, view: &TextureView) -> Option<[u64; 2]> {
+        if !self.sparse {
+            return Some([0; 2]);
+        }
+        TileMemory::shared_binding_revision(tiled_layers(view))
+    }
+
     pub(in crate::webgpu) fn with_tiled_buffers(mut self, used: bool) -> Self {
         self.tiled_buffers = used;
         self

@@ -1213,14 +1213,9 @@ impl Bindings {
                 .all(|(old, binding)| match (old, view(*binding)) {
                     (None, None) => true,
                     (Some(old), Some(new)) => {
-                        new.levels
-                            .first()
-                            .and_then(Image::tiled_resource)
-                            .is_none_or(|tile| {
-                                old.tile_revision.is_some()
-                                    && old.tile_revision == tile.memory.binding_revision()
-                            })
-                            && std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                        std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                            && old.tile_revision.is_some()
+                            && old.tile_revision == program.atlas.tile_revision(new)
                             && old.depth == new.depth_or_array_layers
                             && old.dimension == new.dimension
                             && old.srgb == new.srgb
@@ -1706,11 +1701,7 @@ impl Renderer {
                     first_mip: view.first_mip,
                     first_layer: view.first_layer,
                     components: view.components,
-                    tile_revision: view
-                        .levels
-                        .first()
-                        .and_then(Image::tiled_resource)
-                        .and_then(|tile| tile.memory.binding_revision()),
+                    tile_revision: program.atlas.tile_revision(view),
                     revisions: view
                         .levels
                         .iter()

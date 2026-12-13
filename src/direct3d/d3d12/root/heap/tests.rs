@@ -185,7 +185,7 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
 }
 
 #[test]
-fn indexed_typed_views_preserve_packed_formats_and_reject_incompatible_payloads() {
+fn indexed_typed_views_promote_only_differing_live_formats_or_mappings() {
     use crate::shaders::dxbc::{BindingRange, RegisterLink};
     let device = device(&Gpu::default());
     let shader =
@@ -282,15 +282,53 @@ fn indexed_typed_views_preserve_packed_formats_and_reject_incompatible_payloads(
     )
     .unwrap();
     heap.write(128, Rc::new(identity)).unwrap();
-    assert!(matches!(
-        ShaderTable::snapshot(&table),
-        Err(Error::UNSUPPORTED)
-    ));
+    let mixed = |second_layout: u32| {
+        let views = ShaderTable::snapshot(&table).unwrap();
+        let payload = views.reads[1].as_ref().unwrap();
+        assert_eq!(payload.components, ComponentMapping::default());
+        assert_eq!(payload.typed_format, Some(TypedFormat::R8Uint));
+        let metadata = views.reads[0].as_ref().unwrap();
+        assert_eq!(metadata.size, 130 * 12);
+        assert_eq!(metadata.typed_format, Some(TypedFormat::Rgb32Uint));
+        let rows = metadata.buffer.cpu_contents().unwrap();
+        assert_eq!(
+            &rows[..12],
+            [0u32, 1, 0x0c09_4082].map(u32::to_le_bytes).as_flattened()
+        );
+        assert!(rows[12..128 * 12].iter().all(|&x| x == 0));
+        assert_eq!(
+            &rows[128 * 12..129 * 12],
+            [4u32, 2, second_layout]
+                .map(u32::to_le_bytes)
+                .as_flattened()
+        );
+        assert_eq!(&rows[129 * 12..], &[0; 12]);
+    };
+    mixed(0x4082);
     set(128, Some(&a), TypedFormat::Rg16Uint, 0, 2);
-    assert!(matches!(
-        ShaderTable::snapshot(&table),
-        Err(Error::UNSUPPORTED)
-    ));
+    mixed(0x0c09_4104);
+    set(0, Some(&a), TypedFormat::R32Uint, 2, 1);
+    let one = ShaderTable::snapshot(&table).unwrap();
+    let view = one.reads[1].as_ref().unwrap();
+    assert_eq!(view.buffer.id(), a.memory().id());
+    assert_eq!((view.offset, view.size), (0, 12));
+    let metadata = one.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(
+        &metadata[..12],
+        [8u32, 1, 0x0c09_2204].map(u32::to_le_bytes).as_flattened()
+    );
+    set(128, Some(&a), TypedFormat::R32Uint, 1, 1);
+    let same = ShaderTable::snapshot(&table).unwrap();
+    assert_eq!(same.reads[0].as_ref().unwrap().size, 130 * 8);
+    assert_eq!(
+        same.reads[1].as_ref().unwrap().typed_format,
+        Some(TypedFormat::R32Uint)
+    );
     set(128, Some(&a), TypedFormat::Rg16Sint, 0, 2);
     assert!(matches!(
         ShaderTable::snapshot(&table),

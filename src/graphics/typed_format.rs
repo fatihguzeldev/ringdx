@@ -75,6 +75,10 @@ pub(crate) struct BufferTexel {
 }
 
 impl BufferTexel {
+    pub(crate) fn buffer_layout(self, stride: u32) -> u32 {
+        stride | self.lane_bytes << 7 | (self.encoding as u32) << 10
+    }
+
     pub(crate) fn writable(self) -> bool {
         match self.encoding {
             BufferEncoding::BgraUnorm => false,

@@ -1543,10 +1543,7 @@ pub(super) fn storage_range_at_alignment(
             (base / 4) as u32,
             view.size,
             layout.lanes,
-            stride
-                | ((base % 4) as u32) << 5
-                | layout.lane_bytes << 7
-                | (layout.encoding as u32) << 10,
+            layout.buffer_layout(stride) | ((base % 4) as u32) << 5,
         ]
     } else {
         [(base / 4) as u32, view.size / 4, 0, 0]

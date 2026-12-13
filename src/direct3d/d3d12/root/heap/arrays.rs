@@ -1,9 +1,10 @@
 //! Read volatile entries once per acceptance. Each descriptor contributes
-//! (first element, count) to a GPU table, with zero count for null views.
+//! (first, count) to a GPU table, with zero count for null views. Only
+//! tables with differing live layouts add a third word per descriptor.
 use super::*;
 use crate::{
     graphics::modern::BufferMemory,
-    shaders::dxbc::{BufferArray, StorageKind},
+    shaders::dxbc::{BufferArray, ComponentType, StorageKind},
 };
 use std::collections::HashMap;
 
@@ -14,9 +15,44 @@ struct Sources {
     indices: Vec<u32>,
     format: Option<TypedFormat>,
     mapping: Option<ComponentMapping>,
+    mixed: bool,
+}
+
+// Bits 13..15 are free in the regular buffer view layout. Keep the codec
+// and channel routing at the same offsets as WebGPU's storage bounds.
+fn layout(format: Option<TypedFormat>, mapping: ComponentMapping) -> u32 {
+    let channels = u32::from(mapping.bits() ^ ComponentMapping::default().bits()) << 16;
+    let Some(format) = format else {
+        return channels;
+    };
+    let texel = format.buffer_view().unwrap();
+    channels | texel.lanes << 13 | texel.buffer_layout(format.bytes_per_pixel())
 }
 
 impl Sources {
+    // Upgrade once, in place, only after seeing a second live layout. Existing
+    // rows share the first format, so no second descriptor walk is needed.
+    fn promote(&mut self, records: &mut Vec<u8>, index: usize) -> Result<()> {
+        let len = records.len() / 8;
+        records
+            .try_reserve_exact(len * 4)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        records.resize(len * 12, 0);
+        let old = layout(self.format, self.mapping.unwrap()).to_le_bytes();
+        let scale = self.format.map_or(1, TypedFormat::bytes_per_pixel);
+        for i in (0..index).rev() {
+            let first = u32::from_le_bytes(records[i * 8..i * 8 + 4].try_into().unwrap());
+            let count = u32::from_le_bytes(records[i * 8 + 4..i * 8 + 8].try_into().unwrap());
+            let row = &mut records[i * 12..i * 12 + 12];
+            row[..4].copy_from_slice(&(first * scale).to_le_bytes());
+            row[4..8].copy_from_slice(&count.to_le_bytes());
+            row[8..].copy_from_slice(if count != 0 { &old } else { &[0; 4] });
+        }
+        self.mixed = true;
+        self.mapping = Some(ComponentMapping::default());
+        Ok(())
+    }
+
     fn add(&mut self, index: usize, len: usize, buffer: Buffer, range: Range<u32>) -> Result<()> {
         let key = buffer.gpu_virtual_address();
         let id = if self
@@ -64,7 +100,18 @@ impl Sources {
         if self.buffers.is_empty() {
             return Ok(());
         }
+        let row_size = if self.mixed { 12 } else { 8 };
         let stride = match array.kind {
+            StorageKind::Typed { component, .. } if self.mixed => {
+                // Bind a byte-addressed view of the original component class.
+                // CPU validation still checks every row's true layout.
+                self.format = Some(match component {
+                    ComponentType::Float => TypedFormat::R8Unorm,
+                    ComponentType::Sint => TypedFormat::R8Sint,
+                    ComponentType::Uint => TypedFormat::R8Uint,
+                });
+                1
+            }
             StorageKind::Raw => 4,
             StorageKind::Structured { stride } => stride,
             StorageKind::Typed { .. } => self
@@ -77,8 +124,8 @@ impl Sources {
             // late in a large persistent mapping.
             if range.start != 0 {
                 let base = range.start / stride;
-                for row in records.chunks_exact_mut(8) {
-                    if row[4..] != [0; 4] {
+                for row in records.chunks_exact_mut(row_size) {
+                    if row[4..8] != [0; 4] {
                         let first = u32::from_le_bytes(row[..4].try_into().unwrap());
                         row[..4].copy_from_slice(&(first - base).to_le_bytes());
                     }
@@ -115,8 +162,8 @@ impl Sources {
                 .checked_add(range.end - range.start)
                 .ok_or(Error::UNSUPPORTED)?;
         }
-        for (row, &id) in records.chunks_exact_mut(8).zip(&self.indices) {
-            if row[4..] == [0; 4] {
+        for (row, &id) in records.chunks_exact_mut(row_size).zip(&self.indices) {
+            if row[4..8] == [0; 4] {
                 continue;
             }
             let i = id as usize;
@@ -182,14 +229,6 @@ impl Heap {
                         .buffer_view()
                         .is_some_and(|v| v.component == component) =>
                 {
-                    if array.payload
-                        && resource.is_some()
-                        && *sources.format.get_or_insert(format) != format
-                    {
-                        // One payload has one typed layout. Never reinterpret
-                        // a second live view with the first view's format.
-                        return Err(Error::UNSUPPORTED);
-                    }
                     format.bytes_per_pixel()
                 }
                 _ => return Err(Error::INVALID_ARGUMENT),
@@ -199,23 +238,39 @@ impl Heap {
             };
             let buffer = buffer.upgrade()?;
             if array.payload {
-                if *sources.mapping.get_or_insert(*mapping) != *mapping
-                    || array.kind == StorageKind::Raw && *mapping != ComponentMapping::default()
-                {
+                if array.kind == StorageKind::Raw && *mapping != ComponentMapping::default() {
                     return Err(Error::UNSUPPORTED);
+                }
+                if !sources.mixed {
+                    if sources.mapping.is_none() {
+                        sources.mapping = Some(*mapping);
+                        sources.format = *format;
+                    } else if sources.mapping != Some(*mapping) || sources.format != *format {
+                        sources.promote(&mut bytes, i)?;
+                    }
                 }
                 sources.add(i, span.len(), buffer, range.clone())?;
             }
-            let first = range.start / stride;
+            let first = if sources.mixed && format.is_some() {
+                range.start
+            } else {
+                range.start / stride
+            };
             let count = (range.end - range.start) / stride;
-            bytes[i * 8..i * 8 + 4].copy_from_slice(&first.to_le_bytes());
-            bytes[i * 8 + 4..i * 8 + 8].copy_from_slice(&count.to_le_bytes());
+            let size = if sources.mixed { 12 } else { 8 };
+            let row = &mut bytes[i * size..(i + 1) * size];
+            row[..4].copy_from_slice(&first.to_le_bytes());
+            row[4..8].copy_from_slice(&count.to_le_bytes());
+            if sources.mixed {
+                row[8..].copy_from_slice(&layout(*format, *mapping).to_le_bytes());
+            }
         }
+        let metadata = sources.mixed.then_some(TypedFormat::Rgb32Uint);
         sources.bind(table, array, &mut bytes)?;
         table.bind_synthetic_srv(
             array.slot,
             BufferMemory::new(bytes.into()),
-            None,
+            metadata,
             ComponentMapping::default(),
         )
     }

@@ -97,6 +97,29 @@ impl Device {
         )
     }
 
+    pub fn create_reserved_texture_3d(
+        &self,
+        [width, height, depth]: [u32; 3],
+        mips: u32,
+        format: crate::graphics::PixelFormat,
+        flags: u32,
+        initial: ResourceState,
+    ) -> Result<Texture> {
+        self.create_reserved_texture(
+            Layout {
+                dimension: 4,
+                width,
+                height,
+                layers: depth,
+                mips,
+                format: crate::graphics::modern::dxgi_format(format).ok_or(Error::UNSUPPORTED)?,
+            },
+            1,
+            flags,
+            initial,
+        )
+    }
+
     pub(crate) fn create_reserved_texture(
         &self,
         layout: Layout,

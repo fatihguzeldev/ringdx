@@ -290,6 +290,41 @@ fn check_tile_sampling(
     result: &d3d12::Buffer,
     offset: u32,
 ) -> d3d12::Result<()> {
+    list.transition_texture(
+        image,
+        S::COPY_SOURCE,
+        S::PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    let mapped = modern_shader_bytes::sparse_feedback_pixel_shader(127.5 / 256., 0.);
+    let edge = modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 0.);
+    // Legacy DXBC keeps fixed t4/s2 slots. The standalone DXIL linker
+    // packs the only used range of each register file into slot zero.
+    draw_tile_samples(
+        device,
+        list,
+        image,
+        result,
+        [
+            (mapped.as_slice(), offset, 4, 2),
+            (edge.as_slice(), offset + 512, 4, 2),
+            (
+                include_bytes!("../support/dxil/sparse.ps.dxil").as_slice(),
+                offset + 1024,
+                0,
+                0,
+            ),
+        ],
+    )
+}
+
+fn draw_tile_samples<'a>(
+    device: &d3d12::Device,
+    list: &mut d3d12::CommandList,
+    image: &d3d12::Texture,
+    result: &d3d12::Buffer,
+    samples: impl IntoIterator<Item = (&'a [u8], u32, u32, u32)>,
+) -> d3d12::Result<()> {
     use ringdx::graphics::{
         AddressMode, BufferImageCopy, PixelFormat, Rect,
         modern::{Filter, SamplerDesc, VertexAttribute, VertexFormat},
@@ -300,27 +335,8 @@ fn check_tile_sampling(
         0,
         bytemuck::cast_slice(&[[-1f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]]),
     )?;
-    list.transition_texture(
-        image,
-        S::COPY_SOURCE,
-        S::PIXEL_SHADER_RESOURCE,
-        Transition::Full,
-    );
     list.set_vertex_buffer(&vertices, 0, 16);
-    let mapped = modern_shader_bytes::sparse_feedback_pixel_shader(127.5 / 256., 0.);
-    let edge = modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 0.);
-    // Legacy DXBC keeps fixed t4/s2 slots. The standalone DXIL linker
-    // packs the only used range of each register file into slot zero.
-    for (shader, addr, srv, smp) in [
-        (mapped.as_slice(), offset, 4, 2),
-        (edge.as_slice(), offset + 512, 4, 2),
-        (
-            include_bytes!("../support/dxil/sparse.ps.dxil").as_slice(),
-            offset + 1024,
-            0,
-            0,
-        ),
-    ] {
+    for (shader, addr, srv, smp) in samples {
         let target = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
         let table = device
             .create_graphics_pipeline(

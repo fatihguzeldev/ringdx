@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 include!("nonuniform.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_tiled.rs");
+include!("d3d12_volume.rs");
 
 fn stage<E: std::fmt::Debug>(name: &'static str) -> impl FnOnce(E) -> JsValue {
     move |error| JsValue::from_str(&format!("D3D12 {name} failed with {error:?}"))
@@ -36,6 +37,11 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_tiles(renderer, &device)
         .await
         .map_err(stage("reserved resources"))?;
+    if ringdx::graphics::Renderer::tiled_resources_tier(renderer) >= 3 {
+        verify_reserved_volume(renderer, &device)
+            .await
+            .map_err(stage("reserved volume"))?;
+    }
     let before = renderer.statistics().readbacks;
     let inherited = placed_inheritance(renderer, &device)
         .await

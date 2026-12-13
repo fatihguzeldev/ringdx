@@ -415,6 +415,7 @@ mod tests {
         for (block, code, field, value) in [
             (8, 7, 1, 10), // another address space
             (8, 7, 2, 1),  // initializer
+            (17, 8, 1, 0), // non-shared base pointer
             (17, 11, 0, u64::MAX),
             (11, 20, 6, u64::MAX), // constant GEP index
             (12, 43, 1, u64::MAX), // wrong array type
@@ -433,6 +434,20 @@ mod tests {
                 "{block}/{code}/{field}"
             );
         }
+    }
+
+    #[test]
+    fn constant_group_address_requires_shared_result_pointer_even_for_type_zero() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("shared.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let pointer = records
+            .iter_mut()
+            .find(|r| r.block == 17 && r.code == 8 && r.args == [0, 3])
+            .unwrap();
+        pointer.args[1] = 0;
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
     }
 
     #[test]

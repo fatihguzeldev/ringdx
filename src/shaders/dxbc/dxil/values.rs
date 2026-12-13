@@ -259,6 +259,9 @@ impl Values {
                     types.push((11, element));
                 }
                 (17, 8, &[element, 3]) => types.push((8, element)),
+                // Type zero is a valid pointee. Never let another address
+                // space match a constant group-memory GEP through it.
+                (17, 8, _) => types.push((8, u64::MAX)),
                 (17, 21, [_, ret, ..]) => types.push((21, *ret)),
                 (17, _, _) => types.push((r.code, 0)),
                 (11, 1, [t]) => {

@@ -88,6 +88,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let amplified = create!(PipelineState12, 47, 96);
     h.host.memory[96..].fill(0);
     let queue = create!(CommandQueue12, 8, 128);
+    h.host.words(128, &[0, 2, 0]);
+    let visibility = create!(QueryHeap12, 39, 128);
     let alloc = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12_6, 12, 0, 0, alloc, pso);
     h.host.words(128, &[2, 1, 0, 0]);
@@ -122,7 +124,17 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         }
         h.host.words(448, &[0, 0, 0, 8, rows, 1]);
         call!(list, 48, &[rtv, 304, 0, 0]);
+        if rows == 8 {
+            call!(list, 52, &[visibility, 1, 0]);
+            call!(list, 52, &[visibility, 0, 1]);
+        }
         call!(list, 79, &[groups, 1, 1]);
+        if rows == 8 {
+            call!(list, 53, &[visibility, 0, 1]);
+            call!(list, 53, &[visibility, 1, 0]);
+            call!(list, 54, &[visibility, 1, 0, 1, result, 32]);
+            call!(list, 54, &[visibility, 0, 1, 1, result, 40]);
+        }
         h.host.words(336, &[u32::MAX, 4, 0x800]);
         call!(list, 26, &[1, 320]);
         h.host.words(360, &[1, 0, offset, 0, 28, 8, rows, 1, 256]);
@@ -137,6 +149,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         return Err(js("DispatchMesh required internal readback"));
     }
     call!(result, 8, &[0, 0, 64]);
+    let word = |i: usize| u64::from_le_bytes(h.bytes()[i..i + 8].try_into().unwrap());
+    if word(32) != 1 || word(40) == 0 {
+        return Err(js(format!(
+            "mesh visibility {} samples {}",
+            word(32),
+            word(40)
+        )));
+    }
     for groups in 0..=2 {
         let at = groups * 512;
         let expected: Vec<_> = (0..8)

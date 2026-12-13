@@ -984,6 +984,7 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         span: crate::graphics::CountedIndirect<'_>,
+        scopes: &[BufferMemory],
     ) -> Result<()> {
         let width = if draw.indices.is_some() { 20 } else { 16 };
         if span.width != width
@@ -1010,7 +1011,6 @@ impl Renderer {
         };
         if draw.geometry.is_some_and(|g| g.captures_stream_output())
             || !draw.pipeline_statistics.is_empty()
-            || !draw.occlusion_counts.is_empty()
             || draw.render_layers.layer_count() > 1
             || super::software::requires_primitive_order(draw)
             || !draw.pipeline.pixel_uavs.is_empty()
@@ -1031,7 +1031,7 @@ impl Renderer {
             records: span.records,
             stride: span.stride,
         };
-        self.render_opaque_software(draw, (source, offset, kind), &[])
+        self.render_opaque_software(draw, (source, offset, kind), scopes)
     }
 
     fn render_inline_software_indirect(

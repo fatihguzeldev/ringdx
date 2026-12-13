@@ -634,7 +634,9 @@ impl<'a> Graphics<'a> {
             Some(IndirectDraw::Packet(buffer, offset)) => {
                 renderer.draw_modern_indirect(&packet, buffer, offset, &queries.binary)?
             }
-            Some(IndirectDraw::Stream(span)) => renderer.draw_modern_counted(&packet, span)?,
+            Some(IndirectDraw::Stream(span)) => {
+                renderer.draw_modern_counted(&packet, span, &queries.binary)?
+            }
             None if !queries.binary.is_empty() => {
                 renderer.draw_modern_with_occlusion(&packet, &queries.binary)?
             }

@@ -82,6 +82,7 @@ impl Renderer for Gpu {
         &mut self,
         draw: &modern::Draw<'_>,
         span: crate::graphics::CountedIndirect<'_>,
+        _: &[BufferMemory],
     ) -> std::result::Result<(), RenderError> {
         self.counted.push((
             draw.indices.is_some(),

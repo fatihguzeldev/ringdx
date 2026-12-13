@@ -1228,8 +1228,9 @@ impl Render for Renderer {
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,
         span: crate::graphics::CountedIndirect<'_>,
+        scopes: &[crate::graphics::modern::BufferMemory],
     ) -> Result<()> {
-        self.render_counted_indirect(draw, span)
+        self.render_counted_indirect(draw, span, scopes)
     }
 
     async fn draw_modern_indirect_with_readback(

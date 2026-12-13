@@ -1119,6 +1119,7 @@ pub trait Renderer {
         &mut self,
         _draw: &super::modern::Draw<'_>,
         _span: CountedIndirect<'_>,
+        _scopes: &[super::modern::BufferMemory],
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }

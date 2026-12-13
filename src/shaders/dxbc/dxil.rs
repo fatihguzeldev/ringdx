@@ -31,11 +31,7 @@ fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     let minor = model & 15;
-    if !matches!(model >> 16, 0..=2 | 4 | 5)
-        || model & 0xfff0 != 0x60
-        || minor > 5
-        || chunk.word(12)? != 0x100 + minor
-    {
+    if model >> 16 > 5 || model & 0xfff0 != 0x60 || minor > 5 || chunk.word(12)? != 0x100 + minor {
         return Err(ShaderError::unsupported(
             chunk.offset,
             "DXIL stage or version",
@@ -109,6 +105,18 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn hull_functions_keep_independent_constants_and_link_to_domain() {
+        use crate::shaders::dxbc::{DomainShader, HullShader, registers};
+        let (tokens, _) = registers(fixture!("triangle.hs")).unwrap();
+        let hull = HullShader::parse(&tokens).unwrap();
+        assert_eq!(hull.phases().len(), 2);
+        let (tokens, _) = registers(fixture!("triangle.ds")).unwrap();
+        let domain = DomainShader::parse(&tokens).unwrap();
+        hull.link_domain(&domain).unwrap();
+        validate(hull.source());
     }
 
     #[test]
@@ -362,7 +370,7 @@ mod tests {
         // program. Both handles use range ID 0, in different classes.
         for (fields, call_args) in [(9, 13), (11, 14)] {
             let (stage, mut records) = decode(chunk).unwrap();
-            let values = values::Values::parse(&records, chunk.offset).unwrap();
+            let values = values::Values::parse(&records, chunk.offset, 0, 1).unwrap();
             let md = metadata::Metadata::new(&records, &values.values, chunk.offset).unwrap();
             // The validator version already supplies an i32 10 metadata node.
             let typed_buffer = (1..=records.len() as u64)

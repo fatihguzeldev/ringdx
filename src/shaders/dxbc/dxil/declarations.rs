@@ -8,7 +8,15 @@ pub(super) struct FeedbackMap {
     pub region_used: bool,
 }
 
+pub(super) struct Hull {
+    pub entry: u32,
+    pub control: Vec<u32>,
+    pub patch: Vec<u32>,
+}
+
 pub(super) struct Signatures {
+    pub hull: Option<Hull>,
+    pub stage: u32,
     pub width: Option<u32>,
     pub domain: Option<TessellationDomain>,
     pub patch: Signature,
@@ -72,6 +80,7 @@ pub(super) fn declarations(
             0 => "ps",
             1 => "vs",
             2 => "gs",
+            3 => "hs",
             4 => "ds",
             _ => "cs",
         }
@@ -83,19 +92,58 @@ pub(super) fn declarations(
     let [entry, _, signature, resources, properties] = *md.named("dx.entryPoints")? else {
         return Err(invalid());
     };
-    if !matches!(
-        md.value(entry)?,
-        Value::Function {
-            external: false,
-            ..
-        }
-    ) {
+    let Value::Function {
+        body: Some(entry), ..
+    } = md.value(entry)?
+    else {
         return Err(invalid());
-    }
+    };
     let input = parts.input_signature()?;
     let output = parts.output_signature()?;
     let mut domain = None;
-    let width = if stage == 4 {
+    let mut hull = None;
+    let width = if stage == 3 {
+        let [patch, ins, outs, shape, partition, output, maximum] = *md.property(properties, 3)?
+        else {
+            return Err(invalid());
+        };
+        let Value::Function {
+            body: Some(patch), ..
+        } = md.value(patch)?
+        else {
+            return Err(invalid());
+        };
+        let Value::Constant(maximum, true) = md.value(maximum)? else {
+            return Err(invalid());
+        };
+        let (ins, outs, shape) = (md.number(ins)?, md.number(outs)?, md.number(shape)?);
+        let (partition, output) = (md.number(partition)?, md.number(output)?);
+        if patch == entry
+            || !(1..=32).contains(&ins)
+            || !(1..=32).contains(&outs)
+            || !(1..=4).contains(&partition)
+            || !(1..=4).contains(&output)
+        {
+            return Err(invalid());
+        }
+        domain = Some(TessellationDomain::decode(shape, at)?);
+        words.extend([
+            0x0100_0071,
+            0x0100_0093 | ins << 11,
+            0x0100_0094 | outs << 11,
+            0x0100_0095 | shape << 11,
+            0x0100_0096 | partition << 11,
+            0x0100_0097 | output << 11,
+            0x0200_0098,
+            maximum,
+        ]);
+        hull = Some(Hull {
+            entry,
+            control: vec![0x0100_0072, 0x0200_005f, 0x0001_6000],
+            patch: vec![0x0100_0073],
+        });
+        Some(ins)
+    } else if stage == 4 {
         let [kind, points] = *md.property(properties, 2)? else {
             return Err(invalid());
         };
@@ -157,6 +205,7 @@ pub(super) fn declarations(
         let [ins, outs, patches] = *md.node(signature)? else {
             return Err(invalid());
         };
+        let io = hull.as_mut().map_or(&mut *words, |h| &mut h.control);
         let input = Signature::declare(md, ins, &input, at, |slot, mode| {
             let code = if stage == 0 {
                 if mode > 7 {
@@ -167,7 +216,7 @@ pub(super) fn declarations(
                 95
             };
             declare_register(
-                words,
+                io,
                 slot,
                 code,
                 if stage == 4 { 25 } else { 1 },
@@ -177,13 +226,17 @@ pub(super) fn declarations(
             )
         })?;
         let output = Signature::declare(md, outs, &output, at, |slot, _| {
-            declare_register(words, slot, 101, 2, None, None, at)
+            declare_register(io, slot, 101, 2, None, None, at)
         })?;
         if domain.is_none() && patches != 0 {
             return Err(invalid());
         }
         let patch = Signature::declare(md, patches, &parts.patch_signature()?, at, |slot, _| {
-            declare_register(words, slot, 95, 27, None, domain, at)
+            if let Some(h) = &mut hull {
+                declare_register(&mut h.patch, slot, 101, 2, None, domain, at)
+            } else {
+                declare_register(words, slot, 95, 27, None, domain, at)
+            }
         })?;
         (input, output, patch)
     };
@@ -307,6 +360,8 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        hull,
+        stage,
         texture_arrays,
         feedback,
         domain,

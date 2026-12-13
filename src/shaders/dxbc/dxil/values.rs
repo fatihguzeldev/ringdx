@@ -6,7 +6,7 @@ pub(super) enum Value {
     Function {
         id: usize,
         ty: u64,
-        external: bool,
+        body: Option<u32>,
     },
     Constant(u32, bool),
     // Comparisons produce DXBC masks (all bits set for true). Preserve
@@ -174,7 +174,7 @@ pub(super) struct Values {
 }
 
 impl Values {
-    pub fn parse(records: &[Record], at: usize) -> Result<Self> {
+    pub fn parse(records: &[Record], at: usize, body: u32, count: u32) -> Result<Self> {
         let mut names = BTreeMap::new();
         let mut values = vec![];
         let mut types = vec![];
@@ -182,19 +182,28 @@ impl Values {
         let mut version = false;
         let mut feedback = BTreeSet::new();
         let mut results = 0usize;
-        let mut entry = false;
+        let mut definitions = 0;
         for r in records {
+            if let Some(index) = r.function {
+                if index >= count || r.block == 8 {
+                    return Err(invalid(r.offset));
+                }
+                if index != body {
+                    continue;
+                }
+            }
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
                 (8, 8, [ty, _, external @ (0 | 1), ..]) => {
-                    if *external == 0 && std::mem::replace(&mut entry, true) {
-                        return Err(ShaderError::unsupported(r.offset, "DXIL helper functions"));
-                    }
+                    let body = (*external == 0).then(|| {
+                        definitions += 1;
+                        definitions - 1
+                    });
                     values.push(Value::Function {
                         id: values.len(),
                         ty: *ty,
-                        external: *external == 1,
+                        body,
                     });
                 }
                 (8, 1 | 7..=9, _) => {
@@ -275,7 +284,7 @@ impl Values {
                 _ => {}
             }
         }
-        if !entry || !version {
+        if definitions != count || !version {
             return Err(invalid(at));
         }
         Ok(Self {

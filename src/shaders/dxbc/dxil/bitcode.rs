@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, ShaderError>;
 
 pub(super) struct Record {
+    // Function constants and SSA IDs are local to their defining body.
+    // The LLVM function blocks follow the order of non-external declarations.
+    pub function: Option<u32>,
     pub block: u32,
     pub code: u32,
     pub args: Vec<u64>,
@@ -176,7 +179,17 @@ impl Reader<'_> {
                         return Err(self.error());
                     }
                     self.end = self.bit + words * 32;
+                    if child == 12 {
+                        if block != 8 || stream.function.is_some() {
+                            return Err(self.error());
+                        }
+                        stream.function = Some(stream.functions);
+                        stream.functions += 1;
+                    }
                     self.block(stream, child, bits, depth + 1)?;
+                    if child == 12 {
+                        stream.function = None;
+                    }
                     self.end = outer;
                 }
                 2 if block == 0 => {
@@ -208,6 +221,7 @@ impl Reader<'_> {
                         target = Some(key.try_into().map_err(|_| self.error())?);
                     } else {
                         stream.records.push(Record {
+                            function: stream.function,
                             block,
                             code,
                             args,
@@ -227,6 +241,8 @@ impl Reader<'_> {
 
 #[derive(Default)]
 struct Stream {
+    function: Option<u32>,
+    functions: u32,
     shared: BTreeMap<u32, Vec<Vec<Field>>>,
     records: Vec<Record>,
 }

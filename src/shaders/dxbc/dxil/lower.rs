@@ -20,6 +20,7 @@ use crate::shaders::dxbc::container::Parts;
 struct Body {
     code: Vec<u32>,
     sig: Signatures,
+    patch: bool,
     temps: u32,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
@@ -155,17 +156,63 @@ impl Body {
                         float,
                     },
                     (Some(width), Constant(vertex, false)) if vertex < width => Vertex {
-                        file: if self.sig.domain.is_some() { 25 } else { 1 },
+                        file: if self.sig.stage == 4 || self.patch {
+                            25
+                        } else {
+                            1
+                        },
                         vertex,
                         index,
                         lane,
                         float,
                     },
+                    (
+                        Some(_),
+                        Scalar {
+                            file: 0,
+                            index: selector,
+                            lane: component,
+                            float: false,
+                        },
+                    ) => {
+                        let dst = self.temp()?;
+                        let file = if self.sig.stage == 4 || self.patch {
+                            25
+                        } else {
+                            1
+                        };
+                        self.instruction(
+                            54,
+                            &[
+                                0x0010_0012,
+                                dst,
+                                0x00a0_000a | file << 12 | lane << 4,
+                                0x0010_000a | component << 4,
+                                selector,
+                                index,
+                            ],
+                            &[],
+                        )?;
+                        Self::result(dst, float)
+                    }
                     _ => return Err(bad()),
                 }
             }
-            (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value]) => {
-                let (index, lane, float) = self.sig.output.location(id, row, col, at)?;
+            (107, "outputControlPointID.i32", &[]) if self.sig.stage == 3 && !self.patch => {
+                let dst = self.temp()?;
+                self.instruction(54, &[0x0010_0012, dst, 0x0001_6001], &[])?;
+                Self::result(dst, false)
+            }
+            (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value])
+            | (106, "storePatchConstant.f32" | "storePatchConstant.i32", &[id, row, col, value])
+                if (op == 106) == self.patch =>
+            {
+                let output = if self.patch {
+                    &self.sig.patch
+                } else {
+                    &self.sig.output
+                };
+                let (index, lane, float) = output.location(id, row, col, at)?;
                 if value.float(at)? != float || name.ends_with("f32") != float {
                     return Err(bad());
                 }
@@ -173,7 +220,7 @@ impl Body {
                 return Ok(None);
             }
             (104, "loadPatchConstant.f32" | "loadPatchConstant.i32", &[id, row, col])
-                if self.sig.domain.is_some() =>
+                if self.sig.stage == 4 =>
             {
                 let (index, lane, float) = self.sig.patch.location(id, row, col, at)?;
                 if name.ends_with("f32") != float {
@@ -187,10 +234,11 @@ impl Body {
                 }
             }
             (105, "domainLocation.f32", &[Constant(lane, false)])
-                if self
-                    .sig
-                    .domain
-                    .is_some_and(|d| lane < d.coordinates() as u32) =>
+                if self.sig.stage == 4
+                    && self
+                        .sig
+                        .domain
+                        .is_some_and(|d| lane < d.coordinates() as u32) =>
             {
                 Scalar {
                     file: 28,
@@ -202,7 +250,7 @@ impl Body {
             (97, "emitStream", &[Constant(0, false)])
             | (98, "cutStream", &[Constant(0, false)])
             | (99, "emitThenCutStream", &[Constant(0, false)])
-                if self.sig.width.is_some() && self.sig.domain.is_none() =>
+                if self.sig.stage == 2 =>
             {
                 self.instruction(
                     match op {
@@ -649,7 +697,7 @@ impl Body {
                 let Value::Function {
                     id,
                     ty: declared,
-                    external: true,
+                    body: None,
                 } = get(*callee)?
                 else {
                     return Err(invalid(at));
@@ -677,12 +725,41 @@ pub(super) fn program(
     records: &[Record],
     at: usize,
 ) -> Result<Vec<u32>> {
-    let mut values = Values::parse(records, at)?;
-    let md = Metadata::new(records, &values.values, at)?;
+    let count = if profile.stage == 3 { 2 } else { 1 };
+    let first = Values::parse(records, at, 0, count)?;
+    let md = Metadata::new(records, &first.values, at)?;
     let mut words = vec![profile.stage << 16 | 0x51, 0];
-    let sig = declarations::declarations(&mut words, parts, &md, profile, at)?;
+    let mut sig = declarations::declarations(&mut words, parts, &md, profile, at)?;
+    if let Some(hull) = sig.hull.take() {
+        let second = Values::parse(records, at, 1, count)?;
+        let (control, patch) = if hull.entry == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        words.extend(hull.control);
+        sig = function(&mut words, sig, control, records, hull.entry, false, at)?;
+        words.extend(hull.patch);
+        function(&mut words, sig, patch, records, 1 - hull.entry, true, at)?;
+    } else {
+        function(&mut words, sig, first, records, 0, false, at)?;
+    }
+    words[1] = words.len() as u32;
+    Ok(words)
+}
+
+fn function(
+    words: &mut Vec<u32>,
+    sig: Signatures,
+    mut values: Values,
+    records: &[Record],
+    index: u32,
+    patch: bool,
+    at: usize,
+) -> Result<Signatures> {
     let mut body = Body {
         code: vec![],
+        patch,
         sig,
         temps: 0,
         buffer_masks: Vec::new(),
@@ -691,7 +768,9 @@ pub(super) fn program(
         wave_address: None,
         at,
     };
-    let mut ops = records.iter().filter(|r| r.block == 12);
+    let mut ops = records
+        .iter()
+        .filter(|r| r.block == 12 && r.function == Some(index));
     let count = match ops.next() {
         Some(Record { code: 1, args, .. }) if args.len() == 1 => {
             usize::try_from(args[0]).map_err(|_| invalid(at))?
@@ -725,6 +804,5 @@ pub(super) fn program(
     body.finish_loads()?;
     words.extend(body.code);
     words.push(0x0100_003e);
-    words[1] = words.len() as u32;
-    Ok(words)
+    Ok(body.sig)
 }

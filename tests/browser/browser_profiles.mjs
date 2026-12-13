@@ -5,8 +5,12 @@ import { verifyD3d10DrawAuto } from "./d3d10_draw_auto.mjs";
 const errors = [];
 const checks = [];
 
-addEventListener("error", ({ message }) => errors.push(message));
-addEventListener("unhandledrejection", ({ reason }) => errors.push(String(reason)));
+// A Wasm trap can leave the pending check unresolved. Report it while the
+// exception and its stack are still available instead of waiting for timeout.
+const uncaught = new Promise((_, reject) => {
+  addEventListener("error", (event) => reject(event.error ?? Error(event.message)));
+  addEventListener("unhandledrejection", ({ reason }) => reject(reason));
+});
 
 async function check(name, action) {
   const start = performance.now();
@@ -133,7 +137,7 @@ async function run() {
 }
 
 try {
-  await report("/result", { data: await run() });
+  await report("/result", { data: await Promise.race([run(), uncaught]) });
 } catch (error) {
-  await report("/result", { error: String(error), stack: error.stack, checks, errors });
+  await report("/result", { error: String(error), stack: error?.stack, checks, errors });
 }

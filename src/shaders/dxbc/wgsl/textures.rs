@@ -816,7 +816,17 @@ pub(super) fn emit_group(
         .iter()
         .any(|shader| !shader.program.samplers.is_empty())
     {
-        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+        // Feedback has no native sampler alternative, even before specialization.
+        let feedback = shaders.iter().any(|shader| {
+            shader
+                .program
+                .storage
+                .iter()
+                .any(|v| matches!(v.kind, super::StorageKind::Feedback { .. }))
+        });
+        if !feedback {
+            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+        }
         writeln!(result, "const dx_track_access: bool = {track_access};").unwrap();
         result.push_str(include_str!("sampler_addressing.wgsl"));
         result.push_str(include_str!("sampler_comparison.wgsl"));
@@ -875,7 +885,9 @@ pub(super) fn emit_group(
         }) {
             result.push_str(include_str!("sampler_gather.wgsl"));
         }
-        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+        if !feedback {
+            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+        }
     }
     let mut textures = HashSet::new();
     let mut samplers = HashSet::new();

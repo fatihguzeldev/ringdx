@@ -32,6 +32,7 @@ pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> 
 }
 const MAX_INSTRUCTIONS: usize = 65_536;
 mod barriers;
+pub(super) mod feedback;
 mod flow;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod indirect_writes;
@@ -435,7 +436,7 @@ impl Op {
         match code {
             38 | 77 | 78 | 81 | 132 | 133 | 219..=233 => Some(2),
             121 | 178..=189 => Some(1),
-            58 | 164 | 166 | 168..=177 | 190 => Some(0),
+            58 | 164 | 166 | 168..=177 | 190 | 0x700..=0x703 => Some(0),
             _ => Self::new(code, 0).ok().map(|_| 1),
         }
     }
@@ -771,6 +772,7 @@ pub(super) enum Step {
         value: Source,
     },
     Atomic(Atomic),
+    Feedback(feedback::FeedbackWrite),
     Counter {
         slot: u32,
         increment: bool,
@@ -3233,6 +3235,54 @@ impl Program {
                         });
                     }
                 }
+                0x700..=0x703
+                    if model != BindingModel::Registers
+                        && version == (5, 0)
+                        && controls & !0x1800 == 0
+                        && !(code == 0x702 && controls & 0x1000 != 0)
+                        && (stage == Stage::Pixel || code >= 0x702) =>
+                {
+                    declarations = false;
+                    let target = feedback::Target::parse(
+                        &mut operands,
+                        &declared_textures,
+                        controls & 0x800 != 0,
+                        at,
+                    )?;
+                    let descriptor = target.storage;
+                    let binding = program
+                        .storage
+                        .iter_mut()
+                        .find(|binding| {
+                            binding.slot == descriptor.slot && binding.access == descriptor.access
+                        })
+                        .ok_or_else(|| {
+                            ShaderError::invalid(at, "undeclared sampler feedback UAV")
+                        })?;
+                    let index = binding.bounds_index() as usize;
+                    if binding.kind != descriptor.kind
+                        && (binding.kind != StorageKind::Raw
+                            || used_storage[index]
+                            || used_storage_metadata[index])
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "incompatible sampler feedback UAV",
+                        ));
+                    }
+                    *binding = descriptor;
+                    used_storage[index] = true;
+                    samplers.reference(target.sampler, target.texture, Op::Lod, true, at)?;
+                    read_textures[target.texture as usize] = true;
+                    read_dimensions[target.texture as usize] = true;
+                    program.uses_texture_load = true;
+                    let write = target.read(code, controls & 0x1000 != 0, |mask| {
+                        let source = operands.operand()?.source(at)?;
+                        program.read(&source, mask, &defined, &mut read_constants, at)?;
+                        Ok(source)
+                    })?;
+                    program.instructions.push(Step::Feedback(write));
+                }
                 166 | 168
                     if controls == 0
                         && (stage == Stage::Compute
@@ -3398,6 +3448,7 @@ impl Program {
                     let (target, address_mask) =
                         if let Some(storage) = program.storage_at(resource.register) {
                             if !storage.writable()
+                                || matches!(storage.kind(), StorageKind::Feedback { .. })
                                 || operation != AtomicOp::Exchange
                                     && matches!(
                                         storage.kind(),
@@ -4321,11 +4372,10 @@ impl Program {
         };
         program.declared_outputs = output_masks;
         program.pixel_needs_quad = stage == Stage::Pixel
-            && program
-                .instructions
-                .iter()
-                .filter_map(Step::write)
-                .any(|instruction| instruction.operation.needs_quad());
+            && program.instructions.iter().any(|step| match step {
+                Step::Feedback(write) => write.implicit(),
+                _ => step.write().is_some_and(|i| i.operation.needs_quad()),
+            });
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);

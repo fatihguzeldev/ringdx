@@ -751,6 +751,15 @@ fn emit_access_layout(
     writable: bool,
     atomic: bool,
 ) {
+    if let StorageKind::Feedback { min_mip, .. } = kind {
+        result.push_str(
+            &include_str!("sampler_feedback.wgsl")
+                .replace("LABEL", binding)
+                .replace("BOUNDS", bounds)
+                .replace("MIN_MIP", if min_mip { "true" } else { "false" })
+                .replace("REDUCE", if min_mip { "min_unsigned" } else { "or" }),
+        );
+    }
     emit_buffer_info(result, binding, bounds, kind);
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
     let base = if paged || resolver.is_some() {

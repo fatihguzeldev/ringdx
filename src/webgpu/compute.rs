@@ -1553,6 +1553,8 @@ pub(super) fn storage_range_at_alignment(
     if access == StorageAccess::ReadOnly {
         let identity = crate::graphics::modern::ComponentMapping::default().bits();
         bounds[3] |= u32::from(view.components.bits() ^ identity) << 16;
+    } else if let Some(layout) = view.buffer.feedback_layout() {
+        bounds[2..].copy_from_slice(&layout);
     }
     Ok((offset, size, bounds))
 }

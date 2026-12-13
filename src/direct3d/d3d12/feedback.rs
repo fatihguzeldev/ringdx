@@ -134,7 +134,17 @@ pub(super) struct Backing {
 }
 impl Backing {
     fn new(desc: Description, charge: &Rc<AllocationCharge>) -> Self {
-        let memory = BufferMemory::zeroed(desc.bytes());
+        // Texture2D limits give two 16-bit dimensions and at most 15 mips.
+        // Keep this metadata with the backing, including arena remaps.
+        let shape = desc.shape;
+        let layout = [
+            shape.width | (shape.height << 16),
+            desc.region[0].ilog2()
+                | (desc.region[1].ilog2() << 4)
+                | (shape.mips << 8)
+                | (shape.layers << 12),
+        ];
+        let memory = BufferMemory::feedback(desc.bytes(), layout);
         memory.set_shared_charge(charge);
         Self { memory, slot: None }
     }
@@ -328,6 +338,10 @@ mod tests {
             .place_feedback(&device, 0, desc, ResourceState::COPY_SOURCE)
             .unwrap();
         assert_eq!(a.memory().id(), b.memory().id());
+        assert_eq!(
+            a.memory().feedback_layout(),
+            Some([15 | (15 << 16), 0x2422])
+        );
         let mut states = GroupStates::default();
         states
             .access(&a.states()[0], ResourceState::UNORDERED_ACCESS)

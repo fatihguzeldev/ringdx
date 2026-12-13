@@ -176,13 +176,16 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
                     writeln!(result, "dx_pending{index} &= ~dx_condition{i};\ndx_current{index} &= ~dx_condition{i};").unwrap();
                 }
             }
-            Step::Atomic(_)
+            Step::Feedback(_)
+            | Step::Atomic(_)
             | Step::Counter { .. }
             | Step::Store { .. }
             | Step::StoreTyped { .. } => {
+                result.push_str("{\n");
+                emit_quad_values(result, step, registers);
                 result.push_str("if (dx_mask & dx_survives & (1u << dx_active)) != 0u {\nlet dx_lane = dx_active;\n");
                 emit_action(result, shader, i, step, registers);
-                result.push_str("}\n");
+                result.push_str("}\n}\n");
             }
             _ => {
                 result.push_str("{\n");
@@ -218,7 +221,11 @@ switch next {{"
         writeln!(result, "case {index}u: {{").unwrap();
         let writes_uav = matches!(
             step,
-            Step::Atomic(_) | Step::Counter { .. } | Step::Store { .. } | Step::StoreTyped { .. }
+            Step::Feedback(_)
+                | Step::Atomic(_)
+                | Step::Counter { .. }
+                | Step::Store { .. }
+                | Step::StoreTyped { .. }
         );
         emit_quad_values(result, step, registers);
         result.push_str(
@@ -249,17 +256,22 @@ switch next {{"
 }
 
 fn emit_quad_values(result: &mut String, step: &Step, registers: Registers) {
-    if let Some(inst) = step.write().filter(|inst| inst.operation.needs_quad()) {
-        // Snapshot first so a destination alias cannot change
-        // another lane's derivative while the instruction runs.
-        let bits = source_bits(inst.sources[0], registers);
-        let value = if matches!(inst.operation, Op::Derivative(_)) {
-            format!("dx_float({bits})")
-        } else {
-            format!("bitcast<{FLOAT}>({bits})")
-        };
-        writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
-    }
+    let (source, derivative) = match step {
+        Step::Feedback(write) if write.implicit() => (write.uv, false),
+        Step::Write(inst) if inst.operation.needs_quad() => {
+            (inst.sources[0], matches!(inst.operation, Op::Derivative(_)))
+        }
+        _ => return,
+    };
+    // Snapshot first so a destination alias cannot change
+    // another lane's derivative while the instruction runs.
+    let bits = source_bits(source, registers);
+    let value = if derivative {
+        format!("dx_float({bits})")
+    } else {
+        format!("bitcast<{FLOAT}>({bits})")
+    };
+    writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
 }
 
 fn live(blocks: &[Block]) -> String {

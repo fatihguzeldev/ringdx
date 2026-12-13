@@ -13,6 +13,7 @@ mod captured_interpolation;
 mod compute;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use compute::specialize_software_uav_arena;
+mod feedback;
 mod flow;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use compute::pack_stage_buffer_srvs;
@@ -993,6 +994,10 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
             } else {
                 writeln!(result, "{function}({slot}u);").unwrap();
             }
+            return;
+        }
+        Step::Feedback(write) => {
+            feedback::emit(result, write, registers);
             return;
         }
         Step::Atomic(atomic) => {

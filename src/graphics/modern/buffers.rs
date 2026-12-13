@@ -23,20 +23,25 @@ struct Contents {
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
     range_view: Option<(BufferMemory, u32)>,
-    tiled: Option<Box<TileBinding>>,
+    binding: Option<Box<BufferBinding>>,
     #[cfg(any(test, target_arch = "wasm32"))]
     indirect: Option<RefCell<Option<Box<KnownWords>>>>,
 }
 
-enum TileBinding {
+enum BufferBinding {
+    Feedback([u32; 2]),
     Resource(TileMemory),
     Pool(TilePool),
     Page(Rc<Cell<u64>>),
 }
 
-impl std::fmt::Debug for TileBinding {
+impl std::fmt::Debug for BufferBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Feedback(layout) => formatter
+                .debug_tuple("SamplerFeedback")
+                .field(layout)
+                .finish(),
             Self::Resource(memory) => formatter
                 .debug_tuple("TiledResource")
                 .field(memory.layout())
@@ -103,38 +108,56 @@ impl BufferMemory {
 
     pub(crate) fn physical_tile(size: u32, epoch: Rc<Cell<u64>>) -> Self {
         let mut buffer = Self::zeroed(size);
-        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Page(epoch)));
+        Rc::get_mut(&mut buffer.0).unwrap().binding = Some(Box::new(BufferBinding::Page(epoch)));
         buffer
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_physical_tile(&self) -> bool {
-        matches!(self.0.tiled.as_deref(), Some(TileBinding::Page(_)))
+        matches!(self.0.binding.as_deref(), Some(BufferBinding::Page(_)))
     }
 
     pub(crate) fn with_tiled_resource(size: u32, memory: TileMemory, indirect: bool) -> Self {
         let mut buffer = Self::allocate(size, None, false, indirect);
-        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Resource(memory)));
+        Rc::get_mut(&mut buffer.0).unwrap().binding =
+            Some(Box::new(BufferBinding::Resource(memory)));
         buffer
     }
 
     pub(crate) fn with_tile_pool(pool: TilePool) -> Self {
         let mut buffer = Self::allocate(0, None, false, false);
-        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Pool(pool)));
+        Rc::get_mut(&mut buffer.0).unwrap().binding = Some(Box::new(BufferBinding::Pool(pool)));
         buffer
     }
 
+    pub(crate) fn feedback(size: u32, layout: [u32; 2]) -> Self {
+        let mut buffer = Self::zeroed(size);
+        Rc::get_mut(&mut buffer.0).unwrap().binding =
+            Some(Box::new(BufferBinding::Feedback(layout)));
+        buffer
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn feedback_layout(&self) -> Option<[u32; 2]> {
+        match self.0.binding.as_deref()? {
+            BufferBinding::Feedback(layout) => Some(*layout),
+            _ => None,
+        }
+    }
+
     pub(crate) fn tiled_resource(&self) -> Option<&TileMemory> {
-        match self.0.tiled.as_deref()? {
-            TileBinding::Resource(memory) => Some(memory),
-            TileBinding::Pool(_) | TileBinding::Page(_) => None,
+        match self.0.binding.as_deref()? {
+            BufferBinding::Resource(memory) => Some(memory),
+            BufferBinding::Pool(_) | BufferBinding::Page(_) | BufferBinding::Feedback(_) => None,
         }
     }
 
     pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
-        match self.0.tiled.as_deref()? {
-            TileBinding::Pool(pool) => Some(pool),
-            TileBinding::Resource(_) | TileBinding::Page(_) => None,
+        match self.0.binding.as_deref()? {
+            BufferBinding::Pool(pool) => Some(pool),
+            BufferBinding::Resource(_) | BufferBinding::Page(_) | BufferBinding::Feedback(_) => {
+                None
+            }
         }
     }
 
@@ -152,7 +175,7 @@ impl BufferMemory {
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
             range_view: None,
-            tiled: None,
+            binding: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: _indirect.then(|| RefCell::new(None)),
         }))
@@ -226,7 +249,7 @@ impl BufferMemory {
             revision: Cell::new(0),
             cpu: RefCell::default(),
             range_view: Some((self.clone(), offset)),
-            tiled: None,
+            binding: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: None,
         }))
@@ -251,7 +274,7 @@ impl BufferMemory {
     fn advance_revision(&self) -> u64 {
         let revision = self.revision().wrapping_add(1);
         self.0.revision.set(revision);
-        if let Some(TileBinding::Page(epoch)) = self.0.tiled.as_deref() {
+        if let Some(BufferBinding::Page(epoch)) = self.0.binding.as_deref() {
             epoch.set(epoch.get().wrapping_add(1));
         }
         revision

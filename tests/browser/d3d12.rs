@@ -257,6 +257,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/branch_loop.cs.dxil"),
     include_bytes!("../support/dxil/wave_branch_loop.cs.dxil"),
+    include_bytes!("../support/dxil/sentinel.cs.dxil"),
+    include_bytes!("../support/dxil/nested_exit.cs.dxil"),
     include_bytes!("../support/dxil/break.cs.dxil"),
     include_bytes!("../support/dxil/break_wave.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
@@ -391,6 +393,34 @@ async fn verify_dxil_control_flow(
                     };
                 }
             }
+        }
+        expected.push(sum);
+    }
+    for lane in 0..8 {
+        let mut value = 0u32;
+        for &v in input.iter().cycle().skip(lane).take(8) {
+            if v == 9 {
+                break;
+            }
+            value = value * 3 + v;
+        }
+        expected.push(value);
+    }
+    for lane in 0..8 {
+        let mut sum = 0;
+        for i in 0..(input[lane] & 7) {
+            let x = input[(lane + i as usize) & 7];
+            if x == 9 {
+                break;
+            }
+            for j in 0..(x & 3) {
+                let v = input[(lane + j as usize) & 7];
+                if v == 11 {
+                    break;
+                }
+                sum = sum * 3 + v;
+            }
+            sum += i;
         }
         expected.push(sum);
     }

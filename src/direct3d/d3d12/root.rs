@@ -396,8 +396,8 @@ impl Arguments {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let (buffer, offset) = device.buffer_address(address)?;
-        if buffer.heap_type() == HeapType::Readback || kind == Kind::Uav && !buffer.allows_uav() {
+        let (buffer, offset) = device.buffer_view_at(address, 4, kind == Kind::Uav)?;
+        if buffer.heap_type() == HeapType::Readback {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.values[index as usize] = Value::View(buffer, offset);

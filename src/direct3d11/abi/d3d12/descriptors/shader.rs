@@ -19,8 +19,9 @@ impl Process {
                     Descriptor::constant(None)?
                 } else {
                     let raw = memory::read::<12>(h, a[0])?;
-                    let (buffer, offset) = d.buffer_address(wide(&raw, 0))?;
-                    Descriptor::constant(Some((&buffer, offset, memory::at_u32(&raw, 8))))?
+                    let size = memory::at_u32(&raw, 8);
+                    let (buffer, offset) = d.buffer_view_at(wide(&raw, 0), size, false)?;
+                    Descriptor::constant(Some((&buffer, offset, size)))?
                 };
                 (a[1], descriptor)
             }

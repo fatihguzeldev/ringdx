@@ -169,31 +169,52 @@ impl WeakBuffer {
 }
 
 impl Device {
-    pub(crate) fn buffer_address(&self, address: u64) -> Result<(Buffer, u32)> {
+    /// A GPU address alone does not identify a placed resource. Filter by
+    /// the complete required span and flags before testing uniqueness.
+    pub(crate) fn buffer_view_at(
+        &self,
+        address: u64,
+        size: u32,
+        needs_uav: bool,
+    ) -> Result<(Buffer, u32)> {
         self.check_live()?;
+        if size == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let owner = self.owner();
         let addresses = owner.addresses().0.borrow();
         let mut candidates = addresses.range(..=(address, usize::MAX)).rev();
         let (&(start, _), weak) = candidates.next().ok_or(Error::INVALID_ARGUMENT)?;
         let nearest = weak.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &nearest.heap.0;
-        if address - heap.address >= u64::from(heap.memory.size()) {
+        let end = address
+            .checked_add(u64::from(size))
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if end - heap.address > u64::from(heap.memory.size()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let delta = address - start;
+        let covers = |view: &View, base| {
+            (!needs_uav || view.allow_uav) && end - base <= u64::from(view.size)
+        };
         if heap.placements.is_none() {
-            return Ok((Buffer(nearest), delta as u32));
+            return if covers(&nearest, start) {
+                Ok((Buffer(nearest), (address - start) as u32))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            };
         }
         let mut found =
-            (delta < u64::from(nearest.size)).then(|| (Buffer(nearest.clone()), delta as u32));
+            covers(&nearest, start).then(|| (Buffer(nearest.clone()), (address - start) as u32));
         let span = u64::from(heap.largest_view.get());
         for (&(base, _), weak) in candidates {
-            let delta = address - base;
-            if base < heap.address || delta >= span {
+            if base < heap.address || end - base > span {
                 break;
             }
             let view = weak.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
-            if delta < u64::from(view.size) && found.replace((Buffer(view), delta as u32)).is_some()
+            if covers(&view, base)
+                && found
+                    .replace((Buffer(view), (address - base) as u32))
+                    .is_some()
             {
                 return Err(Error::UNSUPPORTED);
             }
@@ -511,14 +532,14 @@ mod tests {
             .create_buffer(HeapType::Default, 32, ResourceState::COMMON)
             .unwrap();
         let base = buffer.gpu_virtual_address();
-        let (resolved, offset) = device.buffer_address(base + 31).unwrap();
+        let (resolved, offset) = device.buffer_view_at(base + 31, 1, false).unwrap();
         assert!(resolved.same_object(&buffer));
         assert_eq!(offset, 31);
-        assert!(device.buffer_address(base + 32).is_err());
-        assert!(device.buffer_address(base - 1).is_err());
-        assert!(device.buffer_address(u64::MAX).is_err());
+        assert!(device.buffer_view_at(base + 32, 1, false).is_err());
+        assert!(device.buffer_view_at(base - 1, 1, false).is_err());
+        assert!(device.buffer_view_at(u64::MAX, 1, false).is_err());
         drop((buffer, resolved));
-        assert!(device.buffer_address(base).is_err());
+        assert!(device.buffer_view_at(base, 1, false).is_err());
         assert!(device.owner().addresses().0.borrow().is_empty());
     }
 
@@ -538,14 +559,32 @@ mod tests {
         assert_eq!(start, wide.gpu_virtual_address() + 65536);
         assert!(narrow.allows_uav() && !wide.allows_uav());
         assert_eq!(wide.heap_flags(), 0xc0);
-        assert!(matches!(d.buffer_address(start), Err(Error::UNSUPPORTED)));
-        assert!(d.buffer_address(start + 16).unwrap().0.same_object(&wide));
+        assert!(matches!(
+            d.buffer_view_at(start, 1, false),
+            Err(Error::UNSUPPORTED)
+        ));
+        assert!(
+            d.buffer_view_at(start + 16, 1, false)
+                .unwrap()
+                .0
+                .same_object(&wide)
+        );
+        let (read, offset) = d.buffer_view_at(start, 32, false).unwrap();
+        assert!(read.same_object(&wide));
+        assert_eq!(offset, 65536);
+        let (write, offset) = d.buffer_view_at(start, 16, true).unwrap();
+        assert!(write.same_object(&narrow));
+        assert_eq!(offset, 0);
+        assert!(d.buffer_view_at(start, 17, true).is_err());
+        assert!(d.buffer_view_at(start, 33, false).is_err());
+        assert!(d.buffer_view_at(u64::MAX - 2, 4, false).is_err());
+        drop((read, write));
         drop((heap, wide));
-        let (resolved, offset) = d.buffer_address(start + 15).unwrap();
+        let (resolved, offset) = d.buffer_view_at(start + 15, 1, false).unwrap();
         assert!(resolved.same_object(&narrow));
         assert_eq!(offset, 15);
         drop((resolved, narrow));
-        assert!(d.buffer_address(start).is_err());
+        assert!(d.buffer_view_at(start, 1, false).is_err());
     }
 
     #[test]

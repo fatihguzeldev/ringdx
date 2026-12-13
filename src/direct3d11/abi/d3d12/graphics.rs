@@ -252,9 +252,9 @@ pub(super) fn record(
                     list.unbind_stream_output(slot);
                     continue;
                 }
-                let (data, offset) = device.buffer_address(word(0))?;
-                let (cursor, byte) = device.buffer_address(word(16))?;
                 let size = u32::try_from(word(8)).map_err(|_| Error::INVALID_ARGUMENT)?;
+                let (data, offset) = device.buffer_view_at(word(0), size, false)?;
+                let (cursor, byte) = device.buffer_view_at(word(16), 4, false)?;
                 list.set_stream_output(slot, &data, offset, size, &cursor, byte);
             }
         }
@@ -287,7 +287,7 @@ pub(super) fn record(
                     }
                     continue;
                 }
-                let (buffer, offset) = device.buffer_address(base)?;
+                let (buffer, offset) = device.buffer_view_at(base, size, false)?;
                 let value = memory::at_u32(view, 12);
                 if indexed {
                     let format = match value {

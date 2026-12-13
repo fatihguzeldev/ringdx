@@ -1,8 +1,9 @@
+// Lane zero selects three vertices. Lanes one and two each request only one.
 // The second mesh group generates indices [0, 1, 2] relative to its own
 // output base and moves its triangle one NDC unit to the right.
 async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
-    const MESH: &[u8] = include_bytes!("../support/dxil/triangle.ms.dxil");
+    const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");

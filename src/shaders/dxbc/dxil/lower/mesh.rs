@@ -30,6 +30,8 @@ pub(crate) struct Layout {
 pub(in crate::shaders::dxbc::dxil) struct Outputs {
     layout: Layout,
     counts: Option<[Value; 2]>,
+    count_slot: u32,
+    broadcast: bool,
     group: Option<Value>,
 }
 
@@ -150,13 +152,20 @@ impl MeshShader {
             mesh: Some(Outputs {
                 layout,
                 counts: None,
+                count_slot: values.shared.len() as u32 + 1,
+                broadcast: false,
                 group: None,
             }),
             ..Default::default()
         };
+        let declarations = words.len();
         let sig = function(&mut words, sig, values, records, 0, false, at)?;
-        if sig.mesh.and_then(|m| m.counts).is_none() {
-            return Err(bad());
+        let outputs = sig.mesh.filter(|m| m.counts.is_some()).ok_or_else(bad)?;
+        if outputs.broadcast {
+            words.splice(
+                declarations..declarations,
+                [0x0400_009f, 0x0011_f000, outputs.count_slot, 8],
+            );
         }
         let compute = compile(words, at)?;
         Ok(Self {
@@ -319,14 +328,14 @@ impl Body {
                 if vertices.float(at)? || primitives.float(at)? {
                     return Err(bad());
                 }
+                let broadcast = self.sig.threads > 1
+                    && !matches!(
+                        (vertices, primitives),
+                        (Value::Constant(..), Value::Constant(..))
+                    );
                 let linear = self.group_linear();
                 let vertices = self.scalar(84, &[vertices, uint(l.vertices)], false)?;
                 let primitives = self.scalar(84, &[primitives, uint(l.primitives)], false)?;
-                self.sig.mesh = Some(Outputs {
-                    counts: Some([vertices, primitives]),
-                    group: Some(linear),
-                    ..mesh
-                });
                 let lane = Value::Scalar {
                     file: 36,
                     index: 0,
@@ -342,6 +351,33 @@ impl Body {
                         self.scalar(35, &[linear, uint(20), uint(i as u32 * 4)], false)?;
                     self.mesh_store(2, address, v)?;
                 }
+                // SetMeshOutputCounts is uniform control flow. The first
+                // lane's arguments govern every subsequent vertex/index store.
+                let mut counts = [vertices, primitives];
+                if broadcast {
+                    for (i, &v) in counts.iter().enumerate() {
+                        self.instruction(
+                            166,
+                            &[0x0011_f012, mesh.count_slot],
+                            &[uint(i as u32 * 4), v],
+                        )?;
+                    }
+                }
+                self.code.push(0x0100_0015);
+                if broadcast {
+                    self.code.push(0x0100_18be);
+                    counts = [
+                        self.shared_load(mesh.count_slot, uint(0), false)?,
+                        self.shared_load(mesh.count_slot, uint(4), false)?,
+                    ];
+                }
+                self.sig.mesh = Some(Outputs {
+                    counts: Some(counts),
+                    group: Some(linear),
+                    broadcast,
+                    ..mesh
+                });
+                return Ok(());
             }
             (171, "storeVertexOutput.f32" | "storeVertexOutput.i32", &[id, row, col, v, index]) => {
                 let (location, lane, float) = self.sig.output.location(id, row, col, at)?;

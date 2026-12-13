@@ -10,7 +10,7 @@ use crate::{
         Texture2D, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource,
         TextureStorage, TextureUsage, VolumeData,
         sharing::{RESTRICTED_CONTENT, SHARED_RESOURCE_RESTRICTIONS, ShareKind, ShareRestrictions},
-        texture::{ColorFamily, TextureLayout},
+        texture::{ColorFamily, GENERATE_MIPS, RESOURCE_CLAMP, TextureLayout, mip_options},
     },
     graphics::{
         PixelFormat, VideoView,
@@ -19,9 +19,7 @@ use crate::{
 };
 use std::{ops::Range, rc::Rc};
 
-const GENERATE_MIPS: u32 = 1;
 const SHARED: u32 = 2;
-const RESOURCE_CLAMP: u32 = 0x80;
 const SHARED_KEYED_MUTEX: u32 = 0x100;
 const GDI_COMPATIBLE: u32 = 0x200;
 const SHARED_NTHANDLE: u32 = 0x800;
@@ -89,10 +87,10 @@ impl Process {
         if args[1] != 0 && depth_family.is_some() && !staging_depth {
             return Err(Error::UNSUPPORTED);
         }
-        let generate_mips = descriptor.generate_mips()?;
-        let resource_clamp = descriptor.resource_clamp()?;
-        let sharing = descriptor.options().0 & (SHARED | NT_KEYED | SHARED_RESOURCE_RESTRICTIONS);
-        let gdi_compatible = descriptor.options().0 & GDI_COMPATIBLE != 0;
+        let (misc, bind, usage, samples) = descriptor.options();
+        let (generate_mips, resource_clamp) = mip_options(misc, bind, usage, samples)?;
+        let sharing = misc & (SHARED | NT_KEYED | SHARED_RESOURCE_RESTRICTIONS);
+        let gdi_compatible = misc & GDI_COMPATIBLE != 0;
         if gdi_compatible && !host.dxgi_gdi_available() {
             return Err(crate::dxgi::Error::UNSUPPORTED.into());
         }
@@ -893,29 +891,6 @@ impl Descriptor {
             Self::Two(two) => (two.misc, two.desc.bind, two.desc.usage, two.samples),
             Self::Three(desc, flags, _) => (*flags, desc.bind, desc.usage, 1),
         }
-    }
-
-    fn resource_clamp(&self) -> Result<bool> {
-        let (flags, bind, _, samples) = self.options();
-        let requested = flags & RESOURCE_CLAMP != 0;
-        if requested && (samples != 1 || !bind.contains(TextureBind::SHADER_RESOURCE)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        Ok(requested)
-    }
-
-    fn generate_mips(&self) -> Result<bool> {
-        let (flags, bind, usage, samples) = self.options();
-        if flags & GENERATE_MIPS == 0 {
-            return Ok(false);
-        }
-        if samples != 1
-            || usage != TextureUsage::Default
-            || !bind.contains(TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE)
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        Ok(true)
     }
 
     fn depth_family(&self) -> Option<DepthTextureFormat> {

@@ -60,6 +60,27 @@ pub enum TextureUsage {
     Staging(super::CpuAccess),
 }
 
+pub(super) const GENERATE_MIPS: u32 = 1;
+pub(super) const TEXTURE_CUBE: u32 = 4;
+pub(super) const RESOURCE_CLAMP: u32 = 0x80;
+
+pub(super) fn mip_options(
+    flags: u32,
+    bind: TextureBind,
+    usage: TextureUsage,
+    samples: u32,
+) -> Result<(bool, bool)> {
+    let generate = flags & GENERATE_MIPS != 0;
+    let clamp = flags & RESOURCE_CLAMP != 0;
+    if (generate || clamp) && (samples != 1 || !bind.contains(TextureBind::SHADER_RESOURCE))
+        || generate
+            && (usage != TextureUsage::Default || !bind.contains(TextureBind::RENDER_TARGET))
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok((generate, clamp))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Texture2DDesc {
     pub width: u32,
@@ -648,10 +669,16 @@ impl Device {
         &self,
         desc: Texture2DDesc,
         texture: &crate::direct3d::d3d12::Texture,
+        misc: u32,
         lease: Rc<super::on12::Wrapped>,
     ) -> Result<Texture2D> {
         let layers = texture.layout().layers;
         let count = texture.sample_count();
+        let (generate, clamp) = mip_options(misc, desc.bind, desc.usage, count)?;
+        let cube = misc & TEXTURE_CUBE != 0;
+        if cube && (texture.layout().dimension != 3 || count != 1 || !layers.is_multiple_of(6)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let mut allocation = if texture.layout().dimension == 4 {
             self.prepare_texture_3d(
                 Texture3DDesc {
@@ -666,7 +693,20 @@ impl Device {
                 None,
             )?
         } else {
-            let dimension = if texture.layout().dimension == 2 {
+            let dimension = if cube {
+                self.validate_texture_layers(layers)?;
+                if layers == 6 {
+                    TextureDimension::Cube
+                } else {
+                    if self
+                        .feature_level()
+                        .is_some_and(|level| level < FeatureLevel::Level10_1)
+                    {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    TextureDimension::CubeArray
+                }
+            } else if texture.layout().dimension == 2 {
                 self.validate_1d_layers(desc.format, layers)?
             } else {
                 self.validate_2d_layers(layers, count)?
@@ -698,6 +738,8 @@ impl Device {
         if !desc.format.attachment_depth() {
             allocation.set_color_family(ColorFamily::from_dxgi(texture.dxgi_format()));
         }
+        allocation.guest_generate_mips = Some(generate);
+        allocation.guest_resource_clamp = clamp;
         allocation.on12 = lease.into();
         Ok(Texture2D {
             device: self.clone(),

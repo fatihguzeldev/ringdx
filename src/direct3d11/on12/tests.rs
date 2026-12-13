@@ -9,6 +9,7 @@ use crate::{
 struct Backend {
     loss: DeviceLoss,
     clears: Vec<u64>,
+    generated: Vec<(u64, u64)>,
     submissions: u32,
     tiles: u32,
     marker: Option<BlitCompletion>,
@@ -58,6 +59,17 @@ impl Renderer for Backend {
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
+    fn generate_mip(
+        &mut self,
+        source: &crate::graphics::Image,
+        adjacent: Option<(&crate::graphics::Image, f32)>,
+        dest: &crate::graphics::Image,
+    ) -> std::result::Result<(), RenderError> {
+        assert!(adjacent.is_none());
+        self.generated.push((source.id(), dest.id()));
+        Ok(())
+    }
+
     fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
         self.clears.push(clear.target.id());
         Ok(())
@@ -1335,4 +1347,74 @@ fn wrapped_stream_output_preserves_append_cursor_and_placement() {
         Err(Error::INVALID_CALL)
     );
     assert_eq!(&cursor.cpu_contents().unwrap()[..4], &16u32.to_le_bytes());
+}
+
+#[test]
+fn wrapped_cube_arrays_keep_native_faces_and_explicit_mip_flags() {
+    use crate::graphics::modern::TextureDimension;
+    use d3d12::texture::layout::Layout;
+    let mut gpu = Backend::default();
+    let native = explicit(&gpu);
+    let device = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    for (layers, dimension) in [
+        (6, TextureDimension::Cube),
+        (12, TextureDimension::CubeArray),
+    ] {
+        let original = native
+            .create_texture_layout(
+                Layout {
+                    dimension: 3,
+                    width: 8,
+                    height: 8,
+                    layers,
+                    mips: 2,
+                    format: 28,
+                },
+                1,
+                1,
+                S::COMMON,
+            )
+            .unwrap();
+        let wrap = |misc, bind| {
+            device.create_wrapped_texture(
+                &original,
+                ResourceFlags {
+                    misc,
+                    bind,
+                    ..Default::default()
+                },
+                S::RENDER_TARGET,
+                S::COMMON,
+            )
+        };
+        assert!(matches!(
+            wrap(GENERATE_MIPS | RESOURCE_CLAMP, 0),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        assert!(matches!(
+            wrap(GENERATE_MIPS, TextureBind::SHADER_RESOURCE.0),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        assert!(matches!(
+            wrap(RESOURCE_CLAMP, TextureBind::RENDER_TARGET.0),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        assert_eq!(original.state(), S::COMMON);
+        let cube = wrap(TEXTURE_CUBE | GENERATE_MIPS, 0).unwrap();
+        let view = device.create_shader_resource_view(&cube, 0, 2).unwrap();
+        assert_eq!(view.dimension(), dimension);
+        let ctx = device.immediate_context();
+        ctx.generate_mips(&mut gpu, &view).unwrap();
+        let face = |i| original.subresource(i).unwrap().interop_image().id();
+        assert!(
+            gpu.generated
+                .drain(..)
+                .eq((0..layers).map(|i| (face(i * 2), face(i * 2 + 1))))
+        );
+        let clamp = TextureResource::Texture2D(wrap(RESOURCE_CLAMP, 0).unwrap());
+        assert!(clamp.allows_guest_min_lod());
+        ctx.set_resource_min_lod(&clamp, 0.5).unwrap();
+        assert_eq!(ctx.resource_min_lod(&clamp), Ok(0.5));
+        assert!(!TextureResource::Texture2D(cube).allows_guest_min_lod());
+    }
 }

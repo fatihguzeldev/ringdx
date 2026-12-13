@@ -3,6 +3,7 @@
 use super::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferUsage, Texture2D, Texture2DDesc, Texture3D,
     TextureBind, TextureResource, TextureStorage, TextureUsage,
+    texture::{GENERATE_MIPS, RESOURCE_CLAMP, TEXTURE_CUBE},
 };
 use super::{Device, Error, FeatureLevel, Result};
 use crate::{
@@ -382,8 +383,10 @@ impl Device {
     ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
         let tiled = texture.interop_image().tiled_resource().is_some();
+        let allowed = GENERATE_MIPS | TEXTURE_CUBE | if tiled { TILED } else { RESOURCE_CLAMP };
         if flags.cpu_access != 0
-            || flags.misc & !(if tiled { TILED } else { 0 }) != 0
+            || flags.misc & !allowed != 0
+            || flags.misc & GENERATE_MIPS != 0 && flags.misc & RESOURCE_CLAMP != 0
             || flags.stride != 0
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -406,7 +409,7 @@ impl Device {
             bind,
             usage: TextureUsage::Default,
         };
-        let wrapper = self.wrap_texture(desc, texture, lease.clone())?;
+        let wrapper = self.wrap_texture(desc, texture, flags.misc, lease.clone())?;
         Ok((wrapper, lease))
     }
 

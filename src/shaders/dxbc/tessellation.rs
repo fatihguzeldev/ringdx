@@ -86,6 +86,13 @@ impl DomainShader {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        Self::parse_with_bindings(bytes, super::BindingModel::Registers)
+    }
+
+    pub(crate) fn parse_with_bindings(
+        bytes: &[u8],
+        model: super::BindingModel,
+    ) -> Result<Self, ShaderError> {
         let Container {
             program,
             aon9,
@@ -131,7 +138,7 @@ impl DomainShader {
         let mut shader = Shader {
             stage: Stage::Domain,
             downlevel: None,
-            program: Program::parse(program, Stage::Domain, &input, &output, &patch)?,
+            program: Program::parse(program, Stage::Domain, &input, &output, &patch, model)?,
             input,
             output,
         };
@@ -320,6 +327,13 @@ impl HullShader {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        Self::parse_with_bindings(bytes, super::BindingModel::Registers)
+    }
+
+    pub(crate) fn parse_with_bindings(
+        bytes: &[u8],
+        model: super::BindingModel,
+    ) -> Result<Self, ShaderError> {
         use super::tokens::{LiteralBank, PhaseSignatures, instruction_length};
 
         let Container {
@@ -466,6 +480,7 @@ impl HullShader {
                 at,
                 kind,
                 layout.domain,
+                model,
                 PhaseSignatures {
                     geometry_output: None,
                     input: &input,

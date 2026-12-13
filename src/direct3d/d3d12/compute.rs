@@ -60,7 +60,7 @@ impl Device {
 
     pub(super) fn compile_compute(&self, code: &[u8]) -> Result<ComputePipeline> {
         self.check_live()?;
-        let shader = ComputeShader::parse(code)?;
+        let shader = ComputeShader::parse_linked(code)?;
         Ok(ComputePipeline {
             device: self.owner(),
             shader: Rc::new(shader),

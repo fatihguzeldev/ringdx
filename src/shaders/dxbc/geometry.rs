@@ -100,6 +100,13 @@ pub struct GeometryShader {
 
 impl GeometryShader {
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        Self::parse_with_bindings(bytes, super::BindingModel::Registers)
+    }
+
+    pub(crate) fn parse_with_bindings(
+        bytes: &[u8],
+        model: super::BindingModel,
+    ) -> Result<Self, ShaderError> {
         let parts = super::container::Parts::parse(bytes)?;
         let (program, _) = parts
             .program
@@ -145,7 +152,7 @@ impl GeometryShader {
                 "DXBC geometry system semantic",
             ));
         }
-        let mut program = Program::parse_geometry(program, &input, &streams)?;
+        let mut program = Program::parse_geometry(program, &input, &streams, model)?;
         program
             .storage
             .sort_by_key(|usage| usage.access == super::StorageAccess::ReadWrite);

@@ -1,6 +1,6 @@
 use super::{
-    ComputeConstantBuffer, CounterMode, CounterUse, Input, SamplePair, SamplerUse, ShaderError,
-    Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, SystemValue,
+    BindingModel, ComputeConstantBuffer, CounterMode, CounterUse, Input, SamplePair, SamplerUse,
+    ShaderError, Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, SystemValue,
     TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
     geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
@@ -36,6 +36,7 @@ mod flow;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod indirect_writes;
 pub(super) mod raw;
+mod samplers;
 pub(crate) mod sm51;
 mod subroutines;
 mod uniform_resources;
@@ -1712,10 +1713,12 @@ impl Program {
         input: &[Input],
         output: &[Input],
         patch: &[Input],
+        model: BindingModel,
     ) -> Result<Self, ShaderError> {
         Self::parse_with_signatures(
             chunk,
             stage,
+            model,
             PhaseSignatures {
                 input,
                 output,
@@ -1730,10 +1733,12 @@ impl Program {
         chunk: Chunk<'_>,
         input: &[Input],
         streams: &[Vec<Input>; 4],
+        model: BindingModel,
     ) -> Result<Self, ShaderError> {
         Self::parse_with_signatures(
             chunk,
             Stage::Geometry,
+            model,
             PhaseSignatures {
                 input,
                 output: &streams[0],
@@ -1747,6 +1752,7 @@ impl Program {
     fn parse_with_signatures(
         chunk: Chunk<'_>,
         stage: Stage,
+        model: BindingModel,
         signatures: PhaseSignatures<'_>,
     ) -> Result<Self, ShaderError> {
         if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 {
@@ -1805,6 +1811,7 @@ impl Program {
             &words[2..],
             chunk.offset + 8,
             stage,
+            model,
             signatures,
             Self {
                 version,
@@ -1818,6 +1825,7 @@ impl Program {
         offset: usize,
         stage: HullPhaseKind,
         shape: TessellationDomain,
+        model: BindingModel,
         signatures: PhaseSignatures<'_>,
     ) -> Result<Self, ShaderError> {
         let program = Self {
@@ -1828,13 +1836,21 @@ impl Program {
             },
             ..Default::default()
         };
-        Self::parse_body(words, offset, Stage::Hull(stage), signatures, program)
+        Self::parse_body(
+            words,
+            offset,
+            Stage::Hull(stage),
+            model,
+            signatures,
+            program,
+        )
     }
 
     fn parse_body(
         words: &[u32],
         offset: usize,
         stage: Stage,
+        model: BindingModel,
         PhaseSignatures {
             geometry_output,
             input,
@@ -1858,14 +1874,9 @@ impl Program {
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
         let mut declared_textures = [None; TextureUse::SLOTS];
-        let mut declared_samplers = [None; SamplerUse::SLOTS];
+        let mut samplers = samplers::Samplers::default();
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_dimensions = [false; TextureUse::SLOTS];
-        let mut read_samplers = [false; SamplerUse::SLOTS];
-        let mut sample_pairs = [0u16; TextureUse::SLOTS];
-        let mut gather_pairs = [0u16; TextureUse::SLOTS];
-        let mut filtered_pairs = [0u16; TextureUse::SLOTS];
-        let mut lod_samplers = 0u16;
         let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_storage_metadata = [false; MAX_STORAGE_BINDINGS];
@@ -2415,11 +2426,7 @@ impl Program {
                                 .is_some()
                         }
                         (90, Register::Sampler(slot)) if matches!(controls, 0 | 0x800) => {
-                            let defined =
-                                declared_samplers.get_mut(slot as usize).ok_or_else(|| {
-                                    ShaderError::invalid(at, "DXBC sampler slot out of range")
-                                })?;
-                            defined.replace(controls == 0x800).is_some()
+                            samplers.declare(model, slot, controls == 0x800, at)?
                         }
                         (90, Register::Sampler(_)) => {
                             return Err(ShaderError::unsupported(at, "DXBC sampler mode"));
@@ -3960,19 +3967,13 @@ impl Program {
                                 ));
                             };
                             let comparison = operation.comparison_sample();
-                            let declared = declared_samplers
-                                .get(sampler as usize)
-                                .copied()
-                                .flatten()
-                                .ok_or_else(|| {
-                                    ShaderError::invalid(at, "undeclared DXBC sampler")
-                                })?;
-                            if declared != comparison {
-                                return Err(ShaderError::invalid(
-                                    at,
-                                    "DXBC sampling operation mismatches sampler mode",
-                                ));
-                            }
+                            samplers.reference(
+                                sampler,
+                                texture,
+                                operation,
+                                min_lod.is_some(),
+                                at,
+                            )?;
                             if comparison {
                                 if !operation.gathers() && resource.swizzle != [0; 4] {
                                     return Err(ShaderError::invalid(
@@ -3991,15 +3992,13 @@ impl Program {
                                     TextureDimension::Cube | TextureDimension::CubeArray
                                 );
                             }
-                            read_samplers[sampler as usize] = true;
-                            if min_lod.is_some() {
-                                lod_samplers |= 1 << sampler;
+                            if min_lod.is_some() || sampler as usize >= SamplerUse::SLOTS {
                                 addressed_cubes[texture as usize] |= matches!(
                                     dimension,
                                     TextureDimension::Cube | TextureDimension::CubeArray
                                 );
                             }
-                            sample_pairs[texture as usize] |= 1 << sampler;
+
                             if let Op::Gather { offset, .. } = operation {
                                 let cube = matches!(
                                     dimension,
@@ -4045,7 +4044,7 @@ impl Program {
                                         at,
                                     )?;
                                 }
-                                gather_pairs[texture as usize] |= 1 << sampler;
+
                                 addressed_cubes[texture as usize] |= cube;
                             } else {
                                 if sampler_source.swizzle != [0, 1, 2, 3] {
@@ -4055,10 +4054,8 @@ impl Program {
                                     ));
                                 }
                                 if operation.lod_query() {
-                                    lod_samplers |= 1 << sampler;
                                     mask = dimension.gradient_mask();
                                 } else if !comparison {
-                                    filtered_pairs[texture as usize] |= 1 << sampler;
                                     addressed_cubes[texture as usize] |=
                                         matches!(
                                             dimension,
@@ -4321,43 +4318,7 @@ impl Program {
                     })
             })
             .collect();
-        let native_samplers = filtered_pairs
-            .iter()
-            .zip(addressed_cubes)
-            .filter(|&(_, cube)| !cube)
-            .fold(0u16, |mask, (samplers, _)| mask | samplers);
-        let manual_samplers = sample_pairs
-            .iter()
-            .zip(addressed_cubes)
-            .zip(gather_pairs)
-            .fold(lod_samplers, |mask, ((samplers, cube), gather)| {
-                mask | if cube { *samplers } else { gather }
-            });
-        program.samplers = read_samplers
-            .into_iter()
-            .enumerate()
-            .filter(|&(_, read)| read)
-            .map(|(slot, _)| SamplerUse {
-                stage,
-                slot: slot as u32,
-                comparison: declared_samplers[slot].unwrap(),
-                native: native_samplers & (1 << slot) != 0,
-                manual: manual_samplers & (1 << slot) != 0,
-            })
-            .collect();
-        for (texture_slot, mut samplers) in sample_pairs.into_iter().enumerate() {
-            while samplers != 0 {
-                program.sample_pairs.push(SamplePair {
-                    stage,
-                    texture_slot: texture_slot as u32,
-                    sampler_slot: samplers.trailing_zeros(),
-                    comparison: declared_samplers[samplers.trailing_zeros() as usize].unwrap(),
-                    gather: gather_pairs[texture_slot] & (1 << samplers.trailing_zeros()) != 0,
-                    filters: filtered_pairs[texture_slot] & (1 << samplers.trailing_zeros()) != 0,
-                });
-                samplers &= samplers - 1;
-            }
-        }
+        samplers.finish(&mut program, stage, &addressed_cubes);
         if stage == super::ResourceStage::Compute {
             if program.subroutines.is_empty() {
                 barriers::lower_control(&mut program)?;

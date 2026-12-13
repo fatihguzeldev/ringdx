@@ -488,7 +488,12 @@ fn emit_sample(
                 };
                 format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
             };
-            if comparison || texture.addressed_cube || virtualized || sample_clamp {
+            if comparison
+                || texture.addressed_cube
+                || virtualized
+                || sample_clamp
+                || slot as usize >= SamplerUse::SLOTS
+            {
                 let condition = if comparison {
                     format!("{border}_bound && {settings}.x != 0u")
                 } else {

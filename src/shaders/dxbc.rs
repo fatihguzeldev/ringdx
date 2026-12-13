@@ -428,7 +428,11 @@ impl ComputeShader {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
-        Self::parse_compute(bytes, None)
+        Self::parse_compute(bytes, None, BindingModel::Registers)
+    }
+
+    pub(crate) fn parse_linked(bytes: &[u8]) -> Result<Self, ShaderError> {
+        Self::parse_compute(bytes, None, BindingModel::Linked)
     }
 
     /// Add two read-only views for the argument records and their GPU-written count.
@@ -436,10 +440,14 @@ impl ComputeShader {
         if stride < 12 || !stride.is_multiple_of(4) {
             return Err(ShaderError::invalid(0, "invalid dispatch stride"));
         }
-        Self::parse_compute(bytes, Some(stride))
+        Self::parse_compute(bytes, Some(stride), BindingModel::Linked)
     }
 
-    fn parse_compute(bytes: &[u8], stream_stride: Option<u32>) -> Result<Self, ShaderError> {
+    fn parse_compute(
+        bytes: &[u8],
+        stream_stride: Option<u32>,
+        model: BindingModel,
+    ) -> Result<Self, ShaderError> {
         let container::Container {
             program,
             aon9,
@@ -456,7 +464,7 @@ impl ComputeShader {
         let mut shader = Shader {
             stage: Stage::Compute,
             downlevel: None,
-            program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[])?,
+            program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[], model)?,
             input,
             output,
         };
@@ -942,15 +950,29 @@ pub struct SamplerUse {
     pub(crate) manual: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingModel {
+    Registers,
+    Linked,
+}
+
 impl SamplerUse {
     pub const SLOTS: usize = 16;
+    // A Tier 1 table can reference 16 dynamic and 2032 static states.
+    pub(crate) const LINKED_SLOTS: usize = 2048;
 
     pub const fn binding(self) -> u32 {
         Self::binding_for(self.stage, self.slot)
     }
 
     pub(crate) const fn binding_for(stage: ResourceStage, slot: u32) -> u32 {
-        resource_binding_base(stage) + TextureUse::SLOTS as u32 + slot
+        if slot < Self::SLOTS as u32 {
+            resource_binding_base(stage) + TextureUse::SLOTS as u32 + slot
+        } else {
+            // Addressed samplers beyond the native register bank contribute
+            // constants, never a WebGPU binding. Keep their names stage-local.
+            0x10000 + stage.sampled_metadata_lane() as u32 * Self::LINKED_SLOTS as u32 + slot
+        }
     }
 }
 
@@ -1240,6 +1262,14 @@ impl Shader {
     }
 
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
+        Self::parse_with_bindings(bytes, stage, BindingModel::Registers)
+    }
+
+    pub(crate) fn parse_with_bindings(
+        bytes: &[u8],
+        stage: ShaderStage,
+        model: BindingModel,
+    ) -> Result<Self, ShaderError> {
         let container::Container {
             program,
             aon9,
@@ -1249,7 +1279,8 @@ impl Shader {
         } = container::Container::parse(bytes)?;
         let program_offset = program.offset;
         let downlevel = aon9.map(|part| part.downlevel_profile(stage)).transpose()?;
-        let mut program = tokens::Program::parse(program, stage.into(), &input, &output, &[])?;
+        let mut program =
+            tokens::Program::parse(program, stage.into(), &input, &output, &[], model)?;
         if stage == ShaderStage::Vertex {
             program
                 .storage

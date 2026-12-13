@@ -113,7 +113,7 @@ fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBi
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::webgpu) struct SamplerSettings {
-    slots: Option<Rc<[SamplerProgram; SamplerUse::SLOTS]>>,
+    slots: Option<Rc<[SamplerProgram]>>,
     textures: Option<Rc<[SamplerTexture]>>,
     extended: bool,
 }
@@ -143,7 +143,11 @@ impl SamplerSettings {
         bindings: TextureBindings<'_>,
         atlas: bool,
     ) -> Self {
-        let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
+        let mut slots = Vec::new();
+        // Linked samplers past the native bank always use shader addressing.
+        // Do not grow the hot-path masks to the entire virtual sampler heap.
+        let native_bit = |slot| 1u16.checked_shl(slot).unwrap_or_default();
+        let mut overflow = false;
         let mut texture_slots = 0u16;
         let mut border_slots = 0u16;
         let mut extended = false;
@@ -154,13 +158,15 @@ impl SamplerSettings {
                 .and_then(Option::as_ref)
                 .is_some_and(|view| view.resource_min_lod > 0.0)
             {
-                mask | 1 << pair.sampler_slot
+                mask | native_bit(pair.sampler_slot)
             } else {
                 mask
             }
         });
         for sampler in samplers {
-            let manual = atlas || sampler.manual || (clamped & (1 << sampler.slot)) != 0;
+            let bit = native_bit(sampler.slot);
+            overflow |= bit == 0;
+            let manual = atlas || sampler.manual || clamped & bit != 0;
             let state = bindings
                 .samplers
                 .get(sampler.slot as usize)
@@ -168,8 +174,7 @@ impl SamplerSettings {
                 .flatten()
                 .or_else(|| (manual && !sampler.comparison).then(default_sampler));
             if sampler.comparison || manual {
-                slots.get_or_insert_default();
-                texture_slots |= 1 << sampler.slot;
+                texture_slots |= bit;
                 extended = true;
             }
             if let Some(state) = state {
@@ -184,7 +189,11 @@ impl SamplerSettings {
                 if !emulated && bias == 0 {
                     continue;
                 }
-                let program = &mut slots.get_or_insert_default()[sampler.slot as usize];
+                let slot = sampler.slot as usize;
+                if slots.len() <= slot {
+                    slots.resize(slot + 1, SamplerProgram::default());
+                }
+                let program = &mut slots[slot];
                 program.bias = bias;
                 if emulated {
                     extended = true;
@@ -209,26 +218,40 @@ impl SamplerSettings {
                     program.comparison = state.comparison().map_or(0, |op| op as u32 + 1);
                 }
                 if border {
-                    texture_slots |= 1 << sampler.slot;
-                    border_slots |= 1 << sampler.slot;
+                    texture_slots |= bit;
+                    border_slots |= bit;
                 }
                 if reduced {
-                    texture_slots |= 1 << sampler.slot;
+                    texture_slots |= bit;
                 }
             }
         }
-        let textures = (texture_slots != 0).then(|| {
+        let textures = (texture_slots != 0 || overflow).then(|| {
             pairs
-                .filter(|pair| texture_slots & (1 << pair.sampler_slot) != 0)
+                .filter(|pair| {
+                    let bit = native_bit(pair.sampler_slot);
+                    bit == 0 || texture_slots & bit != 0
+                })
                 .map(|pair| {
                     let view = bindings
                         .textures
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref);
                     let image = view.and_then(|view| view.levels.first());
-                    let color = if border_slots & (1 << pair.sampler_slot) != 0 {
+                    let bit = native_bit(pair.sampler_slot);
+                    let state = bindings
+                        .samplers
+                        .get(pair.sampler_slot as usize)
+                        .copied()
+                        .flatten();
+                    let border = border_slots & bit != 0
+                        || bit == 0
+                            && state.is_some_and(|s| {
+                                let d = s.desc();
+                                [d.u, d.v, d.w].contains(&AddressMode::Border)
+                            });
+                    let color = if border {
                         image.map_or([0; 4], |image| {
-                            let state = bindings.samplers[pair.sampler_slot as usize];
                             let input = state.map_or([0.; 4], SamplerBinding::border_color);
                             border::color(image.format(), input).map(f32::to_bits)
                         })
@@ -247,10 +270,13 @@ impl SamplerSettings {
                         },
                     }
                 })
+                // Identical to the generated defaults; avoid searching and
+                // rebuilding a large source string for each ordinary pair.
+                .filter(|t| !t.bound || t.unorm != 0 || t.color != [0; 4])
                 .collect()
         });
         Self {
-            slots: slots.map(Rc::new),
+            slots: (extended || !slots.is_empty()).then(|| slots.into()),
             textures,
             extended,
         }
@@ -723,10 +749,12 @@ pub(super) fn validate(
     }
     let mut sampler_counts = [0; 2];
     for &binding in samplers {
-        if native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group {
-            return Err(RenderError::Unsupported);
+        if binding.native {
+            if native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group {
+                return Err(RenderError::Unsupported);
+            }
+            sampler_counts[stage_index(binding.stage)] += 1;
         }
-        sampler_counts[stage_index(binding.stage)] += 1;
         if !valid_sampler(sampler(draw, binding.stage, binding.slot), binding) {
             return Err(RenderError::InvalidCall);
         }
@@ -947,12 +975,14 @@ pub(in crate::webgpu) fn validate_stage_layout_atlas(
         || resources.uses_texture_metadata() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
         || atlas && atlas::METADATA >= limits.max_bindings_per_bind_group
         || !atlas && resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
-        || resources.samplers.len() as u32 > limits.max_samplers_per_shader_stage
+        || resources.samplers.iter().filter(|s| s.native).count() as u32
+            > limits.max_samplers_per_shader_stage
         || resources.textures.iter().any(|texture| {
             native_sampled_binding(texture.binding()) >= limits.max_bindings_per_bind_group
         })
         || resources.samplers.iter().any(|sampler| {
-            native_sampled_binding(sampler.binding()) >= limits.max_bindings_per_bind_group
+            sampler.native
+                && native_sampled_binding(sampler.binding()) >= limits.max_bindings_per_bind_group
         })
         || resources.uses_texture_metadata()
             && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group

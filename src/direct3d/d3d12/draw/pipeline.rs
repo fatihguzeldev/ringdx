@@ -1,4 +1,5 @@
 use super::*;
+use dxbc::BindingModel::Linked;
 use modern::{
     Adjacency, InputTopology,
     stages::{self, StreamOutputElement},
@@ -158,7 +159,7 @@ impl Device {
         let (geometry, _) = link.shader(shaders.geometry, &range)?;
         let (hull, _) = link.shader(shaders.hull, &range)?;
         let (domain, _) = link.shader(shaders.domain, &range)?;
-        let vertex = dxbc::Shader::parse(&vertex, ShaderStage::Vertex)?;
+        let vertex = dxbc::Shader::parse_with_bindings(&vertex, ShaderStage::Vertex, Linked)?;
         let mut layout = Layout::default();
         for attribute in attributes {
             layout.push(*attribute, 0, None)?;
@@ -187,7 +188,8 @@ impl Device {
         output: OutputState,
     ) -> Result<GraphicsPipeline> {
         self.check_live()?;
-        let vertex = dxbc::Shader::parse(shaders.vertex, ShaderStage::Vertex)?;
+        let vertex =
+            dxbc::Shader::parse_with_bindings(shaders.vertex, ShaderStage::Vertex, Linked)?;
         let mut layout = Layout::default();
         for element in elements {
             let Some(input) = vertex.inputs().iter().find(|i| {
@@ -239,15 +241,15 @@ impl Device {
         }
         let vertex = Rc::new(vertex);
         let pixel = (!shaders.pixel.is_empty())
-            .then(|| dxbc::Shader::parse(shaders.pixel, ShaderStage::Pixel))
+            .then(|| dxbc::Shader::parse_with_bindings(shaders.pixel, ShaderStage::Pixel, Linked))
             .transpose()?
             .map(Rc::new);
         let hull = (!shaders.hull.is_empty())
-            .then(|| dxbc::HullShader::parse(shaders.hull))
+            .then(|| dxbc::HullShader::parse_with_bindings(shaders.hull, Linked))
             .transpose()?
             .map(Rc::new);
         let domain = (!shaders.domain.is_empty())
-            .then(|| dxbc::DomainShader::parse(shaders.domain))
+            .then(|| dxbc::DomainShader::parse_with_bindings(shaders.domain, Linked))
             .transpose()?
             .map(Rc::new);
         if let Some(hull) = &hull {
@@ -258,7 +260,10 @@ impl Device {
             topology = InputTopology::Patch(hull.layout().input_control_points as u8);
         }
         let stage = if !shaders.geometry.is_empty() {
-            let geometry = Rc::new(dxbc::GeometryShader::parse(shaders.geometry)?);
+            let geometry = Rc::new(dxbc::GeometryShader::parse_with_bindings(
+                shaders.geometry,
+                Linked,
+            )?);
             if hull.is_none() {
                 match (topology, geometry.input_primitive()) {
                     (

@@ -14,6 +14,7 @@ mod effects;
 mod fallback;
 mod fonts;
 mod geometry;
+mod gradient;
 mod layout;
 mod stroke;
 mod tables;
@@ -78,6 +79,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         effect: d2::effects::Effect,
     },
+    Stops {
+        factory: Rc<Canvas>,
+        stops: d2::GradientStops,
+    },
     Brush {
         factory: Rc<Canvas>,
         brush: d2::Brush,
@@ -112,6 +117,7 @@ impl Canvas {
             Self::Fallback(f) => f.weak_native(),
             Self::Collection(c) => c.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
+            Self::Stops { stops, .. } => stops.weak_native(),
             Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
             Self::Color { context, .. } => context.weak_native(),
             _ => super::weak_native(self),
@@ -135,6 +141,10 @@ impl Canvas {
             Self::Effect { .. } => I::D2dEffect,
             Self::Output { .. } => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
+            Self::Stops { .. } => I::D2dGradientStopCollection,
+            Self::Brush { brush, .. } if brush.linear_gradient().is_some() => {
+                I::D2dLinearGradientBrush
+            }
             Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Geometry { shape, .. } => shape.interface(),
@@ -385,6 +395,7 @@ impl Process {
             Canvas::DrawingDevice { .. }
             | Canvas::Target(_)
             | Canvas::Bitmap { .. }
+            | Canvas::Stops { .. }
             | Canvas::Brush { .. } => self.drawing_call(host, renderer, &value, slot, args),
             _ => self.font_call(host, &value, slot, args),
         }

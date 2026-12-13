@@ -1794,3 +1794,57 @@ fn stroke_properties_round_trip_and_fixed_nibs_ignore_geometry_scale() {
         );
     }
 }
+
+#[test]
+fn linear_brush_republishes_the_same_gradient_and_mutates_endpoints() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut gpu = OverlayBackend::default();
+        let factory = factory();
+        let mut p = Process::new(factory.clone());
+        let out = h.base + 64;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+        p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
+            .unwrap();
+        let dxgi = memory::pointer(&h, out).unwrap();
+        let create = frame(&mut h, 512, &[dxgi, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(device, 4, &[0, out]).unwrap();
+        let ctx = memory::pointer(&h, out).unwrap();
+        let data = h.store(
+            192,
+            [0f32, 0., 0., 0., 1., 1., 1., 1., 1., 1.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 9, &[data, 2, 1, 2, out]).unwrap();
+        let stops = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(stops, 4, &[]), Ok(2));
+        assert_eq!(call!(stops, 6, &[]), Ok(1));
+        assert_eq!(call!(stops, 7, &[]), Ok(2));
+        call!(stops, 5, &[out, 2]).unwrap();
+        assert_eq!(
+            memory::read::<40>(&h, out).unwrap(),
+            memory::read::<40>(&h, data).unwrap()
+        );
+        let points = h.store(240, [0f32, 0., 8., 0.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 10, &[points, 0, stops, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(brush, 12, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), stops);
+        let end = u64::from(16f32.to_bits()) | (u64::from(9f32.to_bits()) << 32);
+        call!(brush, 9, &[end]).unwrap();
+        call!(brush, 11, &[out]).unwrap();
+        assert_eq!(u64::from_le_bytes(memory::read(&h, out).unwrap()), end);
+        assert_eq!(
+            call!(ctx, 9, &[data, 2, 2, 2, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}

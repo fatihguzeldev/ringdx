@@ -102,11 +102,20 @@ fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Res
     memory::read_vec(host, addr, len)
 }
 
+pub(super) fn brush_properties(host: &impl Host, address: u64, brush: &Brush) -> Result<()> {
+    if address != 0 {
+        let [opacity, a, b, c, d, e, f] = floats(host, address)?;
+        brush.set_opacity(opacity);
+        brush.set_transform(Matrix([a, b, c, d, e, f]));
+    }
+    Ok(())
+}
 impl Canvas {
     pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::Bitmap { factory, .. }
+            | Self::Stops { factory, .. }
             | Self::Brush { factory, .. } => Ok(factory),
             _ => Err(Error::INVALID_ARGUMENT),
         }
@@ -345,6 +354,29 @@ impl Process {
                 12 => Ok(bitmap.options().into()),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Stops { stops, .. } => gradient::stops_call(host, stops, slot, a),
+            Canvas::Brush { brush, factory } if slot >= 8 && brush.linear_gradient().is_some() => {
+                let (stops, mut points) = brush.linear_gradient().unwrap();
+                match slot {
+                    8 | 9 => {
+                        points[(slot - 8) as usize] = point(a[0]);
+                        brush.set_linear_gradient(points)?;
+                        Ok(0)
+                    }
+                    10 | 11 => {
+                        structure(host, a[0], points[(slot - 10) as usize].map(f32::to_bits))
+                    }
+                    12 => self.canvas_output(
+                        host,
+                        a[0],
+                        Canvas::Stops {
+                            factory: factory.clone(),
+                            stops: stops.clone(),
+                        },
+                    ),
+                    _ => Err(NOT_IMPLEMENTED),
+                }
+            }
             Canvas::Brush { brush, factory } if slot >= 8 && brush.image_properties().is_some() => {
                 let mut props = brush.image_properties().unwrap();
                 match slot {
@@ -498,11 +530,7 @@ impl Process {
             }
             8 => {
                 let brush = ctx.device().create_solid_color_brush(floats(host, a[0])?);
-                if a[1] != 0 {
-                    let [opacity, a, b, c, d, e, f] = floats(host, a[1])?;
-                    brush.set_opacity(opacity);
-                    brush.set_transform(Matrix([a, b, c, d, e, f]));
-                }
+                brush_properties(host, a[1], &brush)?;
                 return self.canvas_output(
                     host,
                     a[2],
@@ -512,6 +540,7 @@ impl Process {
                     },
                 );
             }
+            9 | 10 => return self.create_gradient(host, target, slot, a),
             15 => ctx.draw_line(
                 point(a[0]),
                 point(a[1]),

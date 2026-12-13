@@ -1,6 +1,6 @@
 //! A placed texture has its own resource state. Identically described aliases
 //! at the same offset inherit the same physical planes, including queued writes.
-use super::super::state::alias;
+use super::super::{feedback, state::alias};
 use super::{Device, Error, ResourceState, Result, Texture, layout::Layout};
 use crate::graphics::{AllocationCharge, Image, modern::Sampling};
 use std::{
@@ -25,6 +25,7 @@ pub struct TextureHeap {
     charge: Rc<AllocationCharge>,
     aliases: Rc<alias::Heap>,
     registry: Rc<Registry>,
+    feedback: feedback::Placements,
     tiles: super::super::tiled::HeapTiles,
     alignment: u64,
     flags: u32,
@@ -99,6 +100,7 @@ impl TextureHeap {
             charge,
             aliases: Rc::default(),
             registry: Rc::default(),
+            feedback: Default::default(),
             tiles: Default::default(),
             alignment,
             flags,
@@ -112,10 +114,50 @@ impl TextureHeap {
         if !self.device.same_device(device.dxgi_device()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if !self.registry.borrow().is_empty() {
+        if !self.registry.borrow().is_empty() || !self.feedback.empty() {
             return Err(Error::UNSUPPORTED);
         }
         self.tiles.pool(self.size, &self.charge, self.flags)
+    }
+
+    pub(crate) fn place_feedback(
+        &self,
+        d: &Device,
+        offset: u64,
+        desc: feedback::Description,
+        state: ResourceState,
+    ) -> Result<feedback::Map> {
+        let (size, alignment) = desc.allocation();
+        self.validate_placement(d, offset, size, alignment, desc.flags)?;
+        let storage = self.feedback.get(offset, desc, &self.charge);
+        d.feedback(
+            desc,
+            state,
+            self.flags,
+            storage,
+            self.charge.clone(),
+            Some(self.aliases.place(offset, size)),
+        )
+    }
+
+    fn validate_placement(
+        &self,
+        d: &Device,
+        offset: u64,
+        size: u64,
+        alignment: u64,
+        flags: u32,
+    ) -> Result<()> {
+        let denied = if flags & 3 != 0 { 0x40 } else { 0x80 };
+        if !self.device.same_device(d.dxgi_device())
+            || self.flags & denied != 0
+            || alignment > self.alignment
+            || !offset.is_multiple_of(alignment)
+            || offset.checked_add(size).is_none_or(|end| end > self.size)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.tiles.prepare_placement()
     }
 
     /// Place a single-sample Texture2D with one mip, using the heap's category.
@@ -151,17 +193,8 @@ impl TextureHeap {
         let (size, alignment) = shape
             .allocation(sampling.count, 0)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let denied = if flags & 3 != 0 { 0x40 } else { 0x80 };
-        if !self.device.same_device(d.dxgi_device())
-            || self.flags & denied != 0
-            || alignment > self.alignment
-            || !offset.is_multiple_of(alignment)
-            || offset.checked_add(size).is_none_or(|end| end > self.size)
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
         let shape = shape.normalized().ok_or(Error::INVALID_ARGUMENT)?;
-        self.tiles.prepare_placement()?;
+        self.validate_placement(d, offset, size, alignment, flags)?;
         let key = Key {
             offset,
             shape,

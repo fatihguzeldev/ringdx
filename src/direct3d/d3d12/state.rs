@@ -79,6 +79,7 @@ pub(super) enum Class {
     Upload,
     Readback,
     Texture { flags: u32 },
+    Feedback { flags: u32 },
 }
 
 impl Class {
@@ -86,10 +87,17 @@ impl Class {
         use ResourceState as S;
         match self {
             Self::Buffer { flags } => match state {
+                S::RESOLVE_SOURCE | S::RESOLVE_DEST => true,
                 S::RENDER_TARGET => flags & 1 != 0,
                 S::UNORDERED_ACCESS => flags & 4 != 0,
                 _ => state.read_only() || matches!(state, S::COMMON | S::COPY_DEST | S::STREAM_OUT),
             },
+            Self::Feedback { .. } => {
+                matches!(
+                    state,
+                    S::COMMON | S::UNORDERED_ACCESS | S::RESOLVE_DEST | S::COPY_DEST
+                ) || (S::RESOLVE_SOURCE | S::COPY_SOURCE).includes(state)
+            }
             Self::Upload => state == S::GENERIC_READ,
             Self::Readback => state == S::COPY_DEST,
             Self::Texture { flags } => {
@@ -121,6 +129,9 @@ impl Class {
         self.allows(state)
             && match self {
                 Self::Buffer { .. } => true,
+                Self::Feedback { flags } => {
+                    flags & 32 != 0 || matches!(state, S::COPY_DEST | S::COPY_SOURCE)
+                }
                 // Depth/stencil images never promote from COMMON.
                 Self::Texture { flags, .. } if flags & 2 == 0 => {
                     state == S::COPY_DEST
@@ -227,7 +238,9 @@ impl Tracking {
 
     pub(super) fn resource_flags(&self) -> u32 {
         match self.class {
-            Class::Texture { flags, .. } | Class::Buffer { flags } => flags,
+            Class::Feedback { flags } | Class::Texture { flags, .. } | Class::Buffer { flags } => {
+                flags
+            }
             Class::Upload | Class::Readback => 0,
         }
     }
@@ -485,6 +498,11 @@ impl<'a> GroupStates<'a> {
             if usage.target.is_none()
                 && match resource.class {
                     Class::Buffer { .. } => true,
+                    Class::Feedback { flags } => {
+                        flags & 32 != 0
+                            || queue == QueueType::Copy
+                            || usage.promoted && usage.state.read_only()
+                    }
                     Class::Texture { .. } => {
                         queue == QueueType::Copy || usage.promoted && usage.state.read_only()
                     }

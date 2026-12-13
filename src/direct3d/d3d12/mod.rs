@@ -6,6 +6,7 @@ mod device;
 mod draw;
 mod execution;
 pub(crate) mod features;
+pub(crate) mod feedback;
 mod fence;
 mod indirect;
 pub(crate) mod interop;

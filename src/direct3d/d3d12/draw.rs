@@ -25,7 +25,8 @@ pub(crate) use attachments::{Attachment, AttachmentRange};
 mod input;
 mod pipeline;
 mod streams;
-pub(crate) use pipeline::{Element, ShaderSet};
+pub(crate) use pipeline::Element;
+pub use pipeline::ShaderSet;
 mod output;
 pub(crate) use output::OutputState;
 
@@ -372,8 +373,13 @@ impl<'a> Graphics<'a> {
             far: 1.,
         });
         let has_output = image.is_some()
-            || !state.pipeline.pixel_uavs.is_empty()
-            || !state.pipeline.pixel_storage_textures.is_empty()
+            || state.uav_stages.as_ref().map_or_else(
+                || {
+                    !state.pipeline.pixel_uavs.is_empty()
+                        || !state.pipeline.pixel_storage_textures.is_empty()
+                },
+                |masks| masks[1] != 0,
+            )
             || !queries.counts.is_empty()
             || !queries.binary.is_empty()
             || !queries.pipeline.is_empty();

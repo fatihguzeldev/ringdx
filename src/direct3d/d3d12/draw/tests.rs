@@ -1,3 +1,5 @@
+#[path = "uav_tests.rs"]
+mod uav;
 use super::*;
 use crate::{
     direct3d::d3d12::{Devices, Transition},
@@ -41,6 +43,7 @@ impl Renderer for Gpu {
             render_target: !format.is_depth(),
             blendable: !format.is_depth(),
             depth_stencil: format.is_depth(),
+            typed_uav_store: format == PixelFormat::Typed(crate::graphics::TypedFormat::R32Uint),
             multisample_resolve: !format.is_depth(),
             ..Default::default()
         }
@@ -67,6 +70,21 @@ impl Renderer for Gpu {
     }
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        if !draw.pixel_uavs.is_empty() || !draw.pixel_storage_textures.is_empty() {
+            assert!(!draw.raster_enabled);
+            if let Some(view) = draw.pixel_uavs.get(1).and_then(Option::as_ref) {
+                assert_eq!(view.counter.as_ref().unwrap().size(), 4);
+                assert_eq!(draw.pipeline.pixel_uav_counter_mask(), 2);
+                self.events.push("counter");
+            } else {
+                assert_eq!(
+                    draw.pixel_storage_textures[1].as_ref().unwrap().images[0].width(),
+                    2
+                );
+                self.events.push("typed");
+            }
+            return Ok(());
+        }
         if draw.render_layers.layer_count() != 0 {
             assert_eq!(draw.depth_read_only.bits(), 3);
             for i in 0..draw.render_layers.layer_count() {

@@ -5,7 +5,7 @@ use modern::{
 };
 
 #[derive(Default)]
-pub(crate) struct ShaderSet<'a> {
+pub struct ShaderSet<'a> {
     pub vertex: &'a [u8],
     pub pixel: &'a [u8],
     pub geometry: &'a [u8],
@@ -121,9 +121,36 @@ impl Device {
         topology: Assembly,
         attributes: &[VertexAttribute],
     ) -> Result<GraphicsPipeline> {
+        self.create_graphics_pipeline_stages(
+            ShaderSet {
+                vertex,
+                pixel,
+                ..Default::default()
+            },
+            InputTopology::Regular(topology),
+            attributes,
+        )
+    }
+
+    /// Link a complete set of stages with one interleaved vertex stream.
+    /// UAVs at the same register and space are shared by all declaring stages.
+    pub fn create_graphics_pipeline_stages(
+        &self,
+        shaders: ShaderSet<'_>,
+        topology: InputTopology,
+        attributes: &[VertexAttribute],
+    ) -> Result<GraphicsPipeline> {
         self.check_live()?;
-        let (vertex, _) = super::super::root::shader(vertex)?;
-        let (pixel, _) = super::super::root::shader(pixel)?;
+        let mut link = dxbc::RegisterLink::default();
+        let range = |_, _, _| dxbc::BindingRange {
+            visibility: 0,
+            table_end: Some(u32::MAX),
+        };
+        let (vertex, _) = link.shader(shaders.vertex, &range)?;
+        let (pixel, _) = link.shader(shaders.pixel, &range)?;
+        let (geometry, _) = link.shader(shaders.geometry, &range)?;
+        let (hull, _) = link.shader(shaders.hull, &range)?;
+        let (domain, _) = link.shader(shaders.domain, &range)?;
         let vertex = dxbc::Shader::parse(&vertex, ShaderStage::Vertex)?;
         let mut layout = Layout::default();
         for attribute in attributes {
@@ -132,10 +159,14 @@ impl Device {
         self.compile_graphics(
             vertex,
             ShaderSet {
+                vertex: &[],
                 pixel: &pixel,
-                ..Default::default()
+                geometry: &geometry,
+                hull: &hull,
+                domain: &domain,
+                ..shaders
             },
-            InputTopology::Regular(topology),
+            topology,
             layout,
             None,
         )
@@ -213,7 +244,8 @@ impl Device {
             .transpose()?
             .map(Rc::new);
         if let Some(hull) = &hull {
-            if !matches!(topology, InputTopology::Patch(_)) {
+            if !matches!(topology, InputTopology::Patch(n) if n == 0 || n == hull.layout().input_control_points as u8)
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
             topology = InputTopology::Patch(hull.layout().input_control_points as u8);

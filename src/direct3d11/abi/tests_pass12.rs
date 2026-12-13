@@ -405,6 +405,10 @@ fn suspended_render_pass_preserves_all_access_operations_across_lists() {
                 f.call(list, 51, &[source, 0]).unwrap();
             }
             f.call(list, 68, &[1, desc, 0, flags]).unwrap();
+            // The suspended pass must retain the original attachment and
+            // nested resolve parameters after both guest locations change.
+            f.call(f.device, 20, &[output, 0, view]).unwrap();
+            f.words(512, &[0; 8]);
             f.call(list, 69, &[]).unwrap();
             if flags == 2 && work {
                 f.call(list, 51, &[source, 0]).unwrap();
@@ -423,6 +427,9 @@ fn suspended_render_pass_preserves_all_access_operations_across_lists() {
         let middle = record(6, dest, false);
         let first = record(2, dest, false);
         let different = record(5, other, false);
+        for resource in [source, dest, other] {
+            f.call(resource, 2, &[]).unwrap();
+        }
         for group in [
             &[first][..],
             &[last],

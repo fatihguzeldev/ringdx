@@ -45,20 +45,13 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_large_srvs(renderer).await?;
     verify_large_texture_srvs(renderer).await?;
     verify_dxil_handles(renderer, &device).await?;
-    verify_pixel_exchange(
-        renderer,
-        &device,
-        include_bytes!("../support/dxil/wave.ps.dxil"),
-        true,
-    )
-    .await?;
-    verify_pixel_exchange(
-        renderer,
-        &device,
-        include_bytes!("../support/dxil/quad.ps.dxil"),
-        false,
-    )
-    .await?;
+    for exchange in [
+        PixelExchange::Wave,
+        PixelExchange::Quad,
+        PixelExchange::Mixed,
+    ] {
+        verify_pixel_exchange(renderer, &device, exchange).await?;
+    }
     verify_sampler_feedback(renderer).await?;
     verify_mesh_dispatch(renderer).await?;
     verify_typeless_checkout(renderer).await?;
@@ -775,12 +768,23 @@ async fn compute(
     Ok(std::rc::Rc::from(&bytes.0.borrow()[..]))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PixelExchange {
+    Wave,
+    Quad,
+    Mixed,
+}
+
 async fn verify_pixel_exchange(
     renderer: &mut Renderer,
     device: &d3d12::Device,
-    shader: &[u8],
-    wave: bool,
+    exchange: PixelExchange,
 ) -> Result<(), JsValue> {
+    let shader: &[u8] = match exchange {
+        PixelExchange::Wave => include_bytes!("../support/dxil/wave.ps.dxil"),
+        PixelExchange::Quad => include_bytes!("../support/dxil/quad.ps.dxil"),
+        PixelExchange::Mixed => include_bytes!("../support/dxil/quad_wave.ps.dxil"),
+    };
     use ringdx::graphics::{
         PixelFormat,
         modern::{VertexAttribute, VertexFormat},
@@ -796,7 +800,7 @@ async fn verify_pixel_exchange(
             format: VertexFormat::Float4,
         }],
     );
-    if wave && !device.supports_pixel_waves() {
+    if exchange != PixelExchange::Quad && !device.supports_pixel_waves() {
         return match pipeline {
             Err(d3d12::Error::UNSUPPORTED) => Ok(()),
             _ => Err(js("D3D12 pixel wave capability mismatch")),
@@ -839,7 +843,7 @@ async fn verify_pixel_exchange(
         return Err(js("D3D12 pixel exchange readback mismatch"));
     }
     for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-        let expected = if wave {
+        let expected = if exchange == PixelExchange::Wave {
             [255; 4]
         } else {
             // Quad reads include helper lanes beyond the odd target edges.
@@ -848,7 +852,7 @@ async fn verify_pixel_exchange(
         };
         if pixel != expected {
             return Err(js(format!(
-                "D3D12 pixel {i} returned {pixel:?}, expected {expected:?}"
+                "D3D12 {exchange:?} pixel {i} returned {pixel:?}, expected {expected:?}"
             )));
         }
     }

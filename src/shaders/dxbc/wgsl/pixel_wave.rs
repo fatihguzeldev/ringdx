@@ -1,5 +1,19 @@
 use crate::shaders::dxbc::wave::Wave;
 
+pub(super) fn quad(mask: Option<u32>, a: &str, b: &str) -> String {
+    match mask {
+        Some(1) => format!("quadSwapX({a})"),
+        Some(2) => format!("quadSwapY({a})"),
+        Some(3) => format!("quadSwapDiagonal({a})"),
+        Some(_) => unreachable!(),
+        // WGSL requires a constant broadcast index. Select the requested
+        // scalar after the broadcasts so all four run in uniform control flow.
+        None => format!(
+            "vec4u(vec4u(quadBroadcast(({a}).x, 0u), quadBroadcast(({a}).x, 1u), quadBroadcast(({a}).x, 2u), quadBroadcast(({a}).x, 3u))[({b}).x & 3u])"
+        ),
+    }
+}
+
 pub(super) fn emit(op: Wave, a: &str, b: &str) -> String {
     use Wave::*;
     let predicate = |test: String| format!("vec4u(select(0u, 0xffffffffu, {test}))");

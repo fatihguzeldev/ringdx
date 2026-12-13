@@ -434,9 +434,8 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         }
         Op::Wave(wave) => return pixel_wave::emit(wave, &a, &b),
         Op::QuadRead(mask) => {
-            // Only the software quad entry point is selected for these shaders.
             let Some(lane) = registers.lane else {
-                return a;
+                return pixel_wave::quad(mask, &a, &b);
             };
             return match mask {
                 Some(bits) => format!("dx_quad_values[{lane} ^ {bits}u]"),
@@ -1325,8 +1324,10 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
     let mut builtin_params = String::new();
     let mut builtin_inputs = String::new();
     let mut builtin_args = String::new();
-    if shader.uses_pixel_waves() {
+    if shader.uses_pixel_waves() || shader.program.pixel_quad_reads {
         result.insert_str(0, "enable subgroups;\n");
+    }
+    if shader.uses_pixel_waves() {
         builtin_inputs.push_str(", @builtin(subgroup_invocation_id) dx_wave_lane: u32, @builtin(subgroup_size) dx_wave_size: u32");
         builtin_params.push_str(", dx_wave_lane: u32, dx_wave_size: u32");
         builtin_args.push_str(", dx_wave_lane, dx_wave_size");

@@ -159,6 +159,8 @@ mod tests {
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
         assert!(pixel.software_fragment_needs_quad());
         assert!(!pixel.uses_pixel_waves());
+        assert!(pixel.requires_software_quad(false));
+        assert!(!pixel.requires_software_quad(true));
         validate(&pixel.software_fragment_source().unwrap());
     }
 
@@ -179,6 +181,14 @@ mod tests {
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
         assert!(pipeline.source().contains("enable subgroups;"));
         assert!(pipeline.source().contains("subgroupBallot("));
+        let (tokens, _) = registers(fixture!("quad_wave.ps")).unwrap();
+        let mixed =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        assert!(mixed.uses_pixel_waves());
+        assert!(!mixed.requires_software_quad(true));
+        let pipeline = Pipeline::link(&vertex, &mixed).unwrap();
+        assert!(pipeline.source().contains("quadBroadcast("));
+        assert!(pipeline.source().contains("subgroupMax("));
     }
 
     #[test]

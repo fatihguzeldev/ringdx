@@ -1688,9 +1688,9 @@ impl Shader {
         self.program.pixel_needs_quad
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn requires_software_quad(&self) -> bool {
-        self.program.pixel_quad_reads
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn requires_software_quad(&self, native_quads: bool) -> bool {
+        (self.program.pixel_quad_reads && !native_quads)
             || (!self.program.subroutines.is_empty() && self.software_fragment_needs_quad())
     }
 

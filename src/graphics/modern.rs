@@ -789,11 +789,11 @@ impl Pipeline {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn requires_software_quad(&self) -> bool {
+    pub(crate) fn requires_software_quad(&self, native_quads: bool) -> bool {
         self.software
             .as_ref()
             .and_then(|stages| stages.pixel.as_ref())
-            .is_some_and(|shader| shader.requires_software_quad())
+            .is_some_and(|shader| shader.requires_software_quad(native_quads))
     }
 
     pub(crate) fn from_dxbc(

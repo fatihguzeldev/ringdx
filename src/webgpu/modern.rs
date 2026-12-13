@@ -503,7 +503,9 @@ impl Renderer {
             || draw.pipeline.reads_inner_coverage()
             || draw.raster.conservative
                 == crate::graphics::programmable::ConservativeRasterizationMode::On
-            || draw.pipeline.requires_software_quad()
+            || draw
+                .pipeline
+                .requires_software_quad(self.features.contains(wgpu::Features::SUBGROUP))
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines

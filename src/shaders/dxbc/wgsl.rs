@@ -432,7 +432,12 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::CheckAccessFullyMapped => {
             return format!("vec4<u32>(select(0u, 0xffffffffu, {a}.x == 0u))");
         }
-        Op::Wave(wave) => return pixel_wave::emit(wave, &a, &b),
+        Op::Wave(wave) => {
+            let active = source
+                .get(wave.arity())
+                .map(|&src| source_bits(src, registers));
+            return pixel_wave::emit(wave, &a, &b, active.as_deref());
+        }
         Op::QuadRead(mask) => {
             let Some(lane) = registers.lane else {
                 if let [_, index] = source

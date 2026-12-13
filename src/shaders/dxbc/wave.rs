@@ -45,17 +45,21 @@ wave_ops! {
 impl Wave {
     const FIRST: u32 = 0x710;
 
-    pub fn token(self) -> u32 {
-        Self::FIRST + self as u32
+    const MASKED: u32 = 64;
+    pub fn token(self, masked: bool) -> u32 {
+        Self::FIRST + self as u32 + if masked { Self::MASKED } else { 0 }
     }
 
-    pub fn decode(code: u32) -> Option<(Self, usize)> {
-        let wave = *Self::OPS.get(code.checked_sub(Self::FIRST)? as usize)?;
-        let args = match wave {
+    pub fn arity(self) -> usize {
+        match self {
             Self::Lane | Self::Size | Self::Elect => 0,
             Self::Read => 2,
             _ => 1,
-        };
-        Some((wave, args))
+        }
+    }
+    pub fn decode(code: u32) -> Option<(Self, usize)> {
+        let id = code.checked_sub(Self::FIRST)?;
+        let wave = *Self::OPS.get((id & !Self::MASKED) as usize)?;
+        Some((wave, wave.arity() + usize::from(id & Self::MASKED != 0)))
     }
 }

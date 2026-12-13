@@ -815,11 +815,8 @@ impl Body {
                 self.mesh_output(op, name, args)?;
                 return Ok(None);
             }
-            (122 | 123, _, _) if self.sig.stage == 0 => self.quad(op, name, args)?,
             (110..=123 | 135 | 136, _, _) => {
-                if self.sig.stage == 0 {
-                    self.pixel_wave(op, name, args)?
-                } else if self.waves.is_some() && !matches!(op, 111 | 112) {
+                if self.waves.is_some() && !matches!(op, 111 | 112) {
                     self.defer_wave(op, id, name.ends_with("f32"), args)?
                 } else {
                     self.wave(op, name, args, None)?

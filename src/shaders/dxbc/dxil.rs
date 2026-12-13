@@ -193,6 +193,11 @@ mod tests {
         let pipeline = Pipeline::link(&vertex, &mixed).unwrap();
         assert_eq!(pipeline.source().matches("quadBroadcast(").count(), 4);
         assert!(pipeline.source().contains("subgroupMax("));
+        let (tokens, _) = registers(fixture!("wave_branch.ps")).unwrap();
+        let branch =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        let pipeline = Pipeline::link(&vertex, &branch).unwrap();
+        assert!(pipeline.source().contains("(input_coverage & ("));
     }
 
     #[test]

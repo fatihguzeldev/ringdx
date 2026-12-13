@@ -133,8 +133,10 @@ impl Body {
         let initial = self.active_mask(arms)?.unwrap_or(uint(u32::MAX));
         let live = self.temp()?;
         self.instruction(54, &[0x0010_0012, live], &[initial])?;
-        self.thread_mask[3] = 16;
-        if self.wave_address.is_none() {
+        if self.sig.stage != 0 {
+            self.thread_mask[3] = 16;
+        }
+        if self.sig.stage != 0 && self.wave_address.is_none() {
             self.wave_address = Some(self.scalar(41, &[self.wave_index, uint(2)], false)?);
         }
         self.code.push(0x0100_0030);
@@ -152,6 +154,12 @@ impl Body {
         self.code.push(0x0100_0012);
         self.instruction(54, &[0x0010_0012, live], &[uint(0)])?;
         self.code.extend([0x0100_0015, 0x0100_0015]);
+        if self.sig.stage == 0 {
+            let any = self.pixel_wave(113, "waveAnyTrue", &[Value::Predicate(live)], None)?;
+            self.instruction(3, &[], &[any])?;
+            self.code.push(0x0100_0016);
+            return self.open_arms(arms);
+        }
         // Reuse the first scratch word only after the final exchange.
         self.code.push(0x0100_18be);
         self.instruction(31, &[], &[GROUP_INDEX])?;

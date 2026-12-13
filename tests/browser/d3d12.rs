@@ -47,6 +47,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_dxil_handles(renderer, &device).await?;
     for exchange in [
         PixelExchange::Wave,
+        PixelExchange::Branch,
         PixelExchange::Quad,
         PixelExchange::Mixed,
     ] {
@@ -813,6 +814,7 @@ async fn compute(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PixelExchange {
     Wave,
+    Branch,
     Quad,
     Mixed,
 }
@@ -823,6 +825,7 @@ async fn verify_pixel_exchange(
     exchange: PixelExchange,
 ) -> Result<(), JsValue> {
     let shader: &[u8] = match exchange {
+        PixelExchange::Branch => include_bytes!("../support/dxil/wave_branch.ps.dxil"),
         PixelExchange::Wave => include_bytes!("../support/dxil/wave.ps.dxil"),
         PixelExchange::Quad => include_bytes!("../support/dxil/quad.ps.dxil"),
         PixelExchange::Mixed => include_bytes!("../support/dxil/quad_wave.ps.dxil"),
@@ -885,7 +888,7 @@ async fn verify_pixel_exchange(
         return Err(js("D3D12 pixel exchange readback mismatch"));
     }
     for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-        let expected = if exchange == PixelExchange::Wave {
+        let expected = if !matches!(exchange, PixelExchange::Quad | PixelExchange::Mixed) {
             [255; 4]
         } else {
             // Quad reads include helper lanes beyond the odd target edges.

@@ -2,7 +2,32 @@ use super::{Body, Result, Value, invalid};
 use crate::shaders::dxbc::wave::Wave;
 
 impl Body {
-    pub(super) fn pixel_wave(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
+    // Branch lowering executes the collective outside its original arm.
+    // Keep participation as a final scalar operand on the linked token.
+    fn collective(&mut self, wave: Wave, args: &[Value], active: Option<Value>) -> Result<u32> {
+        let index = self.temp()?;
+        let mask = match wave {
+            Wave::Ballot => 15,
+            _ => 1,
+        };
+        let at = self.at;
+        self.packet(wave.token(active.is_some()), |code| {
+            code.extend([0x0010_0002 | mask << 4, index]);
+            for arg in args.iter().copied().chain(active) {
+                arg.source(code, at)?;
+            }
+            Ok(())
+        })?;
+        Ok(index)
+    }
+
+    pub(super) fn pixel_wave(
+        &mut self,
+        op: u32,
+        name: &str,
+        args: &[Value],
+        active: Option<Value>,
+    ) -> Result<Value> {
         use Wave::*;
         let at = self.at;
         let wave = match (op, name, args) {
@@ -48,14 +73,7 @@ impl Body {
             }
             _ => return Err(invalid(at)),
         };
-        let index = self.temp()?;
-        let mask = if wave == Ballot { 15 } else { 1 };
-        let count = if wave == Read { 2 } else { args.len().min(1) };
-        self.instruction(
-            wave.token(),
-            &[0x0010_0002 | mask << 4, index],
-            &args[..count],
-        )?;
+        let index = self.collective(wave, &args[..wave.arity()], active)?;
         Ok(match wave {
             Ballot => Value::Vector {
                 status: None,

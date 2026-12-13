@@ -255,6 +255,13 @@ impl Body {
         active: Option<Value>,
     ) -> Result<Value> {
         let at = self.at;
+        if self.sig.stage == 0 {
+            return if matches!(op, 122 | 123) {
+                self.quad(op, name, args)
+            } else {
+                self.pixel_wave(op, name, args, active)
+            };
+        }
         let threads = self.sig.threads;
         if threads == 0 {
             return Err(ShaderError::unsupported(at, "DXIL wave requires compute"));

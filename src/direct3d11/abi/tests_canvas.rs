@@ -2741,3 +2741,83 @@ fn face_resources_retain_variable_instance_values_and_publish_named_ranges_atomi
         }
     }
 }
+
+#[test]
+fn drawing_state_preserves_extended_fields_wide_tags_and_rendering_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Params(
+                crate::directwrite::RenderingParams::default(),
+            ))),
+            Interface::WriteRenderingParams3,
+        )
+        .unwrap();
+        let params = memory::pointer(&h, out).unwrap();
+        let id = h.interface(params).unwrap().id;
+        let one = 1f32.to_bits();
+        let initial = [1, 3, 1, 2, 3, 4, one, 0, 0, one, one, one, 3, 1].map(u32::to_le_bytes);
+        let desc = h.store(512, initial.as_flattened());
+        let result = h.store(608, &[0x55; 56]);
+        call!(factory, 20, &[desc, params, out]).unwrap();
+        let block = memory::pointer(&h, out).unwrap();
+        call!(block, 4, &[result]).unwrap();
+        let data = memory::read::<56>(&h, result).unwrap();
+        assert_eq!(&data[..48], &initial.as_flattened()[..48]);
+        assert_eq!(&data[48..], &[0x55; 8]);
+        call!(ctx, 44, &[block]).unwrap();
+        assert_eq!(call!(ctx, 33, &[]), Ok(1));
+        assert_eq!(call!(ctx, 35, &[]), Ok(3));
+        assert_eq!(call!(ctx, 79, &[]), Ok(3));
+        assert_eq!(call!(ctx, 81, &[]), Ok(1));
+        call!(ctx, 37, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            id
+        );
+        call!(block, 6, &[0]).unwrap();
+        call!(block, 7, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        call!(ctx, 43, &[block]).unwrap();
+        call!(block, 7, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            id
+        );
+        call!(ctx, 36, &[0]).unwrap();
+        call!(ctx, 80, &[0]).unwrap();
+        call!(block, 8, &[result]).unwrap();
+        assert_eq!(
+            memory::read::<56>(&h, result).unwrap().as_slice(),
+            initial.as_flattened()
+        );
+        h.store(512, &[0; 48]);
+        h.store(564, &2u32.to_le_bytes());
+        assert_eq!(call!(block, 9, &[desc]), Err(Error::INVALID_ARGUMENT));
+        call!(block, 8, &[result]).unwrap();
+        assert_eq!(
+            memory::read::<56>(&h, result).unwrap().as_slice(),
+            initial.as_flattened()
+        );
+        call!(block, 5, &[desc]).unwrap();
+        call!(ctx, 44, &[block]).unwrap();
+        assert_eq!(call!(ctx, 33, &[]), Ok(0));
+        assert_eq!(call!(ctx, 81, &[]), Ok(1));
+        call!(factory, 12, &[0, 0, out]).unwrap();
+        let legacy = memory::pointer(&h, out).unwrap();
+        call!(ctx, 44, &[legacy]).unwrap();
+        assert_eq!(call!(ctx, 81, &[]), Ok(0));
+        call!(ctx, 37, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+    }
+}

@@ -80,6 +80,8 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dDrawingStateBlock => const { &[v(2); 4] },
+            Self::D2dDrawingStateBlock1 => const { &[v(2); 2] },
             Self::D2dLayer => const { &[Signature::new(2, ReturnKind::Pointer)] },
             Self::D2dCommandList => const { &[h(2), h(1)] },
             Self::D2dImage => const { &[] },

@@ -45,6 +45,11 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    State {
+        factory: Rc<Canvas>,
+        block: d2::StateBlock,
+        params: RefCell<Option<Rc<Canvas>>>,
+    },
     Layers(color::Layers),
     Numbers(dw::NumberSubstitution, String),
     Analyzer(dw::TextAnalyzer),
@@ -176,6 +181,7 @@ impl Canvas {
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
             Self::Realization { .. } => I::D2dGeometryRealization,
+            Self::State { .. } => I::D2dDrawingStateBlock1,
             Self::Target(_) => I::D2dDeviceContext1,
             Self::Layer { .. } => I::D2dLayer,
             Self::Commands { .. } => I::D2dCommandList,
@@ -358,6 +364,7 @@ impl Process {
             Canvas::Stroke { factory, style } => self.stroke_call(host, factory, style, slot, args),
             Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),
             Canvas::Drawing(factory) => match slot {
+                12 | 20 => self.create_state_block(host, &value, slot, args),
                 11 | 18 => self.create_stroke(host, &value, slot, args),
                 5..=7 | 9 | 10 => self.create_shape(host, &value, slot, args),
                 3 => {
@@ -507,6 +514,7 @@ impl Process {
             | Canvas::Output { .. }
             | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
             Canvas::DrawingDevice { .. }
+            | Canvas::State { .. }
             | Canvas::Realization { .. }
             | Canvas::Target(_)
             | Canvas::Layer { .. }

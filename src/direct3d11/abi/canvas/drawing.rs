@@ -5,7 +5,10 @@ use d2::{
     AlphaMode, Antialias, Bitmap, Brush, Interpolation, Matrix, PrimitiveBlend, TextAntialias,
 };
 
+mod state;
+
 pub(in super::super) struct Target {
+    text_params: Option<Rc<Canvas>>,
     pub device: Rc<Canvas>,
     pub view: Option<Rc<Canvas>>,
     pub context: d2::RenderTarget,
@@ -114,6 +117,7 @@ impl Canvas {
     pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
+            | Self::State { factory, .. }
             | Self::Layer { factory, .. }
             | Self::Realization { factory, .. }
             | Self::Commands { factory, .. }
@@ -201,6 +205,7 @@ impl Process {
             out,
             Canvas::Target(Box::new(RefCell::new(Target {
                 device,
+                text_params: None,
                 view,
                 context,
             }))),
@@ -291,6 +296,7 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::State { block, params, .. } => self.block_call(host, block, params, slot, a[0]),
             Canvas::Layer { layer, .. } if slot == 4 => {
                 structure(host, a[0], layer.size().map(f32::to_bits))
             }
@@ -721,7 +727,7 @@ impl Process {
                         return Ok(0);
                     }
                 };
-                let [w, h] = bitmap.size();
+                let [w, h] = ctx.bitmap_size(bitmap);
                 let dst = if a[1] == 0 {
                     [0., 0., w, h]
                 } else {
@@ -804,21 +810,14 @@ impl Process {
             }
             32 => ctx.set_antialias_mode(antialias(a.u32(0))?),
             33 => return Ok(ctx.state().antialias as u64),
-            34 => ctx.set_text_antialias_mode(match a.u32(0) {
-                0 => TextAntialias::Default,
-                1 => TextAntialias::ClearType,
-                2 => TextAntialias::Grayscale,
-                3 => TextAntialias::Aliased,
-                _ => return Err(Error::INVALID_ARGUMENT),
-            }),
-            35 => {
-                return Ok(match ctx.state().text_antialias {
-                    TextAntialias::Default => 0,
-                    TextAntialias::ClearType => 1,
-                    TextAntialias::Grayscale => 2,
-                    TextAntialias::Aliased => 3,
-                });
+            34 => ctx.set_text_antialias_mode(state::text_mode(a.u32(0))?),
+            35 => return Ok(state::text_code(ctx.state().text_antialias).into()),
+            36 => {
+                let params = self.canvas_params(host, a[0])?;
+                ctx.set_text_rendering_params(state::rendering(&params));
+                target.text_params = params;
             }
+            37 => return self.output_params(host, a[0], &target.text_params),
             38 => ctx.set_tags([a[0], a[1]]),
             39 => return tags(host, a, ctx.state().tags),
             40 | 86 => return self.push_layer(host, ctx, slot, a),
@@ -836,6 +835,21 @@ impl Process {
                 };
                 tags(host, a, result.err().map_or([0; 2], |err| err.tags))?;
                 result.map_err(|e| Error(e.error.0))?;
+            }
+            43 | 44 => {
+                let value = self.canvas_value(host, a[0], I::D2dDrawingStateBlock)?;
+                let Canvas::State { block, params, .. } = value.as_ref() else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if !ctx.device().factory().same_object(block.factory()) {
+                    ctx.fail(d2::Error::WRONG_FACTORY);
+                } else if slot == 43 {
+                    ctx.save_drawing_state(block);
+                    params.replace(target.text_params.clone());
+                } else {
+                    ctx.restore_drawing_state(block);
+                    target.text_params.clone_from(&params.borrow());
+                }
             }
             45 => ctx.push_axis_aligned_clip(floats(host, a[0])?, antialias(a.u32(1))?),
             46 => ctx.pop_axis_aligned_clip(),
@@ -964,25 +978,10 @@ impl Process {
                     I::D2dImage,
                 );
             }
-            78 => ctx.set_primitive_blend(match a.u32(0) {
-                0 => PrimitiveBlend::SourceOver,
-                1 => PrimitiveBlend::Copy,
-                2 => PrimitiveBlend::Min,
-                3 => PrimitiveBlend::Add,
-                _ => return Err(Error::INVALID_ARGUMENT),
-            }),
-            79 => {
-                return Ok(match ctx.state().blend {
-                    PrimitiveBlend::SourceOver => 0,
-                    PrimitiveBlend::Copy => 1,
-                    PrimitiveBlend::Min => 2,
-                    PrimitiveBlend::Add => 3,
-                    // A layer composite is not a D2D1_PRIMITIVE_BLEND value.
-                    PrimitiveBlend::DestinationIn | PrimitiveBlend::DestinationOut => {
-                        return Err(d2::Error::UNSUPPORTED.into());
-                    }
-                });
-            }
+            78 => ctx.set_primitive_blend(state::blend(a.u32(0))?),
+            79 => return Ok(state::blend_code(ctx.state().blend)?.into()),
+            80 => ctx.set_unit_mode(state::units(a.u32(0))?),
+            81 => return Ok(ctx.state().units as u64),
             _ => return Err(NOT_IMPLEMENTED),
         }
         Ok(0)

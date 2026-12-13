@@ -88,8 +88,17 @@ async fn record_pass(
     h.host.memory[320..328].copy_from_slice(&rtv.to_le_bytes());
     let one = 1f32.to_bits();
     h.host.words(328, &[2, 28, 0, one, 0, one, 1]);
-    call!(list, 68, &[1, 320, 0, 0]);
+    h.host.memory[624..632].copy_from_slice(&list.to_le_bytes());
+    call!(list, 68, &[1, 320, 0, if split { 2 } else { 0 }]);
     call!(list, 69, &[]);
+    let list = if split {
+        call!(list, 9, &[]);
+        let second = create!(GraphicsCommandList12_4, 12, 0, 0, allocator, 0);
+        h.host.memory[632..640].copy_from_slice(&second.to_le_bytes());
+        second
+    } else {
+        list
+    };
     h.host.memory[456..464].copy_from_slice(&dest.to_le_bytes());
     h.host.words(464, &[u32::MAX, 4, 0x1000]);
     call!(list, 26, &[1, 448]);
@@ -100,20 +109,7 @@ async fn record_pass(
     h.host.memory[368..376].copy_from_slice(&dest.to_le_bytes());
     h.host.words(376, &[1, 0, 416, 0, 28, 3, 1]);
     h.host.words(416, &[0, 0, 1, 1, 0, 0, 2, 2]);
-    h.host.memory[624..632].copy_from_slice(&list.to_le_bytes());
-    let (list, resume) = if split {
-        call!(list, 68, &[1, 320, 0, 2]);
-        call!(device, 20, &[dest, 0, rtv]);
-        call!(list, 69, &[]);
-        call!(list, 9, &[]);
-        let second = create!(GraphicsCommandList12_4, 12, 0, 0, allocator, 0);
-        h.host.memory[632..640].copy_from_slice(&second.to_le_bytes());
-        call!(device, 20, &[source, 0, rtv]);
-        (second, 4)
-    } else {
-        (list, 0)
-    };
-    call!(list, 68, &[1, 320, 0, resume]);
+    call!(list, 68, &[1, 320, 0, if split { 4 } else { 0 }]);
     call!(device, 20, &[dest, 0, rtv]);
     call!(list, 69, &[]);
     h.host.words(416, &[0; 8]);

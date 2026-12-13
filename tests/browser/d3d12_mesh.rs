@@ -1,8 +1,21 @@
 // Lane zero selects three vertices. Lanes one and two each request only one.
 // The second mesh group generates indices [0, 1, 2] relative to its own
 // output base and moves its triangle one NDC unit to the right.
-async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
+// Release recording temporaries before the queue enters the software rasterizer.
+// In unoptimized Wasm, every inlined guest call contributes to the async frame.
+async fn record_mesh_dispatch(
+    renderer: &mut Renderer,
+) -> Result<
+    (
+        ringdx::direct3d11::abi::Process,
+        mapped_guest::Guest,
+        u64,
+        u64,
+    ),
+    JsValue,
+> {
     use ringdx::direct3d11::abi::{Interface, Process};
+    const TYPED: &[u8] = include_bytes!("../support/dxil/typed.ms.dxil");
     const BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.ms.dxil");
     const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
     const CULL: &[u8] = include_bytes!("../support/dxil/cull_only.ms.dxil");
@@ -18,13 +31,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
-    const RESULT_BYTES: u32 = 16384 + 8 * 256;
+    const RESULT_BYTES: u32 = 18432 + 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
     arguments.extend([0.5f32.to_bits(); 4]);
     arguments.extend([65535, 65535, 0, 2, 1, 1, 2, 1, 1]);
-    let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&arguments), RESULT_BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(68)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
@@ -91,7 +103,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[writer, WRITER.len() as u64]));
     let writer = create!(PipelineState12, 47, 96);
     h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[ps, PIXEL.len() as u64]));
-    let mut variants = [0; 7];
+    let mut variants = [0; 8];
     for (slot, (shader, topology)) in variants.iter_mut().zip([
         (LINE, 2),
         (FULL, 3),
@@ -100,6 +112,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (LAYERS, 3),
         (BUFFERS, 3),
         (SAMPLED, 3),
+        (TYPED, 3),
     ]) {
         let address = h.map_shader(shader);
         h.host.memory[136..152]
@@ -107,7 +120,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(180, &[topology]);
         *slot = create!(PipelineState12, 47, 96);
     }
-    let [line, full, primitive, cull, layers, buffers, sampled] = variants;
+    let [line, full, primitive, cull, layers, buffers, sampled, typed] = variants;
     let child = h.map_shader(CHILD);
     let amplify = h.map_shader(AMPLIFY);
     h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
@@ -158,7 +171,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[328..336].copy_from_slice(&source.to_le_bytes());
     h.host.words(336, &[u32::MAX, 4, 0x40]);
     call!(list, 26, &[1, 320]);
-    h.host.words(704, &[0, 2, 1, 0]);
+    h.host.words(704, &[0, 4, 1, 0]);
     let images = create!(DescriptorHeap12, 14, 704);
     call!(images, 9, &[64]);
     let cpu = h.host.pointer(64).map_err(js)?;
@@ -190,6 +203,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let counters = create!(Resource12, 27, 160, 0, 192, 8, 0);
     let written = create!(Resource12, 27, 160, 0, 192, 8, 0);
     let visits = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    // Reuse the mesh t3/u5 table layout with typed views at nonzero offsets.
+    let results = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    h.host.words(704, &[41, 1, 0x1688, 0, 8, 0, 3, 0, 0]);
+    call!(dev, 18, &[upload, 704, cpu + 2 * step]);
+    h.host.words(704, &[42, 1, 1, 0, 3, 0, 0, 0, 0, 0]);
+    call!(dev, 19, &[results, 0, 704, cpu + 3 * step]);
     let visits_address = call!(visits, 11, &[]);
     let args_address = call!(args, 11, &[]);
     let written_address = call!(written, 11, &[]);
@@ -231,10 +250,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (12288, 2, 8),
         (14336, 2, 8),
         (16384, 2, 8),
+        (18432, 1, 1),
     ] {
         let pipeline = match offset {
             4096 => Some(writer),
             11264 => Some(sampled),
+            18432 => Some(typed),
             7168 => Some(primitive),
             7680 => Some(full),
             8192 => Some(line),
@@ -257,8 +278,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             call!(list, 52, &[visibility, 0, 1]);
         }
         match offset {
-            11264 => {
-                call!(list, 32, &[6, gpu]);
+            11264 | 18432 => {
+                let table = if offset == 11264 { gpu } else { gpu + 2 * step };
+                call!(list, 32, &[6, table]);
                 call!(list, 79, &[1, 1, 1])
             }
             10240 | 10752 => {
@@ -341,6 +363,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[328..336].copy_from_slice(&visits.to_le_bytes());
     call!(list, 26, &[1, 320]);
     call!(list, 15, &[result, 736, visits, 0, 16]);
+    h.host.memory[328..336].copy_from_slice(&results.to_le_bytes());
+    call!(list, 26, &[1, 320]);
+    call!(list, 15, &[result, 752, results, 0, 16]);
     call!(list, 25, &[bounded]);
     // Crossing the scan's 64-parent block boundary produces 1 + 64*2 children.
     call!(list, 52, &[extended, 10, 0]);
@@ -379,16 +404,32 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     }
     call!(list, 9, &[]);
     h.host.memory[488..496].copy_from_slice(&list.to_le_bytes());
-    call!(queue, 10, &[1, 488]);
+    Ok((p, h, queue, result))
+}
+
+async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
+    let before = renderer.statistics().readbacks;
+    let (mut p, mut h, queue, result) = record_mesh_dispatch(renderer).await?;
+    p.invoke(&mut h, renderer, queue, 10, &[1, 488])
+        .await
+        .map_err(stage("mesh queue execution"))?;
     if renderer.statistics().readbacks != before {
         return Err(js("DispatchMesh required internal readback"));
     }
-    call!(result, 8, &[0, 0, 64]);
+    p.invoke(&mut h, renderer, result, 8, &[0, 0, 64])
+        .await
+        .map_err(stage("mesh readback"))?;
     if h.bytes()[704..736] != bytemuck::cast_slice::<u32, u8>(&[1f32.to_bits(); 8])[..] {
         return Err(js(format!("mesh pixel UAV row {:?}", &h.bytes()[704..736])));
     }
     if h.bytes()[688..700] != bytemuck::cast_slice::<u32, u8>(&[0, 1, 2])[..] {
         return Err(js(format!("mesh UAV words {:?}", &h.bytes()[688..700])));
+    }
+    if h.bytes()[752..768] != bytemuck::cast_slice::<u32, u8>(&[0, 17, 18, 19])[..] {
+        return Err(js(format!(
+            "typed mesh UAV words {:?}",
+            &h.bytes()[752..768]
+        )));
     }
     if h.bytes()[11776..11788] != [[0, 255, 255, 255]; 3].as_flattened()[..] {
         return Err(js(format!(
@@ -401,6 +442,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (10240, [32, 32, 255, 255], black),
         (10752, [96, 32, 255, 255], black),
         (11264, [128, 0, 255, 255], black),
+        (18432, [64, 0, 255, 255], [64, 0, 255, 255]),
         (9216, black, [32, 32, 255, 255]),
         (9728, [128, 0, 0, 255], black),
     ] {
@@ -511,6 +553,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             )));
         }
     }
-    call!(result, 9, &[0, 0]);
+    p.invoke(&mut h, renderer, result, 9, &[0, 0])
+        .await
+        .map_err(stage("mesh unmap"))?;
     Ok(())
 }

@@ -73,6 +73,7 @@ impl Bindings {
 pub(in crate::direct3d::d3d12) struct ArrayView {
     metadata: StorageView,
     payload: Option<StorageView>,
+    texture: Option<TextureView>,
     source: Option<Retained>,
 }
 
@@ -82,6 +83,7 @@ impl ShaderTable {
         ArrayView {
             metadata: views.reads[slot as usize].as_ref().unwrap().clone(),
             payload: views.reads.get(slot as usize + 1).cloned().flatten(),
+            texture: views.textures.get(slot as usize + 1).cloned().flatten(),
             source: views
                 .resources
                 .get(&(Register::Resource, slot + 1))
@@ -100,7 +102,11 @@ impl ShaderTable {
             array.source.clone(),
             |views| {
                 set(&mut views.reads, slot, Some(array.metadata.clone()))?;
-                set(&mut views.reads, slot + 1, array.payload.clone())
+                if let Some(texture) = &array.texture {
+                    set(&mut views.textures, slot + 1, Some(texture.clone()))
+                } else {
+                    set(&mut views.reads, slot + 1, array.payload.clone())
+                }
             },
         )
     }

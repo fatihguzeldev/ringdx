@@ -685,8 +685,18 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     write(0, &a);
     write(1, &b);
     write(128, &a);
-    let captured = ShaderTable::snapshot(&table).unwrap();
+    let mut shared = SharedArrays::default();
+    let captured = table.snapshot_with_arrays(Some(&mut shared)).unwrap();
     let view = captured.textures[1].as_ref().unwrap();
+    let also = table.snapshot_with_arrays(Some(&mut shared)).unwrap();
+    assert_eq!(
+        also.reads[0].as_ref().unwrap().buffer.id(),
+        captured.reads[0].as_ref().unwrap().buffer.id()
+    );
+    assert!(Rc::ptr_eq(
+        &view.levels,
+        &also.textures[1].as_ref().unwrap().levels
+    ));
     assert_eq!(view.depth_or_array_layers, 2);
     let bytes = captured.reads[0]
         .as_ref()

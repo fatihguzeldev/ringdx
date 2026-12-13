@@ -441,14 +441,13 @@ pub(in crate::direct3d::d3d12) struct Link {
 
 // Scope the cache to one graphics snapshot. The links keep all heaps alive
 // for its duration; subsequent command submissions must rescan volatile rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::direct3d::d3d12) enum ArrayKind {
+    Buffer(crate::shaders::dxbc::StorageKind, bool),
+    Texture(crate::shaders::dxbc::ComponentType),
+}
 pub(in crate::direct3d::d3d12) type SharedArrays = std::collections::HashMap<
-    (
-        *const Heap,
-        u32,
-        u32,
-        crate::shaders::dxbc::StorageKind,
-        bool,
-    ),
+    (*const Heap, u32, u32, ArrayKind),
     super::super::descriptors::ArrayView,
 >;
 
@@ -464,24 +463,28 @@ impl Link {
             .checked_add(self.offset)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &self.table.heap;
-        if let Some(array) = self.array {
-            let key = (
-                Rc::as_ptr(heap),
-                index,
-                array.count,
-                array.kind,
-                array.payload,
-            );
+        let indexed = if let Some(array) = self.array {
+            Some((array.count, ArrayKind::Buffer(array.kind, array.payload)))
+        } else if let Some(Projection::Layers(count)) = self.projection {
+            let declared = table.layer_declaration(self.slot + 1)?;
+            Some((count, ArrayKind::Texture(declared.component)))
+        } else {
+            None
+        };
+        if let Some((count, kind)) = indexed {
+            let key = (Rc::as_ptr(heap), index, count, kind);
             if let Some(view) = shared.as_ref().and_then(|cache| cache.get(&key)) {
-                table.share_array(array.slot, view)?;
+                table.share_array(self.slot, view)?;
             } else {
-                heap.bind_array(table, index, array)?;
+                if let Some(array) = self.array {
+                    heap.bind_array(table, index, array)?;
+                } else {
+                    heap.bind_texture_array(table, index, self.slot, count)?;
+                }
                 if let Some(cache) = shared {
-                    cache.insert(key, table.array_view(array.slot));
+                    cache.insert(key, table.array_view(self.slot));
                 }
             }
-        } else if let Some(Projection::Layers(count)) = self.projection {
-            heap.bind_texture_array(table, index, self.slot, count)?;
         } else if let Some(Projection::Tail(remaining)) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live

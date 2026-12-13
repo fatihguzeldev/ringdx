@@ -45,6 +45,17 @@ impl ShaderTable {
         )
     }
 
+    pub(in crate::direct3d::d3d12) fn layer_declaration(&self, slot: u32) -> Result<TextureUse> {
+        let (stage, textures, _) = self.0.shader.sampled();
+        textures
+            .iter()
+            .find(|v| {
+                v.stage == stage && v.slot == slot && v.dimension == TextureDimension::D2Array
+            })
+            .copied()
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
     pub(in crate::direct3d::d3d12) fn layer_limit(&self) -> u32 {
         self.0.device.texture_array_layers()
     }
@@ -57,13 +68,7 @@ impl ShaderTable {
         let Some((first, range)) = layers.first() else {
             return self.write_sampled_view(slot, None);
         };
-        let (stage, textures, _) = self.0.shader.sampled();
-        let mut declared = *textures
-            .iter()
-            .find(|v| {
-                v.stage == stage && v.slot == slot && v.dimension == TextureDimension::D2Array
-            })
-            .ok_or(Error::INVALID_ARGUMENT)?;
+        let mut declared = self.layer_declaration(slot)?;
         declared.dimension = TextureDimension::D2;
         let mut base = self.validate_sampled(&declared, first, *range)?;
         // Validate normalized ranges before allocating any layer storage.

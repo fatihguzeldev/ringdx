@@ -73,7 +73,19 @@ fn resource_min_lod(texture: TextureUse) -> String {
     format!("bitcast<f32>({})", view_word(texture))
 }
 
-fn component_mapping(texture: TextureUse) -> String {
+fn component_mapping(texture: TextureUse, shader: &Shader, registers: Registers) -> String {
+    if shader.program.indexed_textures & (1u128 << texture.slot) != 0 {
+        // The linker places the selector before the coordinate and result,
+        // followed by the optional three sampler state registers.
+        let distance = if shader.program.indexed_samplers == 0 {
+            3
+        } else {
+            6
+        };
+        let temp = Register::Temp(shader.program.temporaries as u32 - distance);
+        let selector = super::register(temp, registers);
+        return format!("(({selector}.x >> 16u) ^ 0x1688u)");
+    }
     if !texture.mapped_components {
         return "0x1688u".to_owned();
     }
@@ -84,7 +96,13 @@ fn component_mapping(texture: TextureUse) -> String {
     format!("(((dx_load_alpha[{row}].{channel} >> {shift}u) & 0xffffu) ^ 0x1688u)")
 }
 
-fn mapped(texture: TextureUse, access: &str, swizzle: &str) -> String {
+fn mapped(
+    texture: TextureUse,
+    access: &str,
+    swizzle: &str,
+    shader: &Shader,
+    registers: Registers,
+) -> String {
     if !texture.mapped_components {
         return format!("bitcast<{BITS}>({access}).{swizzle}");
     }
@@ -93,7 +111,7 @@ fn mapped(texture: TextureUse, access: &str, swizzle: &str) -> String {
     } else {
         1
     };
-    let mapping = component_mapping(texture);
+    let mapping = component_mapping(texture, shader, registers);
     format!("dx_texture_components(bitcast<{BITS}>({access}), {mapping}, {one}u).{swizzle}")
 }
 
@@ -394,7 +412,11 @@ fn emit_sample(
     let indexed = shader.program.indexed_sampler(slot);
     let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
     let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
-    let compare_args = if comparison { ", reference: f32" } else { "" };
+    let compare_args = if comparison {
+        ", reference: f32, mapping: u32"
+    } else {
+        ""
+    };
     let extra = match (inst.operation, quad) {
         (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => {
             ", dx: vecDIM<f32>, dy: vecDIM<f32>"
@@ -493,8 +515,7 @@ fn emit_sample(
             }
             let filter = if comparison {
                 format!(
-                    "DxSamplerComparison({settings}.x, reference, {border}_unorm, {} & 7u)",
-                    component_mapping(texture)
+                    "DxSamplerComparison({settings}.x, reference, {border}_unorm, mapping & 7u)"
                 )
             } else {
                 "DX_ORDINARY_SAMPLE".to_owned()
@@ -698,7 +719,7 @@ pub(super) fn evaluate(
             write!(output, "dx_{mode}load_{name}{suffix}").unwrap();
         });
         let access = format!("{call}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample})");
-        return mapped(texture, &access, &swizzle);
+        return mapped(texture, &access, &swizzle, shader, registers);
     }
     let Register::Sampler(slot) = source[2].register else {
         unreachable!()
@@ -720,7 +741,8 @@ pub(super) fn evaluate(
     let uv = coordinates(&bits, texture.dimension, "0.5");
     let compare = || {
         let reference = source_bits(source[3], registers);
-        format!("bitcast<{FLOAT}>({reference}).x")
+        let mapping = component_mapping(texture, shader, registers);
+        format!("bitcast<{FLOAT}>({reference}).x, {mapping}")
     };
     let access = match op {
         Op::Sample
@@ -776,7 +798,7 @@ pub(super) fn evaluate(
     if op.comparison_sample() {
         format!("bitcast<{BITS}>({access}.{swizzle})")
     } else {
-        mapped(texture, &access, &swizzle)
+        mapped(texture, &access, &swizzle, shader, registers)
     }
 }
 

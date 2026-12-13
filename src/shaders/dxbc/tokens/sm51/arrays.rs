@@ -11,15 +11,20 @@ impl Registers {
             .iter()
             .filter(|a| a.payload)
             .fold(0, |mask, a| mask | (1u128 << (a.slot + 1)));
+        let textures = self
+            .textures
+            .iter()
+            .fold(0, |mask, a| mask | (1u128 << (a.slot + 1)));
         let samplers = self
             .samplers
             .iter()
             .fold(0, |mask, a| mask | (1u128 << a.sampler));
-        if mask == 0 && samplers == 0 {
+        if mask == 0 && textures == 0 && samplers == 0 {
             BindingModel::Linked
         } else {
             BindingModel::Indexed {
                 buffers: mask,
+                textures,
                 samplers,
             }
         }

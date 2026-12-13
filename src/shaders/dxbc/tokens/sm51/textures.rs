@@ -286,7 +286,11 @@ pub(super) fn prepare(
         lanes |= 0x10 << axis;
     }
     op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
-    let base = [0x0010_000a, layer];
+    // Keep x intact for the mapped sample in WGSL. The low half is the
+    // one-based layer, the high half is this SRV's component mapping.
+    let packed = [0x0010_000a, layer];
+    op(1, &[&[0x0010_0042, layer], &packed, &[0x4001, 0xffff]]);
+    let base = [0x0010_002a, layer];
     let slice = [read_layer, coord];
     let target = [write_layer, coord];
     let minus_one = [0x4001, u32::MAX];
@@ -297,7 +301,7 @@ pub(super) fn prepare(
         if matches!(opcode, 45 | 46) {
             // Loads outside the selected view must not leak neighboring layers.
             op(79, &[&scratch, &slice, &count]);
-            op(1, &[&[0x0010_0012, layer], &base, &limit]);
+            op(1, &[&[0x0010_0012, layer], &packed, &limit]);
         } else {
             // Round and clamp relative to this view before adding its base.
             op(64, &[&target, &slice]);

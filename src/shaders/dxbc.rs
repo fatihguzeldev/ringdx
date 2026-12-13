@@ -1011,8 +1011,12 @@ pub(crate) enum BindingModel {
     Registers,
     Linked,
     // The linker owns these internal slots. Guest register declarations
-    // alone cannot opt into indexed buffer or sampler metadata.
-    Indexed { buffers: u128, samplers: u128 },
+    // alone cannot opt into indexed descriptor metadata.
+    Indexed {
+        buffers: u128,
+        textures: u128,
+        samplers: u128,
+    },
 }
 
 impl SamplerUse {

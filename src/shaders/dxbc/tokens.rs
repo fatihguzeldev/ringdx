@@ -854,6 +854,7 @@ pub(super) struct Program {
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
     pub indexed_buffers: u128,
+    pub(super) indexed_textures: u128,
     pub(super) indexed_samplers: u128,
     pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
@@ -1877,7 +1878,13 @@ impl Program {
         mut program: Self,
     ) -> Result<Self, ShaderError> {
         use HullPhaseKind::{Fork, Join};
-        if let BindingModel::Indexed { buffers, samplers } = model {
+        if let BindingModel::Indexed {
+            buffers,
+            textures,
+            samplers,
+        } = model
+        {
+            program.indexed_textures = textures;
             program.indexed_buffers = buffers;
             program.indexed_samplers = samplers;
         }
@@ -4335,10 +4342,13 @@ impl Program {
                 ));
             }
         }
-        if program.indexed_samplers != 0 && program.temporaries < 3 {
+        let scratch = 3
+            * (usize::from(program.indexed_textures != 0)
+                + usize::from(program.indexed_samplers != 0));
+        if program.temporaries < scratch {
             return Err(ShaderError::invalid(
                 offset,
-                "missing indexed sampler state",
+                "missing indexed descriptor state",
             ));
         }
         let temp_registers = program

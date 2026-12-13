@@ -55,6 +55,11 @@ impl Heap {
                     resource, range, ..
                 } if range.dimension == dimension && (array || range.layers == faces) => {
                     let texture = resource.upgrade()?;
+                    // Map channels per selector. The backing view can then
+                    // share planes across differently swizzled descriptors.
+                    let mut range = *range;
+                    let mapping = std::mem::take(&mut range.components);
+                    let routes = mapping.bits() ^ ComponentMapping::default().bits();
                     let key = (
                         Rc::as_ptr(&texture.color),
                         range.mip,
@@ -63,23 +68,25 @@ impl Heap {
                     );
                     let base = if let Some(&(index, base)) = indices.get(&key) {
                         let (_, previous): &(Texture, SampleRange) = &layers[index];
-                        if previous != range {
+                        if *previous != range {
                             return Err(Error::UNSUPPORTED);
                         }
                         base
                     } else {
                         let base = planes / faces;
                         // Multisample array views occupy one plane per sample.
-                        let capacity = table.layer_limit() / texture.sample_count();
+                        let capacity =
+                            (table.layer_limit() / texture.sample_count()).min(u16::MAX.into());
                         if range.layers > capacity.saturating_sub(planes) {
                             return Err(Error::UNSUPPORTED);
                         }
                         indices.insert(key, (layers.len(), base));
                         planes += range.layers;
-                        layers.push((texture, *range));
+                        layers.push((texture, range));
                         base
                     };
-                    row[..4].copy_from_slice(&(base + 1).to_le_bytes());
+                    let selector = (base + 1) | (u32::from(routes) << 16);
+                    row[..4].copy_from_slice(&selector.to_le_bytes());
                     if array {
                         row[4..].copy_from_slice(&(range.layers / faces).to_le_bytes());
                     }

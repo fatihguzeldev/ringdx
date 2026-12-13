@@ -282,7 +282,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     }
     call!(list, 9, &[]);
     // The live tables first exceed the compact projection after Close.
+    // Two SRVs share a layer but only index 128 swaps red and green.
+    h.host.words(568, &[0x1681]);
     call!(dev, 18, &[late[0], 560, cpu + step * 128]);
+    h.host.words(568, &[0x1688]);
+    call!(dev, 18, &[late[0], 560, cpu + step * 129]);
     call!(dev, 18, &[0, 560, end - step]);
     call!(dev, 18, &[late[1], 560, end]);
     h.host.words(672, &state(1, 0.));
@@ -302,7 +306,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         .zip([
             (0, 1),
             (127, 128),
-            (128, 129),
+            (128, 191),
             (999_998, 0),
             (999_999, 130),
             (9, 10),
@@ -330,7 +334,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // selected red border contributes zero green. The last lane reads the
     // 0.25 unclamped LOD bias from sampler 2047, even with one mip level.
     for (i, pixel) in h.bytes()[120..144].chunks_exact(4).enumerate() {
-        let green = if matches!(i, 0 | 2 | 4) { 191 } else { 0 };
+        let green = match i {
+            0 | 4 => 191,
+            2 => 129, // The green gather sees the original red channel.
+            _ => 0,
+        };
         let lod = if i == 5 { 64 } else { 0 };
         if pixel != [green, green, green, lod] {
             return Err(js(format!(
@@ -379,7 +387,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let expected = [
         1. / 255.,
         1.,
-        129. / 255.,
+        191. / 255.,
         0.,
         130. / 255.,
         10. / 255.,

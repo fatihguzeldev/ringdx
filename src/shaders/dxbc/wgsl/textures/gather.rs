@@ -78,7 +78,8 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, registers: Registers
         let [x, y, _] = inst.texture_offset.unwrap_or([0; 3]);
         format!("vec2<i32>({x}, {y})")
     };
-    let mut args = format!("{spatial}{layer}, {offset}, {reference}");
+    let mapping = component_mapping(texture, shader, registers);
+    let mut args = format!("{spatial}{layer}, {offset}, {reference}, {mapping}");
     super::append_sampler_state(&mut args, shader, gather.indexed, registers);
     format!("bitcast<{BITS}>({}({args}).{swizzle})", gather.name())
 }
@@ -146,7 +147,6 @@ pub(super) fn emit(
     } else {
         (2, "uv", "layer", format!("{settings}.y"), "")
     };
-    let mapping = component_mapping(texture);
     let shift = 3 * gather.component;
     let constant = if comparison {
         format!("dx_compare_sample(vec4<f32>(0.0), {comparison_control})")
@@ -166,10 +166,10 @@ pub(super) fn emit(
         } else {
             "textureNumLevels"
         };
-        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32{state}) -> vec4<{scalar}> {{
+        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32, mapping: u32{state}) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{
-            let channel = ({mapping} >> {shift}u) & 7u;
+            let channel = (mapping >> {shift}u) & 7u;
             if channel >= 4u {{ return {constant}; }}
             let minimum = {minimum};
             if minimum >= 1.0 || minimum > f32({levels}(dx_tex{binding}) - 1u) {{

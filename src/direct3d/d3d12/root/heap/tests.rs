@@ -857,7 +857,15 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     };
     write(0, &a);
     write(1, &b);
-    write(128, &a);
+    // The same storage can be selected through different channel routes.
+    let mut mapped = a.full_range();
+    mapped.components = ComponentMapping::new(0x1681).unwrap();
+    heap.write(
+        128,
+        Rc::new(Descriptor::texture_view(&a, false, mapped).unwrap()),
+    )
+    .unwrap();
+    let selector = (9u32 << 16) | 1;
     let mut shared = SharedArrays::default();
     let captured = table.snapshot_with_arrays(&mut shared).unwrap();
     let view = captured.textures[1].as_ref().unwrap();
@@ -897,7 +905,7 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         &bytes[0..12],
         [1u32, 2, 0].map(u32::to_le_bytes).as_flattened()
     );
-    assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
+    assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
     write(128, &other);
     assert!(matches!(
         ShaderTable::snapshot(&table),
@@ -912,7 +920,7 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         .cpu_contents()
         .unwrap();
     assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
-    assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
+    assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
 }
 
 fn sampled_root(textures: u32, samplers: u32) -> Rc<super::super::Signature> {

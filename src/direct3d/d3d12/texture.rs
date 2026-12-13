@@ -136,6 +136,7 @@ impl Device {
             || samples == 0
             || !samples.is_power_of_two()
             || flags & 3 == 3
+            || flags & 32 != 0 && (samples != 1 || flags & 2 != 0)
             || flags & 2 != 0 && flags & 4 != 0
             || format.is_depth() != (flags & 2 != 0)
             || samples != 1 && (flags & 3 == 0 || flags & 4 != 0)
@@ -144,7 +145,7 @@ impl Device {
         }
         let support = self.texture_support(format);
         let base_color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Argb8888);
-        if flags & !15 != 0
+        if flags & !(15 | 32) != 0
             || format.block_bytes() == 0
             || matches!(format, PixelFormat::Video(_))
             || format.block_extent() > 1 && (samples != 1 || flags & 7 != 0)

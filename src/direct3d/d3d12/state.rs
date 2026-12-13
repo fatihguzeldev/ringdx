@@ -136,7 +136,8 @@ impl Class {
                 }
                 // Depth/stencil images never promote from COMMON.
                 Self::Texture { flags, .. } if flags & 2 == 0 => {
-                    state == S::COPY_DEST
+                    flags & 32 != 0
+                        || state == S::COPY_DEST
                         || (S::COPY_SOURCE
                             | S::PIXEL_SHADER_RESOURCE
                             | S::NON_PIXEL_SHADER_RESOURCE)
@@ -163,7 +164,8 @@ impl Ownership {
 struct Usage {
     ownership: Ownership,
     state: ResourceState,
-    layout: u32,
+    // None uses legacy promotion. Some(COMMON) stays in enhanced mode.
+    layout: Option<u32>,
     target: Option<(enhanced::Split, u64)>,
     promoted: bool,
 }
@@ -176,7 +178,7 @@ impl BackBufferState {
     pub(crate) fn is_presentable(&self) -> bool {
         let usage = self.0.get();
         usage.state == ResourceState::PRESENT
-            && usage.layout == 0
+            && usage.layout.unwrap_or_default() == 0
             && usage.target.is_none()
             && usage.ownership.checkout.is_none()
             && !usage.ownership.exclusive()
@@ -268,7 +270,7 @@ impl Tracking {
 
     pub(super) fn can_transfer(&self, state: ResourceState) -> bool {
         self.usage.get().target.is_none()
-            && self.usage.get().layout == 0
+            && self.usage.get().layout.unwrap_or_default() == 0
             && self.allows(state)
             && self.placement.as_ref().is_none_or(|p| p.can_acquire())
     }
@@ -530,7 +532,7 @@ impl<'a> GroupStates<'a> {
             self.aliases.access(placement)?;
         }
         let (_, usage, history) = self.entry(resource);
-        history.legacy(usage.layout)?;
+        history.legacy(usage.layout.unwrap_or_default())?;
         if usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -551,6 +553,7 @@ impl<'a> GroupStates<'a> {
             _ => return Err(Error::INVALID_ARGUMENT),
         }
         if transition != Transition::Begin {
+            usage.layout = None;
             usage.state = after;
             usage.promoted = false;
         }
@@ -562,34 +565,44 @@ impl<'a> GroupStates<'a> {
         Ok(())
     }
 
-    pub(super) fn publish(self, queue: QueueType) {
-        self.aliases.publish();
+    pub(super) fn publish(mut self, queue: QueueType) {
         self.tiled_depths.publish();
         for (cell, pattern) in self.depths.into_values() {
             cell.set(pattern);
         }
         for (resource, mut usage, _) in self.touched.into_values() {
+            if let Some((enhanced::Split::Enhanced { layout, .. }, lane)) = usage.target {
+                // A submission completes all cache work. Only a layout
+                // transition can remain pending across the boundary.
+                if resource.class.immutable() {
+                    if let Some(placement) = &resource.placement {
+                        self.aliases.split(placement, false);
+                    }
+                    usage.target = None;
+                } else {
+                    usage.target = Some((enhanced::Split::LayoutOnly(layout), lane));
+                }
+            }
             if usage.target.is_none()
                 && match resource.class {
                     Class::Buffer { .. } => true,
-                    Class::Feedback { flags } => {
+                    Class::Feedback { flags } | Class::Texture { flags } => {
                         flags & 32 != 0
                             || queue == QueueType::Copy
                             || usage.promoted && usage.state.read_only()
-                    }
-                    Class::Texture { .. } => {
-                        queue == QueueType::Copy || usage.promoted && usage.state.read_only()
                     }
                     Class::Upload | Class::Readback => false,
                 }
             {
                 usage = Usage {
                     ownership: usage.ownership,
+                    layout: usage.layout,
                     ..Default::default()
                 };
             }
             resource.usage.set(usage);
         }
+        self.aliases.publish();
     }
 }
 

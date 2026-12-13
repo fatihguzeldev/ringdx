@@ -54,7 +54,11 @@ fn size(desc: &[u8]) -> Option<(u64, u64)> {
         if !buffer(desc) {
             return None;
         }
-    } else if at(44) != 0 || at(48) & !15 != 0 || at(48) & 3 == 3 {
+    } else if at(44) != 0
+        || at(48) & !(15 | 32) != 0
+        || at(48) & 3 == 3
+        || at(48) & 32 != 0 && (at(36) != 1 || at(48) & 2 != 0)
+    {
         return None;
     }
     shape.allocation(resource::sampling(desc).ok()?.count, u64::from(at(8)))

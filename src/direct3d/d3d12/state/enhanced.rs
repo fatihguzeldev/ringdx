@@ -96,7 +96,7 @@ impl Class {
         }
     }
 
-    fn immutable(self) -> bool {
+    pub(super) fn immutable(self) -> bool {
         match self {
             Self::Buffer { .. } | Self::Upload | Self::Readback => true,
             Self::Feedback { flags } | Self::Texture { flags } => flags & 32 != 0,
@@ -117,7 +117,7 @@ impl Tracking {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut usage = self.usage.get();
-        usage.layout = layout;
+        usage.layout = Some(layout);
         self.usage.set(usage);
         Ok(())
     }
@@ -251,6 +251,7 @@ fn required_access(state: S) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Split {
     Legacy(S),
+    LayoutOnly([u32; 2]),
     Enhanced { layout: [u32; 2], access: [u32; 2] },
 }
 
@@ -283,16 +284,17 @@ impl History {
     pub(super) fn access(
         &mut self,
         class: Class,
-        layout: u32,
+        layout: Option<u32>,
         queue: QueueType,
         state: S,
     ) -> Result<bool> {
         let mut required = required_access(state);
-        let enhanced = layout != COMMON || self.after.is_some();
+        let enhanced = layout.is_some() || self.after.is_some();
         if enhanced {
             let mut allowed = class.access_mask();
             if !class.immutable() {
-                allowed &= layout_access(layout, queue).ok_or(Error::INVALID_ARGUMENT)?;
+                allowed &= layout_access(layout.unwrap_or(COMMON), queue)
+                    .ok_or(Error::INVALID_ARGUMENT)?;
             }
             if let Some(scope) = self.after
                 && scope.access != COMMON
@@ -379,7 +381,7 @@ impl<'a> super::GroupStates<'a> {
         resource: &'a Tracking,
     ) -> Result<()> {
         let (_, usage, history) = self.entry(resource);
-        if usage.state != S::COMMON || !matches!(usage.layout, 0 | 18 | 24) {
+        if usage.state != S::COMMON || !matches!(usage.layout, None | Some(0 | 18 | 24)) {
             return Err(Error::INVALID_ARGUMENT);
         }
         history.after.get_or_insert(Scope {
@@ -415,7 +417,7 @@ impl<'a> super::GroupStates<'a> {
         let (_, usage, history) = self.entry(resource);
         if usage.ownership.exclusive()
             || !immutable && usage.state != S::COMMON && !usage.promoted
-            || barrier.layout[0] != UNDEFINED && barrier.layout[0] != usage.layout
+            || barrier.layout[0] != UNDEFINED && barrier.layout[0] != usage.layout.unwrap_or(COMMON)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -427,28 +429,40 @@ impl<'a> super::GroupStates<'a> {
             },
             lane,
         );
+        let layout_only = usage.target == Some((Split::LayoutOnly(barrier.layout), lane));
         match (transition, usage.target) {
             (Transition::Begin, None) => usage.target = Some(target),
-            (Transition::End, Some(open)) if open == target => usage.target = None,
+            (Transition::End, Some(open)) if open == target || layout_only => usage.target = None,
+            (Transition::End, None) if immutable => return Ok(()),
             (Transition::Full, None) => {}
             _ => return Err(Error::INVALID_ARGUMENT),
         }
         history.before(barrier.before, transition)?;
         if barrier.layout == [UNDEFINED; 2] && !immutable {
-            let mask = layout_access(usage.layout, queue).ok_or(Error::INVALID_ARGUMENT)?;
+            let mask = layout_access(usage.layout.unwrap_or(COMMON), queue)
+                .ok_or(Error::INVALID_ARGUMENT)?;
             if access.into_iter().any(|a| a != NO_ACCESS && a & !mask != 0) {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
         if transition != Transition::Begin {
-            if barrier.layout != [UNDEFINED; 2] {
-                usage.layout = barrier.layout[1];
-            }
+            usage.layout = Some(if barrier.layout == [UNDEFINED; 2] {
+                usage.layout.unwrap_or(COMMON)
+            } else {
+                barrier.layout[1]
+            });
             usage.promoted = false;
             if !matches!(resource.class, Class::Upload | Class::Readback) {
                 usage.state = S::COMMON;
             }
-            history.after = Some(barrier.after);
+            history.after = Some(if layout_only {
+                Scope {
+                    access: COMMON,
+                    ..barrier.after
+                }
+            } else {
+                barrier.after
+            });
             history.accesses = 0;
         }
         if let Some(p) = &resource.placement {
@@ -560,6 +574,11 @@ mod tests {
         let mut g = GroupStates::default();
         g.enhanced(Some(&texture), b, 1).unwrap();
         assert!(g.access(&texture, S::COPY_SOURCE).is_err());
+        let mut wrong = b;
+        wrong.before.sync = SPLIT;
+        wrong.after.sync = 1;
+        wrong.before.access = SOURCE;
+        assert!(g.enhanced(Some(&texture), wrong, 1).is_err());
         g.publish(QueueType::Direct);
         b.before.sync = SPLIT;
         b.after.sync = 1;
@@ -568,13 +587,7 @@ mod tests {
                 .enhanced(Some(&texture), b, 2)
                 .is_err()
         );
-        let mut wrong = b;
-        wrong.before.access = SOURCE;
-        assert!(
-            GroupStates::default()
-                .enhanced(Some(&texture), wrong, 1)
-                .is_err()
-        );
+        b.before.access = SOURCE; // Cache scopes expired at submission.
         let mut g = GroupStates::default();
         g.enhanced(Some(&texture), b, 1).unwrap();
         g.access(&texture, S::RENDER_TARGET).unwrap();
@@ -620,3 +633,6 @@ mod tests {
         GroupStates::default().access(&buf, S::COPY_DEST).unwrap();
     }
 }
+
+#[cfg(test)]
+mod regressions;

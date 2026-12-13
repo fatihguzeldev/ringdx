@@ -503,6 +503,113 @@ mod tests {
     }
 
     #[test]
+    fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
+        use super::super::{Pipeline, Signature, Stage, State};
+        use crate::{
+            direct3d::d3d12::state::GroupStates, graphics::programmable::Assembly,
+            shaders::dxbc::RegisterLink,
+        };
+        let device = device(&Gpu::default());
+        let (vs, ps) = crate::test_dxbc::graphics_large_srv_arrays();
+        let signature = |flags, visibility| {
+            let words = [
+                1u32,
+                1,
+                24,
+                0,
+                0,
+                flags,
+                0,
+                visibility,
+                36,
+                1,
+                44,
+                0,
+                u32::MAX,
+                17,
+                5,
+                2,
+            ];
+            Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap())
+        };
+        let link = |root: Rc<Signature>| {
+            let mut link = RegisterLink::default();
+            let (vs, vertex) = root.shader(&mut link, Stage::Vertex, &vs)?;
+            let (ps, pixel) = root.shader(&mut link, Stage::Pixel, &ps)?;
+            let pipeline = device.create_graphics_pipeline(&vs, &ps, Assembly::Triangles, &[])?;
+            let mut regs: [crate::shaders::dxbc::Registers; 5] = Default::default();
+            regs[0] = vertex;
+            regs[1] = pixel;
+            Pipeline::graphics(root, pipeline, regs)
+        };
+        let root = signature(0, 0);
+        let pso = link(root.clone()).unwrap();
+        assert_eq!(pso.inputs.len(), 2);
+        assert!(link(signature(32, 0)).is_err());
+        assert!(link(signature(0, 5)).is_err());
+        let super::super::Program::Graphics(graphics) = &pso.program else {
+            unreachable!()
+        };
+        let module = naga::front::wgsl::parse_str(graphics.pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let table = graphics.create_table().unwrap();
+        let heap = Heap::new(false, 1024, None).unwrap();
+        let mut state = State::default();
+        state.graphics.signature(Some(root.clone()));
+        state
+            .set_heaps(QueueType::Direct, [Some(heap.clone()), None])
+            .unwrap();
+        state.table(true, 0, heap.clone(), false, 1).unwrap();
+        for (input, stage) in pso.inputs.iter().zip([table.vertex(), table.pixel()]) {
+            state.graphics.apply(input, &root, stage).unwrap();
+        }
+        let a = device
+            .create_buffer(HeapType::Upload, 8, ResourceState::GENERIC_READ)
+            .unwrap();
+        let b = device
+            .create_buffer(HeapType::Default, 8, ResourceState::COMMON)
+            .unwrap();
+        for (index, buffer) in [(3, &a), (3 + 255, &b)] {
+            let descriptor = Descriptor::buffer(
+                Some(buffer),
+                Some(ComponentMapping::default()),
+                0,
+                2,
+                0,
+                39,
+                true,
+            )
+            .unwrap();
+            heap.write(index, Rc::new(descriptor)).unwrap();
+        }
+        let views = table.snapshot().unwrap();
+        for stage in views.iter().flatten() {
+            assert_eq!(stage.reads[0].as_ref().unwrap().size, 256 * 8);
+            assert_eq!(stage.reads[1].as_ref().unwrap().size, 16);
+        }
+        let writes = device
+            .create_compute_pipeline(&crate::test_dxbc::compute_fill_shader())
+            .unwrap()
+            .create_table()
+            .unwrap();
+        writes.write_uav(0, Some((&b, 0..8))).unwrap();
+        let uavs = ShaderTable::snapshot(&writes).unwrap();
+        assert_eq!(
+            views[0].as_ref().unwrap().validate_with_uavs(
+                &mut GroupStates::default(),
+                ResourceState::NON_PIXEL_SHADER_RESOURCE,
+                &uavs,
+            ),
+            Err(Error::UNSUPPORTED)
+        );
+    }
+
+    #[test]
     fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
         use crate::direct3d::d3d12::{BufferLease, state::GroupStates};
         use crate::shaders::dxbc::{BindingRange, RegisterLink};

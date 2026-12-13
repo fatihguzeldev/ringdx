@@ -3412,6 +3412,43 @@ pub fn compute_nonuniform_uavs() -> Vec<u8> {
     shader(0x0005_0051, &[], &[], &code)
 }
 
+// Both stages use t17[], space5. The vertex ID selects XY at slots 255..257,
+// while the pixel position selects two color bytes and two out-of-view words.
+#[allow(dead_code)]
+pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
+    #[rustfmt::skip]
+    let vertex = [
+        0x0600_00a1, 0x0030_7000, 7, 17, u32::MAX, 5,
+        0x0400_0060, 0x0010_1012, 0, 6,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0200_0068, 1,
+        0x0500_0036, 0x0010_0012, 0, 0x0010_100a, 0,
+        0x0b00_00a5, 0x0010_2032, 0, 0x4001, 0, 0x8620_7e46, 0x20001, 7, 272, 0x0010_000a, 0,
+        0x0800_0036, 0x0010_20c2, 0, 0x4002, 0, 0, 0x3f00_0000, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let pixel = [
+        0x0600_00a1, 0x0030_7000, 7, 17, u32::MAX, 5,
+        0x0400_2064, 0x0010_1012, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0000_1835, 26,
+        0, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0,
+        999_998, 0, 0, 0, 999_999, 0, 0, 0, 128, 0, 0, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
+        0x0600_0036, 0x0010_0012, 0, 0x0090_900a, 0x0010_000a, 0,
+        0x0b00_00a5, 0x0010_00f2, 1, 0x4001, 0, 0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+        0x0500_0056, 0x0010_00f2, 1, 0x0010_0e46, 1,
+        0x0700_0038, 0x0010_20f2, 0, 0x0010_0e46, 1, 0x4001, (1f32 / 255.).to_bits(),
+        0x0100_003e,
+    ];
+    (
+        shader(0x0001_0051, &[("SV_VertexID", 6, 0)], &[("SV_Position", 1, 0)], &vertex),
+        shader(0x51, &[("SV_Position", 1, 0)], &[("SV_Target", 64, 0)], &pixel),
+    )
+}
+
 // One dispatch crosses the legacy 128-slot boundary and reads both ends of a
 // million-entry heap. Lanes two and five intentionally select the same view.
 #[allow(dead_code)]

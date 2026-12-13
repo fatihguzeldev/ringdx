@@ -59,6 +59,61 @@ const Y: u32 = 0x0010_001a;
 const XYZW: u32 = 0x0010_0e46;
 const WRITE: u32 = 0x0010_0002;
 
+pub(super) struct Selector<'a> {
+    pub operand: &'a [u32],
+    pub low: u32,
+    pub count: u32,
+    pub slot: u32,
+    pub temps: u32,
+    pub at: usize,
+}
+
+impl Selector<'_> {
+    pub(super) fn fetch(
+        &self,
+        op: &mut impl FnMut(u32, &[&[u32]]),
+        mask: u32,
+        query: bool,
+    ) -> Result<(), ShaderError> {
+        let invalid = || ShaderError::invalid(self.at, "invalid SM5.1 descriptor selector");
+        let unsupported = || ShaderError::unsupported(self.at, "SM5.1 descriptor selector");
+        let token = self.operand[0];
+        let first = extended_end(self.operand, 0).ok_or_else(invalid)?;
+        if !(token & 15 == 6 || query && token & 15 == 10)
+            || !matches!(&self.operand[1..first], [] | [1 | 0x20001])
+        {
+            return Err(unsupported());
+        }
+        let (base, relative) = match ((token >> 25) & 7, &self.operand[first + 1..]) {
+            (0, &[fixed]) if fixed >= self.low && fixed - self.low < self.count => (fixed, &[][..]),
+            (2, v) => (0, v),
+            (3, [base, v @ ..]) => (*base, v),
+            _ => return Err(invalid()),
+        };
+        let meta = self.temps;
+        let index = meta + 1;
+
+        // The dynamic selector is absolute. A wrapped or too-large index
+        // reads (0,0) through the ordinary structured-buffer bounds check.
+        let delta = [IMM, base.wrapping_sub(self.low)];
+        let selected = if relative.is_empty() {
+            delta
+        } else {
+            op(30, &[&[WRITE | 0x10, index], relative, &delta]);
+            [X, index]
+        };
+        op(
+            167,
+            &[
+                &[WRITE | mask, meta],
+                &selected,
+                &[IMM, 0, 0x0010_7e46, self.slot],
+            ],
+        );
+        Ok(())
+    }
+}
+
 impl Load<'_> {
     pub(super) fn emit(self, body: &mut Vec<u32>, start: usize) -> Result<(), ShaderError> {
         let at = self.at;
@@ -102,20 +157,6 @@ impl Load<'_> {
             return Err(unsupported());
         }
         let token = self.resource[0];
-        let first = extended_end(self.resource, 0).ok_or_else(invalid)?;
-        if !(token & 15 == 6 || query && token & 15 == 10)
-            || !matches!(&self.resource[1..first], [] | [1 | 0x20001])
-        {
-            return Err(unsupported());
-        }
-        let (base, relative) = match ((token >> 25) & 7, &self.resource[first + 1..]) {
-            (0, &[fixed]) if fixed >= self.low && fixed - self.low < self.array.count => {
-                (fixed, &[][..])
-            }
-            (2, v) => (0, v),
-            (3, [base, v @ ..]) => (*base, v),
-            _ => return Err(invalid()),
-        };
         let meta = self.temps;
         let index = meta + 1;
         let valid = meta + 2;
@@ -127,23 +168,15 @@ impl Load<'_> {
             }
             body[start] |= ((body.len() - start) as u32) << 24;
         };
-        // The dynamic selector is absolute. A wrapped or too-large index
-        // reads (0,0) through the ordinary structured-buffer bounds check.
-        let delta = [IMM, base.wrapping_sub(self.low)];
-        let selected = if relative.is_empty() {
-            delta
-        } else {
-            op(30, &[&[WRITE | 0x10, index], relative, &delta]);
-            [X, index]
-        };
-        op(
-            167,
-            &[
-                &[WRITE | 0x30, meta],
-                &selected,
-                &[IMM, 0, 0x0010_7e46, self.array.slot],
-            ],
-        );
+        Selector {
+            operand: self.resource,
+            low: self.low,
+            count: self.array.count,
+            slot: self.array.slot,
+            temps: self.temps,
+            at,
+        }
+        .fetch(&mut op, 0x30, query)?;
         if query {
             if raw {
                 op(41, &[dst, &[Y, meta, IMM, 2]]);

@@ -243,6 +243,23 @@ impl Probe {
                 reads = renderer.statistics().readbacks;
             }
         }
+        // Preserve the underlying sample bits through a differently typed
+        // dense image before reading the same sparse pages via UNORM again.
+        let srgb = device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::Argb8888Srgb,
+                    ..desc
+                },
+                4,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &srgb, &color)
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &color, &srgb)
+            .map_err(js)?;
         let dense_msaa = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
         context
             .copy_texture_2d(renderer, &dense_msaa, &color)

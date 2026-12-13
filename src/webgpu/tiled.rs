@@ -4,7 +4,7 @@ pub(super) mod transfer;
 use super::{Renderer, Resident, Result};
 use crate::graphics::{
     GpuPredicate, Image, Rect, RenderError, compressed,
-    modern::{BufferMemory, Predicate},
+    modern::{BufferMemory, ColorFamily, Predicate},
     tiled::{TILE_BYTES, TileAccesses, TileBufferCopy, TileImage},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -305,9 +305,7 @@ impl Renderer {
         }
         let depth = format.attachment_depth() || destination_format.attachment_depth();
         if samples != destination.sample_count()
-            || !cast
-                && format != destination_format
-                && !format.depth_color_compatible(destination_format)
+            || !cast && !ColorFamily::copy_compatible(format, destination_format)
         {
             return Err(RenderError::Unsupported);
         }

@@ -297,6 +297,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/local64.cs.dxil"),
     include_bytes!("../support/dxil/shared64.cs.dxil"),
     include_bytes!("../support/dxil/lookup.cs.dxil"),
+    include_bytes!("../support/dxil/lookup64.cs.dxil"),
 ];
 const DXIL_WIDE_BUFFER: &[u8] = include_bytes!("../support/dxil/wide_buffer.cs.dxil");
 const DXIL_INDEXED_CB: &[u8] = include_bytes!("../support/dxil/indexed_cb.cs.dxil");
@@ -767,6 +768,25 @@ async fn verify_dxil_control_flow(
     for (i, x) in input.into_iter().enumerate() {
         let a = [29, 3, 17, 13, u32::MAX - 2, 7, 31, 43];
         expected.push(a[(i + x as usize) & 7] ^ [2, 5, 11, 16][i & 3]);
+    }
+    let table = [
+        0x8000_0000_0000_0000u64,
+        0x8000_0000_ffff_ffff,
+        0,
+        u64::MAX,
+        0xffff_ffff_0000_0000,
+        i64::MAX as u64,
+        0x0000_0001_0000_0003,
+        0x0000_0001_ffff_ffff,
+    ];
+    for (i, &a) in table.iter().enumerate() {
+        let b = table[input[i] as usize & 7];
+        let h = a as u32 ^ ((a >> 32) as u32).wrapping_mul(31);
+        let h = h
+            .wrapping_mul(3)
+            .wrapping_add(u32::from((a as i64) < b as i64));
+        let h = h.wrapping_mul(3).wrapping_add(u32::from(a >= b));
+        expected.push(h ^ [13, 29, 43, 67][i & 3]);
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

@@ -219,6 +219,30 @@ mod tests {
     }
 
     #[test]
+    fn pixel_depth_mask_and_stencil_are_distinct_scalar_outputs() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("exports.ps")).unwrap();
+        let pixel = Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+        let source = pixel.software_fragment_source().unwrap();
+        naga::front::wgsl::parse_str(&source).unwrap();
+        assert!(source.contains("out.stencil_ref = o_stencil_ref"));
+        assert!(source.contains("out.depth = bitcast<f32>(o_depth"));
+        assert!(source.contains("out.coverage = o_coverage"));
+
+        // Depth and conservative depth share a register. Replacing the
+        // stencil row with a second depth output must still be rejected.
+        let mut duplicate = tokens.into_owned();
+        let table = duplicate.windows(4).position(|s| s == b"OSG1").unwrap() + 8;
+        let fourth_system = table + 8 + 3 * 32 + 12;
+        duplicate[fourth_system..fourth_system + 4].copy_from_slice(&65u32.to_le_bytes());
+        let parts = crate::shaders::dxbc::container::Parts::parse(&duplicate).unwrap();
+        assert!(parts.output_signature().is_err());
+    }
+
+    #[test]
     fn raster_queries_preserve_sample_frequency_and_coverage() {
         use crate::shaders::{
             ShaderStage,

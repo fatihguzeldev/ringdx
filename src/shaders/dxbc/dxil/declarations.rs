@@ -318,7 +318,14 @@ pub(super) fn declarations(
                 at,
             )
         })?;
-        let output = Signature::declare(md, outs, &output, at, |slot, _| {
+        let output = Signature::declare(md, outs, &output, at, |slot, mode| {
+            if let Some(token) = super::signature::scalar_output(slot.system_value) {
+                if stage != 0 || mode != 0 || slot.semantic_index != 0 || slot.mask != 1 {
+                    return Err(invalid());
+                }
+                io.extend([0x0200_0065, token]);
+                return Ok(());
+            }
             declare_register(io, slot, 101, 2, None, None, at)
         })?;
         if domain.is_none() && patches != 0 {

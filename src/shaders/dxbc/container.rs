@@ -498,7 +498,20 @@ fn signatures(
             ));
         }
         if result.iter().any(|other| {
-            (other.location == location && other.mask & mask != 0)
+            // Depth, coverage and stencil use separate scalar registers even
+            // though all three signature entries carry the same sentinel.
+            let overlaps = if location == u32::MAX && tag.starts_with(b"OS") {
+                let register = |system| match system {
+                    SystemValue::DepthGreaterEqual | SystemValue::DepthLessEqual => {
+                        SystemValue::Depth
+                    }
+                    _ => system,
+                };
+                register(other.system_value) == register(system_value)
+            } else {
+                other.mask & mask != 0
+            };
+            (other.location == location && overlaps)
                 || (other.semantic_index == semantic_index
                     && other.semantic.eq_ignore_ascii_case(&semantic))
         }) {

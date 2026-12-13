@@ -308,11 +308,14 @@ impl Body {
                 } else {
                     &self.sig.output
                 };
-                let (index, lane, float) = output.location(id, row, col, at)?;
+                let (token, index, float) = output.destination(id, row, col, at)?;
                 if value.float(at)? != float || name.ends_with("f32") != float {
                     return Err(bad());
                 }
-                self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
+                self.emit(54, &[value], |code| {
+                    code.push(token);
+                    code.extend(index);
+                })?;
                 return Ok(None);
             }
             (104, "loadPatchConstant.f32" | "loadPatchConstant.i32", &[id, row, col])

@@ -185,9 +185,9 @@ impl Pipeline {
         device: &Device,
         root: Rc<Signature>,
         source: &[u8],
-        mut link: dxbc::RegisterLink,
-    ) -> Result<(Self, bool)> {
-        let (code, registers) = root.shader(&mut link, Stage::Compute, source)?;
+        link: &mut dxbc::RegisterLink,
+    ) -> Result<Self> {
+        let (code, registers) = root.shader(link, Stage::Compute, source)?;
         let compute = device.compile_compute(&code, registers.binding_model())?;
         let shader = &compute.shader;
         let mut inputs = Vec::new();
@@ -211,15 +211,12 @@ impl Pipeline {
         for s in shader.samplers() {
             inputs.push(link.sampler(s.slot)?);
         }
-        Ok((
-            Self {
-                program: Program::Compute(compute),
-                next_layout: None,
-                root,
-                inputs,
-            },
-            registers.open_textures,
-        ))
+        Ok(Self {
+            program: Program::Compute(compute),
+            next_layout: None,
+            root,
+            inputs,
+        })
     }
 
     fn graphics(

@@ -129,13 +129,15 @@ mod tests {
             visibility: 0,
             table_end: Some(u32::MAX),
         };
-        let (compact_tokens, compact) = RegisterLink::default().shader(code, &open).unwrap();
-        assert!(compact.open_textures);
+        let mut link = RegisterLink::default();
+        let (compact_tokens, compact) = link.shader(code, &open).unwrap();
+        assert!(link.wider().unwrap().index_open_samplers);
         assert_eq!(compact.projection(File::Srv, 0), Some(128));
         assert_eq!(compact.projection(File::Sampler, 0), Some(16));
         ComputeShader::parse_with_bindings(&compact_tokens, compact.binding_model()).unwrap();
-        let (tokens, packed) = RegisterLink::layered().shader(code, &open).unwrap();
-        assert!(!packed.open_textures);
+        let mut link = RegisterLink::layered();
+        let (tokens, packed) = link.shader(code, &open).unwrap();
+        assert!(link.wider().is_none());
         let shader = ComputeShader::parse_with_bindings(&tokens, packed.binding_model()).unwrap();
         assert_eq!(shader.textures().len(), 1);
         assert_eq!(shader.samplers().len(), 1);
@@ -157,9 +159,10 @@ mod tests {
                 u32::MAX
             }),
         };
-        let (tokens, compact) = RegisterLink::default().shader(code, &lookup).unwrap();
+        let mut link = RegisterLink::default();
+        let (tokens, compact) = link.shader(code, &lookup).unwrap();
         let shader = ComputeShader::parse_with_bindings(&tokens, compact.binding_model()).unwrap();
-        assert!(compact.open_textures);
+        assert!(link.wider().unwrap().layer_open_textures);
         assert_eq!(shader.textures().len(), 127);
         assert_eq!(shader.samplers().len(), 1);
         assert_eq!(compact.sampler_array(0).unwrap().1, 2048);

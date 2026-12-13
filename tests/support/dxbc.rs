@@ -3358,6 +3358,42 @@ pub fn wide_render_targets_pixel_shader() -> Vec<u8> {
     shader(0x50, &[], &outputs, &instructions)
 }
 
+/// The compact 128 x 16 selector expansion would need more than a million
+/// DXBC words. Each dependent SampleLevel still fits with sampler metadata.
+#[allow(dead_code)]
+pub fn compute_dependent_samples() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0700_1858, 0x0030_7000, 0, 17, u32::MAX, 0x5555, 5,
+        0x0600_005a, 0x0030_6000, 0, 3, u32::MAX, 6,
+        0x0600_009d, 0x0031_e000, 0, 0, 0, 0,
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 1, 0, 0,
+        0x0500_0036, 0x0010_00f2, 1, 0x4001, 0,
+    ];
+    for _ in 0..40 {
+        #[rustfmt::skip]
+        code.extend([
+            0x1200_0048, 0x0010_00f2, 1, 0x0010_0e46, 1,
+            0x8620_7e46, 0x20001, 0, 17, 0x0010_000a, 0,
+            0x0620_6000, 0, 3, 0x0010_001a, 0, 0x4001, 0,
+        ]);
+    }
+    code.extend([
+        0x0800_00a6,
+        0x0021_e0f2,
+        0,
+        0,
+        0x4001,
+        0,
+        0x0010_0e46,
+        1,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0051, &[], &[], &code)
+}
+
 /// All four Tier 1 descriptor files are read or written by one compute thread.
 #[allow(dead_code)]
 pub fn compute_tier_one_registers(extra_sampler: bool) -> Vec<u8> {

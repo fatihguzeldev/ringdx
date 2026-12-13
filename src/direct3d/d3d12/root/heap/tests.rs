@@ -1134,6 +1134,41 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
 }
 
 #[test]
+fn compact_expansion_budget_does_not_reject_indexable_open_tables() {
+    use super::super::{Pipeline, Signature};
+    let device = device(&Gpu::default());
+    #[rustfmt::skip]
+    let words = [
+        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104,
+        0, u32::MAX, 17, 5, 0, 3, u32::MAX, 3, 6, 0,
+    ];
+    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let code = crate::test_dxbc::compute_dependent_samples();
+    let pipeline = Pipeline::new(&device, root, &code).unwrap();
+    assert!(
+        pipeline
+            .inputs
+            .iter()
+            .any(|input| matches!(input.projection, Some(Projection::Samplers { .. })))
+    );
+    assert!(
+        pipeline
+            .inputs
+            .iter()
+            .any(|input| matches!(input.projection, Some(Projection::Tail(127))))
+    );
+    assert!(
+        pipeline
+            .next_layout
+            .as_ref()
+            .unwrap()
+            .inputs
+            .iter()
+            .any(|input| matches!(input.projection, Some(Projection::Layers { .. })))
+    );
+}
+
+#[test]
 fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
     use super::super::{Kind, Pipeline, Signature, State, sampler};
     let device = device(&Gpu::default());

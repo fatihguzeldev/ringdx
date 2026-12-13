@@ -6,30 +6,26 @@ use super::*;
 
 impl Pipeline {
     pub(super) fn variants(
-        link: impl Fn(dxbc::RegisterLink) -> Result<(Self, bool)>,
+        link: impl Fn(&mut dxbc::RegisterLink) -> Result<Self>,
     ) -> Result<Rc<Self>> {
-        let (mut pipeline, open) = link(dxbc::RegisterLink::default())?;
-        if open {
-            // Samplers can grow independently of a small set of unrelated
-            // textures. Try indexed sampler rows before imposing layer compatibility.
-            let samplers = pipeline.inputs.iter().any(|input| {
-                matches!(input.projection, Some(heap::Projection::Tail(_)))
-                    && pipeline.root.regions[input.region].file == File::Sampler
-            });
-            let layouts = [
-                samplers.then(dxbc::RegisterLink::indexed_samplers),
-                Some(dxbc::RegisterLink::layered()),
-            ];
-            let mut next = &mut pipeline.next_layout;
-            for layout in layouts.into_iter().flatten() {
-                match link(layout) {
-                    Ok((wide, _)) => next = &mut next.insert(Box::new(wide)).next_layout,
-                    // The original extent guard still applies when a shader
-                    // uses controls that a wider layout cannot represent.
-                    Err(Error::UNSUPPORTED) => {}
-                    Err(error) => return Err(error),
+        let mut layout = Some(dxbc::RegisterLink::default());
+        let mut compile_next = || {
+            while let Some(mut candidate) = layout.take() {
+                let result = link(&mut candidate);
+                layout = candidate.wider();
+                // A compact selector switch can exceed the shader budget.
+                // Only unsupported layouts may be skipped. Invalid guest
+                // input and allocation failures still abort PSO creation.
+                if !matches!(result, Err(Error::UNSUPPORTED)) {
+                    return result.map(Some);
                 }
             }
+            Ok(None)
+        };
+        let mut pipeline = compile_next()?.ok_or(Error::UNSUPPORTED)?;
+        let mut next = &mut pipeline.next_layout;
+        while let Some(wide) = compile_next()? {
+            next = &mut next.insert(Box::new(wide)).next_layout;
         }
         Ok(Rc::new(pipeline))
     }
@@ -48,8 +44,8 @@ impl Pipeline {
         }
         dxbc::MeshShader::validate_pixel(pixel)?;
         let output = Rc::new(output);
-        Self::variants(|mut link| {
-            let (ps, pixel_regs) = root.shader(&mut link, Stage::Pixel, pixel)?;
+        Self::variants(|link| {
+            let (ps, pixel_regs) = root.shader(link, Stage::Pixel, pixel)?;
             let mesh = dxbc::MeshShader::parse(mesh)?;
             let pso = device.mesh_pipeline(
                 mesh,
@@ -58,10 +54,9 @@ impl Pipeline {
                 output.clone(),
                 pixel_regs.binding_model(),
             )?;
-            let open = pixel_regs.open_textures;
             let mut registers = std::array::from_fn(|_| Registers::default());
             registers[1] = pixel_regs;
-            Ok((Self::graphics(root.clone(), pso, registers)?, open))
+            Self::graphics(root.clone(), pso, registers)
         })
     }
 
@@ -74,14 +69,13 @@ impl Pipeline {
         output: OutputState,
     ) -> Result<Rc<Self>> {
         let output = Rc::new(output);
-        Self::variants(|mut link| {
-            let (vs, vertex) = root.shader(&mut link, Stage::Vertex, shaders.vertex)?;
-            let (ps, pixel) = root.shader(&mut link, Stage::Pixel, shaders.pixel)?;
-            let (gs, geometry) = root.shader(&mut link, Stage::Geometry, shaders.geometry)?;
-            let (hs, hull) = root.shader(&mut link, Stage::Hull, shaders.hull)?;
-            let (ds, domain) = root.shader(&mut link, Stage::Domain, shaders.domain)?;
+        Self::variants(|link| {
+            let (vs, vertex) = root.shader(link, Stage::Vertex, shaders.vertex)?;
+            let (ps, pixel) = root.shader(link, Stage::Pixel, shaders.pixel)?;
+            let (gs, geometry) = root.shader(link, Stage::Geometry, shaders.geometry)?;
+            let (hs, hull) = root.shader(link, Stage::Hull, shaders.hull)?;
+            let (ds, domain) = root.shader(link, Stage::Domain, shaders.domain)?;
             let registers = [vertex, pixel, geometry, hull, domain];
-            let open = registers.iter().any(|r| r.open_textures);
             let pso = device.linked_graphics_pipeline(
                 ShaderSet {
                     vertex: &vs,
@@ -96,7 +90,7 @@ impl Pipeline {
                 output.clone(),
                 registers.each_ref().map(|r| r.binding_model()),
             )?;
-            Ok((Self::graphics(root.clone(), pso, registers)?, open))
+            Self::graphics(root.clone(), pso, registers)
         })
     }
 

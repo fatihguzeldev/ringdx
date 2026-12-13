@@ -53,7 +53,6 @@ pub(crate) struct Registers {
     buffers: Vec<BufferArray>,
     textures: Vec<TextureArray>,
     samplers: Vec<SamplerArray>,
-    pub(crate) open_textures: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -98,6 +97,8 @@ pub(crate) struct RegisterLink {
     uavs: BTreeMap<(u32, u32, u32), u32>,
     occupied: u64,
     fixed_legacy: bool,
+    open_textures: bool,
+    open_samplers: bool,
     index_open_samplers: bool,
     layer_open_textures: bool,
 }
@@ -210,10 +211,20 @@ pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), Shad
 }
 
 impl RegisterLink {
-    pub(crate) fn indexed_samplers() -> Self {
-        Self {
-            index_open_samplers: true,
-            ..Default::default()
+    /// Keep the compact view layout until samplers or textures outgrow it.
+    /// Track candidates before emitting instructions so the next layout is
+    /// available even when selector expansion exceeds the program budget.
+    pub(crate) fn wider(&self) -> Option<Self> {
+        if !self.open_textures || self.layer_open_textures {
+            return None;
+        }
+        if self.open_samplers && !self.index_open_samplers {
+            Some(Self {
+                index_open_samplers: true,
+                ..Default::default()
+            })
+        } else {
+            Some(Self::layered())
         }
     }
 
@@ -427,10 +438,9 @@ fn lower_linked(
         ));
     }
     let dynamic = dynamic_ids(words, offset, link)?;
-    let mut registers = Registers {
-        open_textures: dynamic.open_textures,
-        ..Default::default()
-    };
+    link.shared.open_textures |= dynamic.open_textures;
+    link.shared.open_samplers |= dynamic.widths[File::Sampler as usize] != 0;
+    let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
     let mut body = vec![words[0] - 1, 0];

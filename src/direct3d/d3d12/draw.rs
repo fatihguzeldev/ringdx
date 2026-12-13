@@ -57,6 +57,7 @@ fn stage_error(error: modern::stages::LinkError) -> Error {
 
 #[derive(Clone)]
 pub struct GraphicsTable {
+    pub(super) layered: Option<Rc<Self>>,
     pipeline: GraphicsPipeline,
     vertex: ShaderTable,
     pixel: ShaderTable,
@@ -72,6 +73,7 @@ impl GraphicsPipeline {
                 .map(|_| ShaderTable::producer(self.device.clone(), self, stage))
         };
         let mut table = GraphicsTable {
+            layered: None,
             pipeline: self.clone(),
             vertex: stage(Vertex).unwrap_or_else(|| {
                 ShaderTable::graphics(
@@ -128,9 +130,18 @@ impl GraphicsTable {
         if !device.dxgi_device().same_device(&self.pipeline.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let wide = self.layered.as_deref().filter(|_| {
+            self.vertex.exceeds_projection()
+                || self.pixel.exceeds_projection()
+                || self
+                    .extra
+                    .iter()
+                    .flatten()
+                    .any(ShaderTable::exceeds_projection)
+        });
         Ok(TableSnapshot {
-            views: self.snapshot()?,
-            selected: None,
+            views: wide.unwrap_or(self).snapshot()?,
+            selected: wide.map(|table| Box::new(table.pipeline.clone())),
         })
     }
 

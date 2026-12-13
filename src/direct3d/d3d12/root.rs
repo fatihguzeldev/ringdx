@@ -11,6 +11,7 @@ use crate::shaders::dxbc::{
 use std::{borrow::Cow, rc::Rc};
 
 pub(super) mod heap;
+mod projection;
 mod signature;
 mod static_samplers;
 pub(crate) use heap::{Descriptor, Heap, UavResource};
@@ -172,12 +173,21 @@ pub(crate) struct Pipeline {
     program: Program,
     root: Rc<Signature>,
     inputs: Vec<Input>,
+    layered: Option<Box<Pipeline>>,
 }
 
 impl Pipeline {
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
-        let (code, registers) =
-            root.shader(&mut dxbc::RegisterLink::default(), Stage::Compute, code)?;
+        Self::variants(|link| Self::compile_compute(device, root.clone(), code, link))
+    }
+
+    fn compile_compute(
+        device: &Device,
+        root: Rc<Signature>,
+        source: &[u8],
+        mut link: dxbc::RegisterLink,
+    ) -> Result<(Self, bool)> {
+        let (code, registers) = root.shader(&mut link, Stage::Compute, source)?;
         let compute = device.compile_compute(&code, registers.binding_model())?;
         let shader = &compute.shader;
         let mut inputs = Vec::new();
@@ -201,18 +211,22 @@ impl Pipeline {
         for s in shader.samplers() {
             inputs.push(link.sampler(s.slot)?);
         }
-        Ok(Rc::new(Self {
-            program: Program::Compute(compute),
-            root,
-            inputs,
-        }))
+        Ok((
+            Self {
+                program: Program::Compute(compute),
+                layered: None,
+                root,
+                inputs,
+            },
+            registers.open_textures,
+        ))
     }
 
-    pub(crate) fn graphics(
+    fn graphics(
         root: Rc<Signature>,
         graphics: GraphicsPipeline,
         registers: [Registers; 5],
-    ) -> Result<Rc<Self>> {
+    ) -> Result<Self> {
         let shader = &graphics.pipeline;
         if !graphics.inputs().is_empty() && root.flags & 1 == 0
             || graphics
@@ -298,11 +312,12 @@ impl Pipeline {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(Rc::new(Self {
+        Ok(Self {
             program: Program::Graphics(graphics),
+            layered: None,
             root,
             inputs,
-        }))
+        })
     }
 
     pub(crate) fn graphics_stage(&self) -> bool {
@@ -664,36 +679,9 @@ impl State {
             return Err(Error::INVALID_ARGUMENT);
         }
         match &pipeline.program {
-            Program::Compute(pso) => {
-                let table = pso.create_table()?;
-                for input in &pipeline.inputs {
-                    args.apply(input, root, &table)?;
-                }
-                list.set_compute_table(&table);
-            }
-            Program::Graphics(pso) => {
-                if pipeline.inputs.is_empty() {
-                    list.set_graphics_pipeline(pso);
-                } else {
-                    let table = pso.create_table()?;
-                    for input in &pipeline.inputs {
-                        let stage = match input.stage {
-                            Stage::Vertex => table.vertex(),
-                            Stage::Pixel => table.pixel(),
-                            Stage::Geometry => table.geometry()?,
-                            Stage::Hull => table.hull()?,
-                            Stage::Domain => table.domain()?,
-                            Stage::Compute => return Err(Error::INVALID_ARGUMENT),
-                        };
-                        if root.regions[input.region].file == File::Uav {
-                            args.apply(input, root, &stage.uav(input.slot)?)?;
-                        } else {
-                            args.apply(input, root, stage)?;
-                        }
-                    }
-                    list.set_graphics_table(&table);
-                }
-            }
+            Program::Compute(_) => list.set_compute_table(&pipeline.compute_table(args)?),
+            Program::Graphics(pso) if pipeline.inputs.is_empty() => list.set_graphics_pipeline(pso),
+            Program::Graphics(_) => list.set_graphics_table(&pipeline.graphics_table(args)?),
         }
         args.bound = true;
         Ok(())

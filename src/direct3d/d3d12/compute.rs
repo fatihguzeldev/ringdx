@@ -92,6 +92,7 @@ pub(super) struct ComputeBindings {
 pub struct ComputeTable {
     pipeline: ComputePipeline,
     table: ShaderTable,
+    pub(super) layered: Option<Rc<Self>>,
 }
 
 impl std::ops::Deref for ComputeTable {
@@ -106,6 +107,7 @@ impl ComputePipeline {
     pub fn create_table(&self) -> Result<ComputeTable> {
         self.device.check_live()?;
         Ok(ComputeTable {
+            layered: None,
             pipeline: self.clone(),
             table: ShaderTable::compute(self.device.clone(), self.shader.clone()),
         })
@@ -117,9 +119,14 @@ impl ComputeTable {
         if !device.dxgi_device().same_device(&self.pipeline.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let table = self
+            .layered
+            .as_deref()
+            .filter(|_| self.table.exceeds_projection())
+            .unwrap_or(self);
         Ok(ComputeBindings {
-            pipeline: self.pipeline.clone(),
-            views: self.table.snapshot()?,
+            pipeline: table.pipeline.clone(),
+            views: table.table.snapshot()?,
         })
     }
 }

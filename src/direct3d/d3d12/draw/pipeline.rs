@@ -186,7 +186,7 @@ impl Device {
         elements: &[Element],
         output: OutputState,
     ) -> Result<GraphicsPipeline> {
-        self.linked_graphics_pipeline(shaders, topology, elements, output, [Linked; 5])
+        self.linked_graphics_pipeline(shaders, topology, elements, Rc::new(output), [Linked; 5])
     }
 
     pub(crate) fn linked_graphics_pipeline(
@@ -194,7 +194,7 @@ impl Device {
         shaders: ShaderSet<'_>,
         topology: InputTopology,
         elements: &[Element],
-        output: OutputState,
+        output: Rc<OutputState>,
         models: [dxbc::BindingModel; 5],
     ) -> Result<GraphicsPipeline> {
         self.check_live()?;
@@ -227,7 +227,7 @@ impl Device {
         shaders: ShaderSet<'_>,
         mut topology: InputTopology,
         layout: Layout,
-        output: Option<OutputState>,
+        output: Option<Rc<OutputState>>,
         models: [dxbc::BindingModel; 5],
     ) -> Result<GraphicsPipeline> {
         let inputs = vertex
@@ -401,7 +401,7 @@ impl Device {
             tessellation,
             topology,
             strip,
-            output: output.map(Rc::new),
+            output,
         })
     }
 }

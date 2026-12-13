@@ -148,21 +148,7 @@ impl Process {
         } else {
             self.root12(h, &device, field(0))?
         };
-        use crate::shaders::dxbc::{RegisterLink, ResourceStage};
-        let mut link = RegisterLink::default();
-        let (vs, vs_bindings) = root.shader(&mut link, ResourceStage::Vertex, &vs)?;
-        let (ps, ps_bindings) = root.shader(&mut link, ResourceStage::Pixel, &ps)?;
-        let (gs, gs_bindings) = root.shader(&mut link, ResourceStage::Geometry, &gs)?;
-        let (hs, hs_bindings) = root.shader(&mut link, ResourceStage::Hull, &hs)?;
-        let (ds, ds_bindings) = root.shader(&mut link, ResourceStage::Domain, &ds)?;
-        let bindings = [
-            vs_bindings,
-            ps_bindings,
-            gs_bindings,
-            hs_bindings,
-            ds_bindings,
-        ];
-        let pso = super::super::shaders::with_stream_output(
+        let pipeline = super::super::shaders::with_stream_output(
             h,
             field(11),
             word(12 * width),
@@ -173,7 +159,9 @@ impl Process {
                 if outputs.is_empty() && !strides.is_empty() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                Ok(device.linked_graphics_pipeline(
+                Ok(api::root::Pipeline::link_graphics(
+                    &device,
+                    root,
                     api::ShaderSet {
                         vertex: &vs,
                         pixel: &ps,
@@ -187,11 +175,9 @@ impl Process {
                     topology,
                     &elements,
                     output,
-                    bindings.each_ref().map(|b| b.binding_model()),
                 )?)
             },
         )?;
-        let pipeline = api::root::Pipeline::graphics(root, pso, bindings)?;
         self.publish12(
             h,
             a[1],

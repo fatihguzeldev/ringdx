@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 pub mod geometry;
 pub mod gradient_mesh;
 mod matrix;
+pub mod metafile;
 pub use matrix::{Matrix, Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

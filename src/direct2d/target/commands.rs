@@ -23,6 +23,7 @@ pub enum Command {
     Geometry(geometry::Geometry, Brush),
     Mesh(geometry::DeviceMesh, Brush),
     GradientMesh(gradient_mesh::GradientMesh),
+    Metafile(metafile::Metafile, metafile::Placement),
     Ink(ink::Ink, Brush, Option<ink::InkStyle>),
     Sprites(sprites::SpriteBatch, u32, u32, Bitmap, Interpolation, bool),
     OpacityGeometry(geometry::Geometry, Brush, Brush),
@@ -53,6 +54,9 @@ impl Command {
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
+            }
+            Self::Metafile(file, placement) => {
+                file.validate(device, *placement)?;
             }
             Self::GradientMesh(mesh) => device.validate(mesh.device())?,
             Self::Sprites(batch, start, count, bitmap, ..) => {
@@ -225,6 +229,20 @@ impl CommandList {
     fn balanced(&self) -> bool {
         self.packets.borrow().stack.is_empty()
     }
+    pub(in crate::direct2d) fn close_metafile(&self) -> Result<()> {
+        // A parser produces native drawing primitives. Reject a nested
+        // metafile callback before replay can reenter the same parser.
+        if self
+            .packets
+            .borrow()
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Metafile(..)))
+        {
+            return Err(Error::CYCLIC_GRAPH);
+        }
+        self.close()
+    }
     pub fn close(&self) -> Result<()> {
         if self.closed.get() || self.writing.get() {
             return Err(Error::WRONG_STATE);
@@ -251,7 +269,9 @@ impl CommandList {
         for (index, command) in packets.commands.iter().enumerate() {
             let required = match command {
                 Command::Sprites(..) => 3,
-                Command::Ink(..) | Command::GradientMesh(..) => 2,
+                Command::Metafile(_, metafile::Placement::Rectangles { .. })
+                | Command::Ink(..)
+                | Command::GradientMesh(..) => 2,
                 Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add) => 1,
                 _ => 0,
             };
@@ -416,6 +436,7 @@ impl RenderTarget {
                 Command::Sprites(batch, start, count, bitmap, filter, clamp) => {
                     self.draw_sprite_batch(batch, *start, *count, bitmap, *filter, *clamp)
                 }
+                Command::Metafile(file, placement) => self.draw_gdi_metafile(file, *placement),
                 Command::GradientMesh(mesh) => self.draw_gradient_mesh(mesh),
                 Command::Ink(ink, b, style) => self.draw_ink(ink, b, style.as_ref()),
                 Command::OpacityGeometry(g, b, opacity) => {

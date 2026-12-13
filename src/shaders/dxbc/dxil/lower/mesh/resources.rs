@@ -6,7 +6,7 @@ use super::super::super::{
     values::HandleIndex,
 };
 use super::super::ShaderError;
-use super::{Metadata, Result, invalid};
+use super::{Metadata, Result, Signatures, invalid};
 use crate::shaders::dxbc::BindingFile as File;
 
 pub(crate) struct MeshResource {
@@ -51,8 +51,8 @@ pub(super) fn declare(
     reads: u32,
     writes: u32,
     at: usize,
-) -> Result<Vec<MeshResource>> {
-    let mut result: Vec<MeshResource> = Vec::new();
+) -> Result<Signatures> {
+    let mut result = Signatures::default();
     if node == 0 {
         return Ok(result);
     }
@@ -82,7 +82,7 @@ pub(super) fn declare(
             if md.number(count)? != 1 {
                 return Err(ShaderError::unsupported(at, "mesh descriptor range"));
             }
-            if result.iter().any(|r| {
+            if result.mesh_resources.iter().any(|r| {
                 r.file == file && (r.id == id || (r.register == register && r.space == space))
             }) {
                 return Err(invalid(at));
@@ -94,44 +94,49 @@ pub(super) fn declare(
                     words.extend([0x0400_0059, 0x0020_8e46, slot, rows]);
                     rows * 16
                 }
-                (File::Srv, 2, [samples, component]) if md.number(*samples)? == 0 => {
-                    words.extend([
-                        0x0400_0058 | 3 << 11,
-                        0x0010_7000,
-                        slot,
-                        texture_component(md, *component, at)?,
-                    ]);
-                    0
-                }
                 (File::Sampler, 0, [0]) => {
                     words.extend([0x0300_005a, 0x0010_6000, slot]);
                     0
                 }
-                (File::Srv, 11 | 12, [samples, layout]) if md.number(*samples)? == 0 => {
-                    buffer(md, words, slot, false, kind, *layout, at)?
-                }
-                (File::Uav, 2 | 11 | 12, [coherent, counter, rov, layout])
-                    if [
-                        md.number(*coherent)?,
-                        md.number(*counter)?,
-                        md.number(*rov)?,
-                    ] == [0; 3] =>
-                {
-                    if kind == 2 {
-                        words.extend([
-                            0x0400_009c | 3 << 11,
-                            0x0011_e000,
-                            slot,
-                            texture_component(md, *layout, at)?,
-                        ]);
+                (File::Srv | File::Uav, 2 | 10..=12, _) => {
+                    let write = file == File::Uav;
+                    let layout = match (file, extra) {
+                        (File::Srv, [samples, layout]) if md.number(*samples)? == 0 => *layout,
+                        (File::Uav, [coherent, counter, rov, layout])
+                            if [
+                                md.number(*coherent)?,
+                                md.number(*counter)?,
+                                md.number(*rov)?,
+                            ] == [0; 3] =>
+                        {
+                            *layout
+                        }
+                        _ => return Err(ShaderError::unsupported(at, "mesh view flags")),
+                    };
+                    if kind == 2 || kind == 10 {
+                        let component = texture_component(md, layout, at)?;
+                        let (opcode, operand) = if write {
+                            (0x0400_009c, 0x0011_e000)
+                        } else {
+                            (0x0400_0058, 0x0010_7000)
+                        };
+                        let dimension = if kind == 10 {
+                            result
+                                .typed_buffers
+                                .insert((u32::from(write), id), component == 0x5555);
+                            1
+                        } else {
+                            3
+                        };
+                        words.extend([opcode | dimension << 11, operand, slot, component]);
                         0
                     } else {
-                        buffer(md, words, slot, true, kind, *layout, at)?
+                        buffer(md, words, slot, write, kind, layout, at)?
                     }
                 }
                 _ => return Err(ShaderError::unsupported(at, "mesh resource type")),
             };
-            result.push(MeshResource {
+            result.mesh_resources.push(MeshResource {
                 file,
                 slot,
                 register,

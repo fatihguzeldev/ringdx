@@ -84,11 +84,10 @@ impl Amplification {
         let (workgroup, mut words) = prologue(&md, dims, 1, 1, at)?;
         let sig = Signatures {
             stage: 14,
-            mesh_resources: resources::declare(&md, resources, &mut words, 0, 1, at)?,
             mesh_workgroup: workgroup,
             threads: workgroup.into_iter().product(),
             payload_bytes,
-            ..Default::default()
+            ..resources::declare(&md, resources, &mut words, 0, 1, at)?
         };
         let sig = function(&mut words, sig, values, records, 0, false, at)?;
         let fanout = sig.amplification.ok_or_else(bad)?;

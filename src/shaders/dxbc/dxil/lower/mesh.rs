@@ -192,14 +192,6 @@ impl MeshShader {
         }
         let sig = Signatures {
             stage: 13,
-            mesh_resources: resources::declare(
-                &md,
-                resources,
-                &mut words,
-                if payload_bytes == 0 { 0 } else { 2 },
-                3,
-                at,
-            )?,
             patch,
             payload_bytes,
             output,
@@ -212,7 +204,14 @@ impl MeshShader {
                 broadcast: false,
                 group: None,
             }),
-            ..Default::default()
+            ..resources::declare(
+                &md,
+                resources,
+                &mut words,
+                if payload_bytes == 0 { 0 } else { 2 },
+                3,
+                at,
+            )?
         };
         let declarations = words.len();
         let sig = function(&mut words, sig, values, records, 0, false, at)?;

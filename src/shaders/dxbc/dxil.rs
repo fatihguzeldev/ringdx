@@ -446,6 +446,22 @@ mod tests {
     }
 
     #[test]
+    fn mesh_typed_buffers_require_views_and_keep_separate_component_types() {
+        use crate::shaders::dxbc::BindingFile::*;
+        let mesh = MeshShader::parse(fixture!("typed.ms")).unwrap();
+        let bindings = mesh
+            .resources
+            .iter()
+            .map(|r| (r.file, r.register, r.space, r.slot, r.size))
+            .collect::<Vec<_>>();
+        assert_eq!(bindings, [(Srv, 3, 2, 0, 0), (Uav, 5, 2, 3, 0)]);
+        assert_eq!(mesh.compute.storage_buffers().len(), 5);
+        assert!(mesh.compute.textures().is_empty());
+        assert!(mesh.compute.storage_textures().is_empty());
+        validate(mesh.compute.source());
+    }
+
+    #[test]
     fn mesh_sample_level_keeps_its_texture_space_and_sampler() {
         use crate::shaders::dxbc::BindingFile::*;
         let mesh = MeshShader::parse(fixture!("sampled.ms")).unwrap();

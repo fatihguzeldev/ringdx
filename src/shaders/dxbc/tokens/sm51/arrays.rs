@@ -371,6 +371,57 @@ fn indexed_buffer_feedback_keeps_status_when_the_value_is_discarded() {
 }
 
 #[test]
+fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
+    use crate::shaders::dxbc::ComputeShader;
+    for (count, texture) in [(128, false), (129, false), (128, true), (129, true)] {
+        // Same declaration, only the number of distinct fixed reads changes.
+        #[rustfmt::skip]
+        let mut words = vec![
+            0x0005_0051, 0,
+            0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+            0x0200_0068, 1,
+            0x0400_009b, 1, 1, 1,
+        ];
+        if texture {
+            words.splice(2..8, [0x0700_1858, 0x0030_7000, 7, 17, 145, 0x5555, 5]);
+        }
+        for register in (17..17 + count).rev() {
+            if texture {
+                words.extend([0x0b00_002d, WRITE | 0x10, 0, 0x4002, 0, 0, 0, 0]);
+            } else {
+                words.extend([0x0800_00a5, WRITE | 0x10, 0, IMM, 0]);
+            }
+            words.extend([0x0020_7e46, 7, register]);
+        }
+        words.push(0x0100_003e);
+        words[1] = words.len() as u32;
+        let base = crate::test_dxbc::compute_fill_shader();
+        let bytes = Parts::parse(&base)
+            .unwrap()
+            .with_specialized_program(&base, &words)
+            .unwrap();
+        let lookup = |_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(145),
+        };
+        let mut link = RegisterLink::default();
+        let compact = link.shader(&bytes, &lookup);
+        let (code, regs) = if count == 128 {
+            assert!(link.wider().is_none());
+            compact.unwrap()
+        } else {
+            assert!(compact.is_err());
+            link.wider().unwrap().shader(&bytes, &lookup).unwrap()
+        };
+        let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
+        assert_eq!(
+            shader.storage_buffers().len() + shader.textures().len(),
+            if count == 128 { 128 } else { 2 }
+        );
+    }
+}
+
+#[test]
 fn shader_size_is_independent_of_array_extent() {
     use crate::shaders::dxbc::ComputeShader;
     use crate::test_dxbc::ArrayInput::*;

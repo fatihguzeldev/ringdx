@@ -100,11 +100,20 @@ impl Usage {
                     }
                 }
             }
+            let packable = file == File::Srv
+                && matches!(binding, BindingRange::Root { table_end: Some(limit), .. } if end <= limit)
+                && !dynamic.native_srvs.contains(&id)
+                && (arrays::is_buffer(token) || textures::shape(token).is_some());
             if !dynamic.ids.contains(&(file, id)) {
                 let refs = self
                     .references
                     .range((file, id, 0)..=(file, id, u32::MAX))
                     .count();
+                // A shader can exhaust the bank with fixed indices alone.
+                // Rank by referenced slots saved, not the declared extent.
+                if dynamic.pack_srvs && refs > 2 && packable {
+                    finite.push((refs as u32, id));
+                }
                 reserved[i] = reserved[i].saturating_add(refs.max(1) as u32);
             } else if matches!(binding, BindingRange::Root { .. })
                 && dynamic.pack_srv(token, id, low, end)
@@ -137,12 +146,7 @@ impl Usage {
                 tails[i] += 1;
             } else {
                 let width = end.saturating_sub(low) + 1;
-                if file == File::Srv
-                    && width > 2
-                    && matches!(binding, BindingRange::Root { table_end: Some(limit), .. } if end <= limit)
-                    && !dynamic.native_srvs.contains(&id)
-                    && (arrays::is_buffer(token) || textures::shape(token).is_some())
-                {
+                if width > 2 && packable {
                     finite.push((width, id));
                 }
                 reserved[i] = reserved[i].saturating_add(width);
@@ -159,6 +163,7 @@ impl Usage {
             for (width, id) in finite.into_iter().rev() {
                 dynamic.finite_srvs.insert(id);
                 if dynamic.pack_srvs {
+                    dynamic.ids.insert((File::Srv, id));
                     reserved[srv] -= width - 2;
                 }
                 needed -= width - 2;

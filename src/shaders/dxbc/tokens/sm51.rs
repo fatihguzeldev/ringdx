@@ -194,6 +194,16 @@ impl Range<'_> {
             slots.len() as u32
         };
         if slot as usize >= self.file.limit() {
+            // Fixed indices normally allocate only the referenced slots.
+            // Defer the full range analysis until this fast path overflows.
+            if self.file == File::Srv
+                && matches!(
+                    (link.lookup)(self.file, self.space, index),
+                    BindingRange::Root { .. }
+                )
+            {
+                link.shared.can_pack_srvs = true;
+            }
             return Err(ShaderError::unsupported(at, "DXBC register file capacity"));
         }
         registers.set(self.file, slot, index, self.space);
@@ -358,9 +368,10 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         pack_srvs: link.shared.pack_srvs,
         ..Dynamic::default()
     };
-    if !words
-        .iter()
-        .any(|&word| matches!(word >> 25 & 7, 2 | 3) && File::operand(word).is_some())
+    if !dynamic.pack_srvs
+        && !words
+            .iter()
+            .any(|&word| matches!(word >> 25 & 7, 2 | 3) && File::operand(word).is_some())
     {
         return Ok(dynamic);
     }

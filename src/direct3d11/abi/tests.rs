@@ -466,7 +466,7 @@ impl Host for Guest {
     }
     fn interface(&self, address: u64) -> Result<InterfaceRef> {
         let reference = self.interfaces.get(&address).copied().ok_or(POINTER)?;
-        if reference.interface == Interface::Resource12 {
+        if reference.interface.derives(Interface::Resource12) {
             self.resource12_lookups
                 .set(self.resource12_lookups.get() + 1);
         }

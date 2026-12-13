@@ -105,7 +105,7 @@ fn both_create_exports_and_bridge_slots_share_the_existing_object_tables() {
         let unwrap = &[receiver, resource, queue, resource_iid, out];
         assert_eq!(invoke!(4, unwrap), ok);
         let first = g.interface(memory::pointer(&g, out).unwrap()).unwrap();
-        assert_eq!(first.interface, Interface::Resource12);
+        assert_eq!(first.interface, Interface::Resource12_2);
         assert_eq!(invoke!(5, &[receiver, resource, 1, 0, 0]), invalid);
         assert_eq!(invoke!(4, unwrap), invalid);
         assert_eq!(invoke!(5, &[receiver, resource, 0, 0, 0]), ok);

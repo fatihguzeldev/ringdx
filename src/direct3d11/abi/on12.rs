@@ -143,7 +143,7 @@ impl Process {
                 };
                 let queue = self.on12_queue(host, args[1])?;
                 let iid = memory::iid(host, args[2])?;
-                if !Interface::Resource12.derives(iid) {
+                if !Interface::Resource12_2.derives(iid) {
                     return Err(NO_INTERFACE);
                 }
                 memory::validate_output(host, args[3], memory::pointer_bytes(host))?;

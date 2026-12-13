@@ -31,6 +31,60 @@ fn device8_and_resource2_preserve_inherited_call_frames() {
 }
 
 #[test]
+fn device8_returns_closed_lists_and_removes_only_its_device() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut guest = Guest::new(width);
+        let mut process = Process::new(factory());
+        let output = guest.base + 64;
+        let iid = guest.store(96, &Interface::Device12_8.iid());
+        let allocator_iid = guest.store(112, &Interface::CommandAllocator12.iid());
+        let list_iid = guest.store(128, &Interface::GraphicsCommandList12.iid());
+        process
+            .bind_d3d12_device(&mut guest, &Backend, 0, output)
+            .unwrap();
+        let base = memory::pointer(&guest, output).unwrap();
+        macro_rules! call {
+            ($object:expr, $slot:expr, $args:expr) => {
+                ready(process.invoke(&mut guest, &mut Backend, $object, $slot, $args))
+            };
+        }
+        call!(base, 0, &[iid, output]).unwrap();
+        let device = memory::pointer(&guest, output).unwrap();
+        assert_eq!(
+            guest.interface(base).unwrap().id,
+            guest.interface(device).unwrap().id
+        );
+        call!(device, 9, &[0, allocator_iid, output]).unwrap();
+        let allocator = memory::pointer(&guest, output).unwrap();
+        assert!(call!(device, 51, &[0, 0, 1, list_iid, output]).is_err());
+        call!(device, 51, &[0, 0, 0, list_iid, output]).unwrap();
+        let list = memory::pointer(&guest, output).unwrap();
+        assert!(call!(list, 9, &[]).is_err());
+        call!(list, 10, &[allocator, 0]).unwrap();
+        call!(list, 9, &[]).unwrap();
+        let count = guest.store(152, &99u32.to_le_bytes());
+        call!(device, 59, &[count, 0]).unwrap();
+        assert_eq!(memory::read::<4>(&guest, count).unwrap(), [0; 4]);
+        process
+            .bind_d3d12_device(&mut guest, &Backend, 0, output)
+            .unwrap();
+        let same = memory::pointer(&guest, output).unwrap();
+        assert_eq!(guest.interface(same), guest.interface(base));
+        let mut separate = Process::new(factory());
+        let mut other_guest = Guest::new(width);
+        let address = other_guest.base + 64;
+        separate
+            .bind_d3d12_device(&mut other_guest, &Backend, 0, address)
+            .unwrap();
+        let other = memory::pointer(&other_guest, address).unwrap();
+        call!(device, 58, &[]).unwrap();
+        assert_eq!(call!(base, 37, &[]), Err(Error::DEVICE_REMOVED));
+        assert_eq!(call!(same, 37, &[]), Err(Error::DEVICE_REMOVED));
+        ready(separate.invoke(&mut other_guest, &mut Backend, other, 37, &[])).unwrap();
+    }
+}
+
+#[test]
 fn explicit_queue_and_fence_keep_parent_identity_and_full_width() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut guest = Guest::new(width);

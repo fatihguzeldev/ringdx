@@ -189,7 +189,7 @@ impl Process {
                 1 => return objects.add_ref(id).map(u64::from).map_err(legacy),
                 2 => return objects.release(id).map(u64::from).map_err(legacy),
                 3 => {
-                    let iid = self.interop_iid(host, args[1], args[2], Interface::Device12_3)?;
+                    let iid = self.interop_iid(host, args[1], args[2], Interface::Device12_8)?;
                     let underlying = device.get_d3d12_device().map_err(legacy)?;
                     self.output(
                         host,
@@ -199,7 +199,7 @@ impl Process {
                     )?;
                 }
                 4 => {
-                    let iid = self.interop_iid(host, args[3], args[4], Interface::Resource12)?;
+                    let iid = self.interop_iid(host, args[3], args[4], Interface::Resource12_2)?;
                     let resource = objects
                         .resource9(host.d3d9_reference(args[1]).map_err(|_| INVALID)?)
                         .map_err(legacy)?;

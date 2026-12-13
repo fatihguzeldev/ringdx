@@ -3444,8 +3444,18 @@ pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
         0x0100_003e,
     ];
     (
-        shader(0x0001_0051, &[("SV_VertexID", 6, 0)], &[("SV_Position", 1, 0)], &vertex),
-        shader(0x51, &[("SV_Position", 1, 0)], &[("SV_Target", 64, 0)], &pixel),
+        shader(
+            0x0001_0051,
+            &[("SV_VertexID", 6, 0)],
+            &[("SV_Position", 1, 0)],
+            &vertex,
+        ),
+        shader(
+            0x51,
+            &[("SV_Position", 1, 0)],
+            &[("SV_Target", 64, 0)],
+            &pixel,
+        ),
     )
 }
 
@@ -3491,6 +3501,8 @@ pub fn compute_large_srv_array(input: ArrayInput, count: u32) -> Vec<u8> {
     #[rustfmt::skip]
     code.extend([
         0x8620_7e46,0x20001,7,17,0x0010_000a,0,
+        // bufinfo r1.z, t7[r0.x + 17].xyzw
+        0x0900_0079,0x0010_0042,1,0x8620_7e46,0x20001,7,17,0x0010_000a,0,
         0x0900_00a8,0x0021_e0f2,4,0,0x0002_000a,0x4001,0,0x0010_0e46,1,
         0x0100_003e,
     ]);

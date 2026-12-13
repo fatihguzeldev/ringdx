@@ -134,7 +134,7 @@ struct Range<'a> {
     declaration: &'a [u32],
     insert: usize,
     used: BTreeMap<u32, u32>,
-    array: Option<BufferArray>,
+    array: Option<usize>,
 }
 
 impl Range<'_> {
@@ -315,10 +315,11 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                 if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
-                    // Queries and residency feedback need their original
-                    // views. Keep their projected switch path even when
-                    // another instruction loads from the same array.
-                    if file == File::Srv && usage.is_some() && !matches!(opcode, 45 | 165 | 167) {
+                    // Residency feedback needs the original per-view mapping.
+                    if file == File::Srv
+                        && usage.is_some()
+                        && !matches!(opcode, 45 | 121 | 165 | 167)
+                    {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
                             return Err(invalid());
@@ -458,18 +459,22 @@ fn lower_linked(
                             StorageKind::Structured { stride: packet[5] }
                         }
                         _ => {
-                            return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer layout"));
+                            return Err(ShaderError::unsupported(
+                                at,
+                                "SM5.1 indexed buffer layout",
+                            ));
                         }
                     };
                     let array = BufferArray {
                         slot,
+                        payload: false,
                         count: if projected { u32::MAX } else { high - low + 1 },
                         kind,
                     };
                     registers.set(file, slot, low, space);
                     registers.set(file, slot + 1, low, space);
+                    range.array = Some(registers.1.len());
                     registers.1.push(array);
-                    range.array = Some(array);
                     ranges.push(range);
                     continue;
                 }
@@ -544,12 +549,16 @@ fn lower_linked(
                 let first = extended_end(packet, pos).ok_or_else(invalid)?;
                 let id = *packet.get(first).ok_or_else(invalid)?;
                 let range = &mut ranges[*ids.get(&(file, id)).ok_or_else(invalid)?];
-                if let Some(array) = range.array {
+                if let Some(index) = range.array {
+                    // BUFINFO uses only descriptor counts. Do not gather
+                    // payloads until a load also references this range.
+                    let array = &mut registers.1[index];
+                    array.payload |= opcode != 121;
                     if end != length || !selectors.is_empty() {
                         return Err(invalid());
                     }
                     arrays::Load {
-                        array,
+                        array: *array,
                         low: range.low,
                         resource: &packet[pos..end],
                         temps: temps.ok_or_else(invalid)?,
@@ -633,8 +642,8 @@ fn lower_linked(
     for range in &mut ranges {
         result.extend_from_slice(&body[pos..range.insert]);
         pos = range.insert;
-        if let Some(array) = range.array {
-            array.declare(&mut result, range.declaration[5]);
+        if let Some(index) = range.array {
+            registers.1[index].declare(&mut result, range.declaration[5]);
             continue;
         }
         // A dense declaration is only required for dynamically selected arrays.

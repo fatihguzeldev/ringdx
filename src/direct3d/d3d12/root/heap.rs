@@ -435,7 +435,13 @@ pub(in crate::direct3d::d3d12) struct Link {
 // Scope the cache to one graphics snapshot. The links keep all heaps alive
 // for its duration; subsequent command submissions must rescan volatile rows.
 pub(in crate::direct3d::d3d12) type SharedArrays = std::collections::HashMap<
-    (*const Heap, u32, u32, crate::shaders::dxbc::StorageKind),
+    (
+        *const Heap,
+        u32,
+        u32,
+        crate::shaders::dxbc::StorageKind,
+        bool,
+    ),
     super::super::descriptors::ArrayView,
 >;
 
@@ -452,7 +458,13 @@ impl Link {
             .ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &self.table.heap;
         if let Some(array) = self.array {
-            let key = (Rc::as_ptr(heap), index, array.count, array.kind);
+            let key = (
+                Rc::as_ptr(heap),
+                index,
+                array.count,
+                array.kind,
+                array.payload,
+            );
             if let Some(view) = shared.as_ref().and_then(|cache| cache.get(&key)) {
                 table.share_array(array.slot, view)?;
             } else {

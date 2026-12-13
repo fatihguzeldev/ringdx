@@ -165,7 +165,10 @@ impl Heap {
                         .buffer_view()
                         .is_some_and(|v| v.component == component) =>
                 {
-                    if resource.is_some() && *sources.format.get_or_insert(format) != format {
+                    if array.payload
+                        && resource.is_some()
+                        && *sources.format.get_or_insert(format) != format
+                    {
                         // One payload has one typed layout. Never reinterpret
                         // a second live view with the first view's format.
                         return Err(Error::UNSUPPORTED);
@@ -177,10 +180,13 @@ impl Heap {
             let Some(buffer) = resource else {
                 continue;
             };
-            if *mapping != ComponentMapping::default() {
-                return Err(Error::UNSUPPORTED);
+            let buffer = buffer.upgrade()?;
+            if array.payload {
+                if *mapping != ComponentMapping::default() {
+                    return Err(Error::UNSUPPORTED);
+                }
+                sources.add(i, span.len(), buffer, range.clone())?;
             }
-            sources.add(i, span.len(), buffer.upgrade()?, range.clone())?;
             let first = range.start / stride;
             let count = (range.end - range.start) / stride;
             bytes[i * 8..i * 8 + 4].copy_from_slice(&first.to_le_bytes());

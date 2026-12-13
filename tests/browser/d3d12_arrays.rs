@@ -309,6 +309,13 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 expected[lane * 4 + 3] = 1;
             }
         }
+        if !raster {
+            // BUFINFO returns byte lengths for raw views, element counts
+            // otherwise, and zero for the null view selected by thread 3.
+            for lane in [0, 1, 2, 4, 5] {
+                expected[lane * 4 + 2] = if input == Raw { 8 } else { 1 };
+            }
+        }
         let pixels = expected.map(|x| x as u8);
         let bytes = if raster {
             pixels.as_slice()

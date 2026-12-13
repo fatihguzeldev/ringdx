@@ -7,6 +7,7 @@ use super::*;
 pub(crate) struct BufferArray {
     pub slot: u32,
     pub count: u32,
+    pub payload: bool,
     pub kind: StorageKind,
 }
 
@@ -55,7 +56,8 @@ impl Load<'_> {
         let raw = opcode == 165;
         let prefix = body.split_off(start);
         let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
-        if prefix[0] & 0x00ff_ffff != opcode {
+        let query = prefix[0] & 0x00ff_ffff == 121;
+        if !query && prefix[0] & 0x00ff_ffff != opcode {
             return Err(unsupported());
         }
         for &ext in &prefix[1..header] {
@@ -67,10 +69,16 @@ impl Load<'_> {
             }
         }
         let d = operand_end(&prefix, header).ok_or_else(invalid)?;
-        let addr = operand_end(&prefix, d).ok_or_else(invalid)?;
-        if (opcode != 167 && addr != prefix.len())
-            || (opcode == 167 && operand_end(&prefix, addr) != Some(prefix.len()))
-        {
+        let addr = if query {
+            d
+        } else {
+            operand_end(&prefix, d).ok_or_else(invalid)?
+        };
+        if query || opcode != 167 {
+            if addr != prefix.len() {
+                return Err(invalid());
+            }
+        } else if operand_end(&prefix, addr) != Some(prefix.len()) {
             return Err(invalid());
         }
         let dst = &prefix[header..d];
@@ -79,7 +87,9 @@ impl Load<'_> {
         }
         let token = self.resource[0];
         let first = extended_end(self.resource, 0).ok_or_else(invalid)?;
-        if token & 15 != 6 || !matches!(&self.resource[1..first], [] | [1 | 0x20001]) {
+        if !(token & 15 == 6 || query && token & 15 == 10)
+            || !matches!(&self.resource[1..first], [] | [1 | 0x20001])
+        {
             return Err(unsupported());
         }
         let (base, relative) = match ((token >> 25) & 7, &self.resource[first + 1..]) {
@@ -118,6 +128,14 @@ impl Load<'_> {
                 &[IMM, 0, 0x0010_7e46, self.array.slot],
             ],
         );
+        if query {
+            if raw {
+                op(41, &[dst, &[Y, meta, IMM, 2]]);
+            } else {
+                op(54, &[dst, &[Y, meta]]);
+            }
+            return Ok(());
+        }
         let address = &prefix[d..addr];
         let data = self.array.slot + 1;
         if raw {
@@ -192,7 +210,7 @@ impl Load<'_> {
 }
 
 #[test]
-fn projected_queries_and_feedback_leave_two_slots_for_a_large_table() {
+fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
     use crate::shaders::dxbc::ComputeShader;
     for feedback in [false, true] {
         #[rustfmt::skip]
@@ -225,12 +243,19 @@ fn projected_queries_and_feedback_leave_two_slots_for_a_large_table() {
                 table_end: Some(u32::MAX),
             })
             .unwrap();
-        assert_eq!(regs.projection(File::Srv, 0), Some(126));
-        assert_eq!(regs.buffer_array(126).unwrap().count, 1_000_000);
-        assert_eq!(
-            ComputeShader::parse(&code).unwrap().storage_buffers().len(),
-            128
-        );
+        let shader = ComputeShader::parse(&code).unwrap();
+        let slot = if feedback {
+            assert_eq!(regs.projection(File::Srv, 0), Some(126));
+            assert_eq!(shader.storage_buffers().len(), 128);
+            126
+        } else {
+            assert!(!regs.buffer_array(0).unwrap().payload);
+            assert_eq!(shader.storage_buffers().len(), 3);
+            2
+        };
+        let array = regs.buffer_array(slot).unwrap();
+        assert!(array.payload);
+        assert_eq!(array.count, 1_000_000);
     }
 }
 

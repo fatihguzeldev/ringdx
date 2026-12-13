@@ -233,6 +233,12 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
     call!(list, 16, &[784, 1, 0, 0, 736, 832]);
     call!(list, 63, &[4, 1, 704]);
     transition!(list, copied, 0x400, 0x2000);
+    // A full discard ends the source's custom pattern lifetime. Its next
+    // transition uses standard sample locations, while the copy keeps its own.
+    transition!(list, source, 0x800, 0x10);
+    call!(list, 51, &[source, 0]);
+    call!(list, 63, &[0, 0, 0]);
+    transition!(list, source, 0x10, 0x800);
 
     // For each column, resolve stencil first and verify it after the depth
     // resolves. The final column checks the untouched end of the row.

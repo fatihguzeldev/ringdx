@@ -1550,3 +1550,54 @@ fn font_face_type_preserves_collection_membership_even_for_index_zero() {
         }
     }
 }
+
+#[test]
+fn localized_font_records_survive_refresh_and_report_missing_names_atomically() {
+    use crate::directwrite::{Font, FontCollection, FontFace};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let face = FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+        p.refresh_system_fonts(
+            FontCollection::new(vec![Font::new("Renamed", face).unwrap()]).unwrap(),
+        );
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 3, &[out, 0]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        call!(collection, 4, &[0, out]).unwrap();
+        let family = memory::pointer(&h, out).unwrap();
+        call!(family, 8, &[400, 5, 0, out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        p.refresh_system_fonts(Default::default());
+        call!(list, 5, &[0, out]).unwrap();
+        let font = memory::pointer(&h, out).unwrap();
+        call!(font, 8, &[out]).unwrap();
+        let names = memory::pointer(&h, out).unwrap();
+        call!(names, 8, &[0, out, 8]).unwrap();
+        let regular = wide(&mut h, 160, "Regular");
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            memory::read::<16>(&h, regular).unwrap()
+        );
+        assert_eq!(
+            call!(font, 9, &[11, out, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(font, 9, &[11, out, out + 8]).unwrap();
+        let names = memory::pointer(&h, out).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out + 8).unwrap()), 1);
+        call!(names, 8, &[0, out, 5]).unwrap();
+        let source = wide(&mut h, 160, "Ahem");
+        assert_eq!(
+            memory::read::<10>(&h, out).unwrap(),
+            memory::read::<10>(&h, source).unwrap()
+        );
+        call!(font, 9, &[15, out, out + 8]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out + 8).unwrap()), 0);
+    }
+}

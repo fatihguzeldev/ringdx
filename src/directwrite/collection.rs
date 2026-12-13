@@ -4,7 +4,7 @@ use super::{Error, FontFace, FontFile, Result};
 use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Debug)]
-pub struct LocalizedStrings(Vec<(String, String)>);
+pub struct LocalizedStrings(Rc<[(String, String)]>);
 impl LocalizedStrings {
     pub fn new(values: Vec<(String, String)>) -> Result<Self> {
         if values.is_empty()
@@ -14,7 +14,7 @@ impl LocalizedStrings {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(Self(values))
+        Ok(Self(values.into()))
     }
     pub fn entries(&self) -> &[(String, String)] {
         &self.0
@@ -116,9 +116,17 @@ impl FontFamily {
         &self.fonts
     }
     pub fn matching_fonts(&self, attributes: FontAttributes) -> Vec<&Font> {
-        let mut result = self.fonts.iter().collect::<Vec<_>>();
-        result.sort_by_key(|f| attributes.distance(f.attributes));
-        result
+        self.matching_order(attributes)
+            .into_iter()
+            .map(|index| &self.fonts[index])
+            .collect()
+    }
+    pub(crate) fn matching_order(&self, attributes: FontAttributes) -> Vec<usize> {
+        // The immutable snapshot owns every font, including its loader key.
+        // Break ties in manifest order without stable sort's scratch space.
+        let mut order: Vec<_> = (0..self.fonts.len()).collect();
+        order.sort_unstable_by_key(|&i| (attributes.distance(self.fonts[i].attributes), i));
+        order
     }
     pub fn first_match(&self, attributes: FontAttributes) -> &Font {
         self.fonts

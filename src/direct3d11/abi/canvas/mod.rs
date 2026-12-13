@@ -90,7 +90,7 @@ pub(super) enum Canvas {
     },
     List {
         family: Rc<Canvas>,
-        list: Vec<dw::Font>,
+        list: Vec<usize>,
     },
     Font {
         family: Rc<Canvas>,

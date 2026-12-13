@@ -269,11 +269,7 @@ impl Process {
                     }
                     6 => self.canvas_output(host, a[0], Canvas::Strings(family.names().clone())),
                     8 => {
-                        let list = family
-                            .matching_fonts(attrs(a.u32(0), a.u32(1), a.u32(2))?)
-                            .into_iter()
-                            .cloned()
-                            .collect();
+                        let list = family.matching_order(attrs(a.u32(0), a.u32(1), a.u32(2))?);
                         self.canvas_output(
                             host,
                             a[3],
@@ -290,18 +286,8 @@ impl Process {
                 3 => self.font_call(host, family, 3, a),
                 4 => Ok(list.len() as u64),
                 5 => {
-                    let font = list
-                        .get(a.u32(0) as usize)
-                        .ok_or(Error::INVALID_ARGUMENT)?
-                        .clone();
-                    self.canvas_output(
-                        host,
-                        a[1],
-                        Canvas::Font {
-                            family: family.clone(),
-                            font,
-                        },
-                    )
+                    let &index = list.get(a.u32(0) as usize).ok_or(Error::INVALID_ARGUMENT)?;
+                    self.font_call(host, family, 5, Arguments::new(&[index as u64, a[1]]))
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
@@ -329,8 +315,39 @@ impl Process {
                 4 => Ok(font.attributes.weight.into()),
                 5 => Ok(font.attributes.stretch.into()),
                 6 => Ok(font.attributes.style as u64),
-                10 => Ok(0),
                 7 => Ok(font.face.extended_metrics().symbol.into()),
+                8 => self.canvas_output(host, a[0], Canvas::Strings(font.face_names()?)),
+                9 => {
+                    memory::validate_output_pair(
+                        host,
+                        (a[1], memory::pointer_bytes(host)),
+                        (a[2], 4),
+                    )?;
+                    let names = font.informational_strings(a.u32(0))?;
+                    let reference = names
+                        .map(|strings| {
+                            self.export(
+                                Object::Canvas(Rc::new(Canvas::Strings(strings))),
+                                I::WriteLocalizedStrings,
+                            )
+                        })
+                        .transpose()?;
+                    self.publish(
+                        host,
+                        &[
+                            Write {
+                                address: a[1],
+                                value: Value::Interface(reference),
+                            },
+                            Write {
+                                address: a[2],
+                                value: Value::Bytes(&u32::from(reference.is_some()).to_le_bytes()),
+                            },
+                        ],
+                    )?;
+                    Ok(0)
+                }
+                10 => Ok(0),
                 11 | 14 => metrics(host, a[0], &font.face, slot == 14, Default::default()),
                 15 => memory::bytes(host, a[0], &font.face.extended_metrics().panose),
                 16 => ranges(host, a, &font.face),

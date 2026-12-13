@@ -7,6 +7,7 @@ mod geometry;
 mod linkage;
 mod tessellation;
 mod tokens;
+mod wave;
 mod wgsl;
 
 pub(crate) use checksum::root_container;
@@ -1562,6 +1563,10 @@ impl Shader {
         self.stage == Stage::Pixel && self.program.global_uav_fence && self.has_unordered_access()
     }
 
+    pub(crate) fn uses_pixel_waves(&self) -> bool {
+        self.program.pixel_waves
+    }
+
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
         self.software_fragment_source_with_arena(PixelBufferArena::Direct, 0)
     }
@@ -1584,6 +1589,12 @@ impl Shader {
             return Err(ShaderError::invalid(
                 0,
                 "software fragment lowering requires a pixel shader",
+            ));
+        }
+        if self.uses_pixel_waves() {
+            return Err(ShaderError::unsupported(
+                0,
+                "pixel waves require native fragment execution",
             ));
         }
         Ok(wgsl::emit_software_fragment(

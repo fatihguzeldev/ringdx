@@ -5,6 +5,7 @@ mod buffers;
 mod feedback;
 mod flow;
 mod math;
+mod pixel_wave;
 mod scalar;
 mod wave;
 mod wide;
@@ -657,7 +658,9 @@ impl Body {
                 }
             }
             (110..=121 | 135 | 136, _, _) => {
-                if self.waves.is_some() && !matches!(op, 111 | 112) {
+                if self.sig.stage == 0 {
+                    self.pixel_wave(op, name, args)?
+                } else if self.waves.is_some() && !matches!(op, 111 | 112) {
                     self.defer_wave(op, id, name.ends_with("f32"), args)?
                 } else {
                     self.wave(op, name, args, None)?

@@ -131,6 +131,25 @@ mod tests {
     }
 
     #[test]
+    fn pixel_waves_are_linked_only_and_require_native_subgroups() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{BindingModel, Pipeline, Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("wave.ps")).unwrap();
+        assert!(Shader::parse(&tokens, ShaderStage::Pixel).is_err());
+        let pixel =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        assert!(pixel.uses_pixel_waves());
+        assert!(pixel.software_fragment_source().is_err());
+        let (tokens, _) = registers(fixture!("passthrough.vs")).unwrap();
+        let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert!(pipeline.source().contains("enable subgroups;"));
+        assert!(pipeline.source().contains("subgroupBallot("));
+    }
+
+    #[test]
     fn geometry_system_ids_and_patch_inputs_use_separate_register_files() {
         use crate::shaders::dxbc::{GeometryShader, HullShader, registers};
         let (tokens, _) = registers(fixture!("gsids.gs")).unwrap();

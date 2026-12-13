@@ -338,6 +338,7 @@ pub(super) enum Derivative {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
+    Wave(super::wave::Wave),
     Add,
     And,
     BufferInfo,
@@ -555,7 +556,11 @@ impl Op {
             204 => (Self::EvaluateInput(Evaluation::Sample), 2),
             205 => (Self::EvaluateInput(Evaluation::Centroid), 1),
             234 => (Self::CheckAccessFullyMapped, 1),
-            _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
+            _ => {
+                let (wave, count) = super::wave::Wave::decode(code)
+                    .ok_or_else(|| ShaderError::unsupported(at, "DXBC opcode"))?;
+                (Self::Wave(wave), count)
+            }
         })
     }
 
@@ -563,6 +568,7 @@ impl Op {
         !matches!(
             self,
             Self::And
+                | Self::Wave(_)
                 | Self::BufferInfo
                 | Self::CheckAccessFullyMapped
                 | Self::BitCount
@@ -687,7 +693,7 @@ impl Op {
     fn read_mask(self, write_mask: u8) -> u8 {
         match self {
             Self::Dot(count) => (1 << count) - 1,
-            Self::CheckAccessFullyMapped => 1,
+            Self::CheckAccessFullyMapped | Self::Wave(_) => 1,
             _ => write_mask,
         }
     }
@@ -818,6 +824,7 @@ impl Step {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Program {
+    pub pixel_waves: bool,
     pub version: (u8, u8),
     pub instructions: Vec<Step>,
     pub subroutines: BTreeMap<u32, usize>,
@@ -3623,6 +3630,15 @@ impl Program {
                     }
                     let (mut operation, source_count) =
                         Op::new(feedback_opcode.map_or(code, |(base, _)| base), at)?;
+                    if matches!(operation, Op::Wave(_)) {
+                        if model == BindingModel::Registers
+                            || stage != Stage::Pixel
+                            || controls != 0
+                        {
+                            return Err(ShaderError::invalid(at, "unexpected DXIL pixel wave"));
+                        }
+                        program.pixel_waves = true;
+                    }
                     let arithmetic_controls = if matches!(operation, Op::ResourceInfo(_)) {
                         let output_type = controls >> 11;
                         if output_type > 2 {

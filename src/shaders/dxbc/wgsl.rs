@@ -11,6 +11,7 @@ use std::fmt::Write;
 #[cfg(target_arch = "wasm32")]
 mod captured_interpolation;
 mod compute;
+mod pixel_wave;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use compute::specialize_software_uav_arena;
 mod feedback;
@@ -431,6 +432,7 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::CheckAccessFullyMapped => {
             return format!("vec4<u32>(select(0u, 0xffffffffu, {a}.x == 0u))");
         }
+        Op::Wave(wave) => return pixel_wave::emit(wave, &a, &b),
         Op::Mov => return a,
         Op::Select => return format!("select({c}, {b}, {a} != {BITS}(0u))"),
         Op::CompareFloat(compare) => {
@@ -1313,6 +1315,12 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
     let mut builtin_params = String::new();
     let mut builtin_inputs = String::new();
     let mut builtin_args = String::new();
+    if shader.uses_pixel_waves() {
+        result.insert_str(0, "enable subgroups;\n");
+        builtin_inputs.push_str(", @builtin(subgroup_invocation_id) dx_wave_lane: u32, @builtin(subgroup_size) dx_wave_size: u32");
+        builtin_params.push_str(", dx_wave_lane: u32, dx_wave_size: u32");
+        builtin_args.push_str(", dx_wave_lane, dx_wave_size");
+    }
     for (system, builtin, ty) in [
         (SystemValue::FrontFace, "front_facing", "bool"),
         (SystemValue::SampleIndex, "sample_index", "u32"),

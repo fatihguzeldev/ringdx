@@ -257,6 +257,9 @@ impl Device {
             })
             .transpose()?
             .map(Rc::new);
+        if pixel.as_ref().is_some_and(|p| p.uses_pixel_waves()) && !self.supports_pixel_waves() {
+            return Err(Error::UNSUPPORTED);
+        }
         let hull = (!shaders.hull.is_empty())
             .then(|| dxbc::HullShader::parse_with_bindings(shaders.hull, models[3]))
             .transpose()?

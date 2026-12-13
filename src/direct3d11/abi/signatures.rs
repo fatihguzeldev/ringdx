@@ -315,6 +315,23 @@ impl Interface {
             }
             Self::D2dEffect => const { &[v(4), h(2), v(3), u(1), v(2)] },
             Self::D2dColorContext => const { &[u(1), u(1), h(3)] },
+            Self::WriteGdiInterop => const { &[h(3), h(4), h(3), h(3), h(5)] },
+            Self::WriteGdiInterop1 => const { &[h(4), h(3), h(3), h(4)] },
+            Self::WriteBitmapRenderTarget => {
+                const {
+                    &[
+                        with_float(with_float(h(8), 1), 2),
+                        Signature::new(1, ReturnKind::Pointer),
+                        f(1),
+                        with_float(h(2), 1),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(3),
+                    ]
+                }
+            }
+            Self::WriteBitmapRenderTarget1 => const { &[u(1), h(2)] },
             Self::WriteFactory => {
                 const {
                     &[

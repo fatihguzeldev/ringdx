@@ -220,6 +220,9 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dwrite_gdi(&mut self) -> Option<&mut dyn crate::directwrite::GdiHost> {
+        self.gdi.is_some().then_some(self)
+    }
     fn dwrite_analysis_attributes(
         &mut self,
         _source: u64,

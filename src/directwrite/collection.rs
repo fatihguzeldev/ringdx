@@ -344,6 +344,10 @@ impl FontCollection {
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
     }
+    pub(crate) fn font_at(&self, index: usize) -> Option<(usize, &Font)> {
+        let &(i, j) = self.0.order.get(index)?;
+        Some((i, &self.0.families[i].fonts[j]))
+    }
     pub(crate) fn font_for_face(&self, face: &FontFace) -> Option<(usize, &Font)> {
         let &(i, j) = self.0.by_face.get(&face.identity())?;
         Some((i, &self.0.families[i].fonts[j]))

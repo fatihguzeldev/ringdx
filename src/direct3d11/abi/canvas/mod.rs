@@ -15,6 +15,7 @@ mod effects;
 mod fallback;
 mod files;
 mod fonts;
+mod gdi;
 mod geometry;
 mod gradient;
 mod layout;
@@ -108,7 +109,9 @@ pub(super) enum Canvas {
     Format(Box<RefCell<dw::TextFormat>>, RefCell<layout::Objects>),
     Layout(RefCell<Rc<dw::TextLayout>>, RefCell<layout::Objects>),
     Typography(RefCell<dw::Typography>),
-    Writing(dw::Factory, Rc<Canvas>),
+    Writing(dw::Factory, Rc<Canvas>, Rc<Canvas>),
+    Gdi(dw::Factory),
+    GdiBitmap(RefCell<gdi::Bitmap>),
     Downloads(sets::Queue),
     Reference(dw::FontFace),
     FontResource(dw::FontResource),
@@ -195,6 +198,8 @@ impl Canvas {
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory2,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
+            Self::Gdi(_) => I::WriteGdiInterop1,
+            Self::GdiBitmap(_) => I::WriteBitmapRenderTarget1,
             Self::Writing(..) => I::WriteFactory7,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference1,
@@ -309,8 +314,9 @@ impl Process {
             let factory = self.canvas.fonts.create_factory(kind, &dw::FACTORY_IID)?;
             let create = || {
                 Rc::new(Canvas::Writing(
-                    factory,
+                    factory.clone(),
                     Rc::new(Canvas::Downloads(Default::default())),
+                    Rc::new(Canvas::Gdi(factory)),
                 ))
             };
             if kind == dw::FactoryType::Shared {
@@ -393,7 +399,10 @@ impl Process {
             Canvas::Set(_) | Canvas::SetBuilder(_) | Canvas::StringList(_) => {
                 self.set_call(host, value.as_ref(), slot, args)
             }
-            Canvas::Writing(factory, queue) => match slot {
+            Canvas::Gdi(factory) => self.gdi_call(host, factory, slot, args),
+            Canvas::GdiBitmap(target) => self.bitmap_dc_call(host, target, slot, args),
+            Canvas::Writing(factory, queue, gdi) => match slot {
+                17 => self.canvas_reference(host, args[0], gdi),
                 31 => self.run_analysis(host, slot, args),
                 32 => self.rendering_params(host, slot, args),
                 43 => self.create_set(host, factory, queue, 36, args),

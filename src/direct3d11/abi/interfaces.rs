@@ -55,6 +55,10 @@ macro_rules! interfaces {
 }
 
 interfaces! {
+    WriteGdiInterop = ("IDWriteGdiInterop", 0x1edd9491_9853_4299_898f_6432983b6f3a, 8, Unknown),
+    WriteGdiInterop1 = ("IDWriteGdiInterop1", 0x4556be70_3abd_4f70_90be_421780a6f515, 12, WriteGdiInterop),
+    WriteBitmapRenderTarget = ("IDWriteBitmapRenderTarget", 0x5e5a32a3_8dff_4773_9ff6_0696eab77267, 11, Unknown),
+    WriteBitmapRenderTarget1 = ("IDWriteBitmapRenderTarget1", 0x791e8298_3ef3_4230_9880_c9bdecc42064, 13, WriteBitmapRenderTarget),
     WriteFactory1 = ("IDWriteFactory1", 0x30572f99_dac6_41db_a16e_0486307e606a, 26, WriteFactory),
     WriteFactory3 = ("IDWriteFactory3", 0x9a1b41c3_d3bb_466a_87fc_fe67556a3b65, 40, WriteFactory2),
     WriteAsyncResult = ("IDWriteAsyncResult", 0xce25f8fd_863b_4d13_9651_c1f88dc73fe2, 5, Unknown),

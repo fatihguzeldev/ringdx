@@ -1,8 +1,24 @@
 //! A host resolves virtual GDI handles. A bitmap target is a scoped mutable
 //! borrow of the DIB, so no guest byte addresses outlive the operation.
-use super::{Error, FontFace, GlyphRun, RasterSettings, Result, TextureType};
+use super::{
+    Error, FontAttributes, FontFace, FontProperty, FontSet, GlyphRun, GlyphRunAnalysis,
+    RasterSettings, Result, TextureType,
+};
+use read_fonts::TableProvider;
+
+/// Ownership of a memory DC, selected bitmap, and virtual handle remains
+/// with the host. Failed resize operations must leave the old DIB selected.
+pub trait BitmapDc {
+    fn handle(&self) -> u64;
+    fn size(&self) -> [u32; 2];
+    fn resize(&mut self, size: [u32; 2]) -> Result<()>;
+    fn bitmap(&mut self) -> Result<BitmapRenderTarget<'_>>;
+}
 
 pub trait GdiHost {
+    fn create_bitmap_dc(&mut self, _compatible: u64, _size: [u32; 2]) -> Result<Box<dyn BitmapDc>> {
+        Err(Error::NOT_IMPLEMENTED)
+    }
     fn font_from_dc(&self, _dc: u64) -> Result<FontFace> {
         Err(Error::NOT_IMPLEMENTED)
     }
@@ -47,7 +63,14 @@ impl<'a> BitmapRenderTarget<'a> {
         settings: RasterSettings,
         color_ref: u32,
     ) -> Result<[i32; 4]> {
-        let analysis = run.analyze(origin, settings)?;
+        self.draw_analysis(&run.analyze(origin, settings)?, color_ref, false)
+    }
+    pub fn draw_analysis(
+        &mut self,
+        analysis: &GlyphRunAnalysis,
+        color_ref: u32,
+        bgr: bool,
+    ) -> Result<[i32; 4]> {
         let [l, t, r, b] = analysis.bounds();
         let [w, h] = self.size;
         let [l, t, r, b] = [l.max(0), t.max(0), r.min(w), b.min(h)];
@@ -56,7 +79,7 @@ impl<'a> BitmapRenderTarget<'a> {
         }
         let rect = [l, t, r, b];
         let alpha = analysis.render(rect)?;
-        let channels = if settings.texture == TextureType::ClearType {
+        let channels = if analysis.texture == TextureType::ClearType {
             3
         } else {
             1
@@ -70,7 +93,8 @@ impl<'a> BitmapRenderTarget<'a> {
             let a = &alpha[(y - t) as usize * count * channels..];
             for (pixel, coverage) in dest.chunks_exact_mut(4).zip(a.chunks_exact(channels)) {
                 for c in 0..3 {
-                    let a = u32::from(coverage[c.min(channels - 1)]);
+                    let subpixel = if bgr { 2 - c } else { c };
+                    let a = u32::from(coverage[subpixel.min(channels - 1)]);
                     let v = u32::from(pixel[2 - c]) * (255 - a) + a * u32::from(rgb[c]);
                     pixel[2 - c] = ((v + 127) / 255) as u8;
                 }
@@ -79,6 +103,75 @@ impl<'a> BitmapRenderTarget<'a> {
         Ok(rect)
     }
 }
+impl FontFace {
+    pub fn font_signature(&self) -> [u32; 6] {
+        let Ok(table) = self.font_ref().os2() else {
+            return [0; 6];
+        };
+        [
+            table.ul_unicode_range_1(),
+            table.ul_unicode_range_2(),
+            table.ul_unicode_range_3(),
+            table.ul_unicode_range_4(),
+            table.ul_code_page_range_1().unwrap_or(0),
+            table.ul_code_page_range_2().unwrap_or(0),
+        ]
+    }
+
+    fn supports_charset(&self, charset: u8) -> bool {
+        // LOGFONT charset -> OS/2 ulCodePageRange1 bit (Windows encodings).
+        let bit = match charset {
+            0 => 0,
+            204 => 2,
+            238 => 1,
+            161 => 3,
+            162 => 4,
+            177 => 5,
+            178 => 6,
+            186 => 7,
+            163 => 8,
+            222 => 16,
+            128 => 17,
+            134 => 18,
+            129 => 19,
+            136 => 20,
+            130 => 21,
+            77 => 29,
+            255 => 30,
+            2 => return self.extended_metrics().symbol,
+            _ => return true,
+        };
+        self.font_signature()[4] & (1 << bit) != 0
+    }
+}
+
+impl FontSet {
+    pub(crate) fn gdi_indices(
+        &self,
+        name: &str,
+        charset: u8,
+        attributes: FontAttributes,
+    ) -> Result<Vec<usize>> {
+        let props = [5, 4, 1].map(|id| FontProperty {
+            id,
+            value: name.into(),
+            locale: String::new(),
+        });
+        let mut indices = self.property_indices(&props, true)?;
+        indices.sort_by_cached_key(|&i| {
+            let font = self
+                .font(i)
+                .expect("property indexes belong to this snapshot");
+            (
+                !font.face.supports_charset(charset),
+                attributes.distance(font.attributes),
+                i,
+            )
+        });
+        Ok(indices)
+    }
+}
+
 #[test]
 fn dib_raster_clips_to_visible_colors_and_preserves_pitch_and_x() {
     use super::{Glyph, TextureType};

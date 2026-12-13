@@ -156,7 +156,7 @@ impl OutlinePen for Pen {
 /// rasterization. The same analysis may be read in several clipped tiles.
 pub struct GlyphRunAnalysis {
     mesh: VertexBuffers<[f32; 2], u32>,
-    texture: TextureType,
+    pub(super) texture: TextureType,
     bounds: [i32; 4],
 }
 impl FontFace {

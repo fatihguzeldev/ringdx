@@ -290,6 +290,11 @@ pub trait Host {
         Ok([96.; 2])
     }
 
+    /// Optional virtual GDI service. Font metadata queries do not require it.
+    fn dwrite_gdi(&mut self) -> Option<&mut dyn crate::directwrite::GdiHost> {
+        None
+    }
+
     /// Supply a new immutable snapshot only when the host font collection changed.
     fn dwrite_system_fonts(
         &mut self,

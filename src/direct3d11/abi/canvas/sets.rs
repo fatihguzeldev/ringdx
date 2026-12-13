@@ -117,7 +117,7 @@ impl Queue {
 }
 
 impl Process {
-    fn font_set(&self, host: &impl Host, address: u64) -> Result<dw::FontSet> {
+    pub(super) fn font_set(&self, host: &impl Host, address: u64) -> Result<dw::FontSet> {
         let value = self.canvas_value(host, address, I::WriteFontSet)?;
         let Canvas::Set(set) = value.as_ref() else {
             return Err(Error::INVALID_ARGUMENT);

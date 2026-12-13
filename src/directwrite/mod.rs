@@ -37,7 +37,7 @@ pub use layout::{
 mod fallback;
 pub use fallback::{FontFallback, FontFallbackBuilder, FontMapping, MappedCharacters};
 mod gdi;
-pub use gdi::{BitmapRenderTarget, GdiHost};
+pub use gdi::{BitmapDc, BitmapRenderTarget, GdiHost};
 mod face;
 pub(crate) use face::WeakFontFile;
 mod raster;

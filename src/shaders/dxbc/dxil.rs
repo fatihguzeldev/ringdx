@@ -440,6 +440,7 @@ mod tests {
             fixture!("local64.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),
+            fixture!("wide_bits.cs"),
             fixture!("wide.cs"),
             fixture!("wide_div.cs"),
             fixture!("wide_loop.cs"),

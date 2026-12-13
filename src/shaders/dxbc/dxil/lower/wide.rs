@@ -285,6 +285,56 @@ impl Body {
         self.wide(pair)
     }
 
+    pub(super) fn math64(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
+        match (op, name, args) {
+            (30, "unary.i64", &[value]) => {
+                let [lo, hi] = value.halves(self.at)?;
+                let low = self.word(141, &[hi])?;
+                let high = self.word(141, &[lo])?;
+                self.wide([low, high])
+            }
+            (31, "unaryBits.i64", &[value]) => {
+                let [lo, hi] = value.halves(self.at)?;
+                let a = self.word(134, &[lo])?;
+                let b = self.word(134, &[hi])?;
+                self.word(30, &[a, b])
+            }
+            (32..=34, "unaryBits.i64", &[value]) => {
+                let [mut lo, mut hi] = value.halves(self.at)?;
+                if op == 34 {
+                    // Both words use bit 63 as the sign. The low word's own
+                    // top bit has no bearing on a signed 64-bit search.
+                    let sign = self.word(42, &[hi, bits(31)])?;
+                    lo = self.word(87, &[lo, sign])?;
+                    hi = self.word(87, &[hi, sign])?;
+                }
+                let (first, second, scan) = if op == 32 {
+                    (lo, hi, 136)
+                } else {
+                    (hi, lo, 135)
+                };
+                let word = self.word(55, &[first, first, second])?;
+                let index = self.word(scan, &[word])?;
+                let offset = self.word(55, &[first, bits(0), bits(32)])?;
+                let position = self.word(30, &[index, offset])?;
+                // DXIL counts from the selected end, returning -1 for no set bit.
+                self.word(55, &[word, position, bits(u32::MAX)])
+            }
+            (37..=40, "binary.i64", &[lhs, rhs]) => {
+                let greater = self.compare64(if op <= 38 { 38 } else { 34 }, lhs, rhs)?;
+                if op.is_multiple_of(2) {
+                    self.select64(greater, rhs, lhs)
+                } else {
+                    self.select64(greater, lhs, rhs)
+                }
+            }
+            _ => Err(ShaderError::unsupported(
+                self.at,
+                "DXIL i64 math intrinsic or overload",
+            )),
+        }
+    }
+
     fn compare_words(&mut self, predicate: u64, [a, b]: Pair, [c, d]: Pair) -> Result<Value> {
         // The low half is unsigned even for a signed comparison.
         let high_eq = self.word(32, &[b, d])?;

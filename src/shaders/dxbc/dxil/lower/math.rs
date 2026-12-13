@@ -24,6 +24,9 @@ impl Body {
     }
 
     pub(super) fn math(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
+        if name.ends_with(".i64") {
+            return self.math64(op, name, args);
+        }
         let float = name.ends_with(".f32");
         for arg in args {
             if arg.float(self.at)? != float {

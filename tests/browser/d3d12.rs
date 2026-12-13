@@ -262,6 +262,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/vector.cs.dxil"),
     include_bytes!("../support/dxil/pairs.cs.dxil"),
     include_bytes!("../support/dxil/swizzle.cs.dxil"),
+    include_bytes!("../support/dxil/wide_bits.cs.dxil"),
     include_bytes!("../support/dxil/wide.cs.dxil"),
     include_bytes!("../support/dxil/wide_div.cs.dxil"),
     include_bytes!("../support/dxil/wide_loop.cs.dxil"),
@@ -409,6 +410,33 @@ async fn verify_dxil_control_flow(
     }
     for v in input.chunks_exact(4) {
         expected.extend([v[3], v[1], v[3], v[1]]);
+    }
+    for (i, &word) in input.iter().enumerate() {
+        let n = if i == 1 {
+            0
+        } else {
+            u64::from(word ^ 3) << (9 * i)
+        };
+        let x = if i == 6 {
+            !(n as i64)
+        } else {
+            (n as i64).wrapping_sub(i as i64)
+        };
+        let r = n.reverse_bits();
+        let mix = x.clamp(-6, 1 << 44) as u64 ^ r.max(n).min(i64::MAX as u64);
+        let high = |value: u64| value.checked_ilog2().unwrap_or(u32::MAX);
+        let mut hash = (r as u32).wrapping_add(((r >> 32) as u32).wrapping_mul(11));
+        for field in [
+            n.count_ones(),
+            high(n),
+            if n == 0 { u32::MAX } else { n.trailing_zeros() },
+            high((x ^ (x >> 63)) as u64),
+            mix as u32,
+            (mix >> 32) as u32,
+        ] {
+            hash = hash.wrapping_mul(31).wrapping_add(field);
+        }
+        expected.push(hash);
     }
     for i in 0..4 {
         let x = (u64::from(input[i]) << 32) | u64::from(!input[i + 4]);

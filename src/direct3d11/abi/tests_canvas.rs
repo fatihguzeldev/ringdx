@@ -1519,3 +1519,34 @@ fn extended_face_metrics_match_font_records_and_gdi_advances_for_both_axes() {
         assert_eq!(memory::read::<28>(&h, out).unwrap(), before);
     }
 }
+
+#[test]
+fn font_face_type_preserves_collection_membership_even_for_index_zero() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, _) = writing(width);
+        let out = h.base + 64;
+        for (source, index, expected) in [
+            (font_test_data::ttc::TTC, 0, 2),
+            (font_test_data::ttc::TTC, 1, 2),
+            (font_test_data::AHEM, 0, 1),
+        ] {
+            let face = crate::directwrite::FontFace::from_bytes(source, index).unwrap();
+            p.output(
+                &mut h,
+                out,
+                Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+                Interface::WriteFontFace2,
+            )
+            .unwrap();
+            let ptr = memory::pointer(&h, out).unwrap();
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut Backend, ptr, 3, &[])),
+                Ok(expected)
+            );
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut Backend, ptr, 5, &[])),
+                Ok(index.into())
+            );
+        }
+    }
+}

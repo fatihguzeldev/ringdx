@@ -345,6 +345,7 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Face(face) => match slot {
+                3 if face.font_ref().ttc_index().is_some() => Ok(2),
                 3 => Ok(match face.format() {
                     dw::OutlineGlyphFormat::Cff | dw::OutlineGlyphFormat::Cff2 => 0,
                     _ => 1,

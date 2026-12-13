@@ -10,6 +10,7 @@ use crate::graphics::{
     Image, Renderer,
     overlay::{Overlay, Quad, Span},
 };
+pub use layer::{Layer, LayerParameters};
 
 pub use crate::graphics::overlay::Composite as PrimitiveBlend;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -90,7 +91,7 @@ pub struct RenderTarget {
     pub(super) state: DrawingState,
     pub(super) clip: Rect,
     clips: Vec<Rect>,
-    layers: Vec<layer::Layer>,
+    layers: Vec<layer::Active>,
     pool: Vec<Image>,
     writers: Vec<Writer>,
     current: Option<u64>,

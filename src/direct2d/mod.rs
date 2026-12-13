@@ -16,6 +16,7 @@ impl Error {
     pub const UNSUPPORTED: Self = Self(0x88990003);
     pub const RECREATE_TARGET: Self = Self(0x8899000c);
     pub const WRONG_FACTORY: Self = Self(0x88990012);
+    pub const LAYER_ALREADY_IN_USE: Self = Self(0x88990013);
     pub const WRONG_RESOURCE_DOMAIN: Self = Self(0x88990015);
     pub const PUSH_POP_UNBALANCED: Self = Self(0x88990016);
     pub const UNSUPPORTED_PIXEL_FORMAT: Self = Self(0x88982f80);
@@ -86,8 +87,8 @@ pub use brush::{
 };
 mod target;
 pub use target::{
-    Antialias, DrawError, DrawResult, DrawingState, Interpolation, PrimitiveBlend, RenderTarget,
-    StateBlock, TextAntialias,
+    Antialias, DrawError, DrawResult, DrawingState, Interpolation, Layer, LayerParameters,
+    PrimitiveBlend, RenderTarget, StateBlock, TextAntialias,
 };
 
 mod layout;

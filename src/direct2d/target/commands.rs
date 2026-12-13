@@ -14,6 +14,7 @@ pub enum Command {
     PushClip(Rect, Antialias),
     PopClip,
     PushLayer(Rect, f32),
+    PushLayerWith(LayerParameters, Option<Layer>),
     PopLayer,
     Clear(Color),
     Fill(Rect, Point, Brush),
@@ -42,6 +43,11 @@ impl Command {
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
+            }
+            Self::PushLayerWith(params, _) => {
+                if let Some(brush) = &mut params.opacity_brush {
+                    *brush = brush.snapshot();
+                }
             }
             Self::Effect(e, ..) => device.validate(e.device())?,
             Self::Bitmap(b, ..) => device.validate(b.device())?,
@@ -80,13 +86,22 @@ pub struct CommandList {
 #[derive(Default)]
 struct Packets {
     commands: Vec<Command>,
-    stack: Vec<bool>,
+    stack: Vec<StackEntry>,
+}
+
+struct StackEntry {
+    layer: bool,
+    lease: Option<layer::Lease>,
 }
 
 // Like bitmap writers, this lease lasts until EndDraw, even across SetTarget.
 pub(super) struct Writer(Rc<CommandList>);
 impl Drop for Writer {
     fn drop(&mut self) {
+        // A malformed list remains unpublishable, but may not pin layers.
+        for entry in &mut self.0.packets.borrow_mut().stack {
+            entry.lease = None;
+        }
         self.0.writing.set(false);
     }
 }
@@ -127,19 +142,31 @@ impl CommandList {
             }
             Command::Realization(g, _) => self.device.validate(g.device())?,
             Command::PopLayer | Command::PopClip => {
-                if packets.stack.last().copied() != Some(matches!(command, Command::PopLayer)) {
+                if packets.stack.last().map(|entry| entry.layer)
+                    != Some(matches!(command, Command::PopLayer))
+                {
                     return Err(Error::PUSH_POP_UNBALANCED);
                 }
                 packets.stack.pop();
             }
-            Command::PushClip(..) | Command::PushLayer(..) => {
+            Command::PushClip(..) | Command::PushLayer(..) | Command::PushLayerWith(..) => {
                 packets
                     .stack
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
-                packets
-                    .stack
-                    .push(matches!(command, Command::PushLayer(..)))
+                let lease = match &command {
+                    Command::PushLayerWith(params, layer) => {
+                        params.acquire(&self.device, layer.as_ref())?
+                    }
+                    Command::PushLayer(_, opacity) if !opacity.is_finite() => {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    _ => None,
+                };
+                packets.stack.push(StackEntry {
+                    layer: !matches!(command, Command::PushClip(..)),
+                    lease,
+                });
             }
             _ => {}
         }
@@ -225,7 +252,7 @@ impl RenderTarget {
             self.recorders
                 .try_reserve(1)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
-            if list.writing.replace(true) {
+            if !list.balanced() || list.writing.replace(true) {
                 return Err(Error::WRONG_STATE);
             }
             self.recorders.push(Writer(list.clone()));
@@ -325,6 +352,9 @@ impl RenderTarget {
                 Command::PushClip(r, mode) => self.push_axis_aligned_clip(*r, *mode),
                 Command::PopClip => self.pop_axis_aligned_clip(),
                 Command::PushLayer(r, opacity) => self.push_layer(*r, *opacity),
+                Command::PushLayerWith(params, layer) => {
+                    self.push_layer_with(params, layer.as_ref())
+                }
                 Command::PopLayer => self.pop_layer(),
                 Command::Clear(color) => self.clear(*color),
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),

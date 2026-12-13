@@ -9,7 +9,7 @@ use std::{collections::HashMap, rc::Weak};
 #[derive(Default)]
 pub(super) struct Masks(HashMap<*const Mask, (Weak<Mask>, Image)>);
 impl Masks {
-    fn upload(&mut self, mask: &Rc<Mask>) -> Result<Image> {
+    pub(super) fn upload(&mut self, mask: &Rc<Mask>) -> Result<Image> {
         let key = Rc::as_ptr(mask);
         if let Some((_, image)) = self.0.get(&key) {
             return Ok(image.clone());

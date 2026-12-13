@@ -466,6 +466,10 @@ pub(crate) struct TileBindings {
 }
 
 impl TileBindings {
+    pub(crate) fn id(&self) -> usize {
+        Rc::as_ptr(&self.pools) as usize
+    }
+
     fn resident(&self) -> Result<Self, RenderError> {
         if self.pools.iter().any(|pool| {
             pool.0
@@ -495,6 +499,10 @@ impl TileMemory {
                 ..Default::default()
             }),
         }))
+    }
+
+    pub(crate) fn is_reserved(&self) -> bool {
+        self.0.mappings.borrow().reserved.is_some()
     }
 
     pub(crate) fn pin(&self) -> Result<Option<TileBindings>, RenderError> {

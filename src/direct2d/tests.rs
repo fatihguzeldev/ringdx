@@ -792,3 +792,51 @@ fn implicit_copy_flush_preserves_a_rendering_failure_and_its_original_tags() {
     source.begin_draw();
     source.end_draw(&mut gpu).unwrap();
 }
+
+#[test]
+fn explicit_gradient_spaces_convert_after_alpha_interpolation_and_preserve_inputs() {
+    let (_, d, _) = setup();
+    let stops = [
+        GradientStop {
+            position: 0.,
+            color: [0.5, 0., 0., 1.],
+        },
+        GradientStop {
+            position: 1.,
+            color: [0., 0., 1., 0.],
+        },
+    ];
+    let mut options = GradientOptions {
+        pre_interpolation: ColorSpace::ScRgb,
+        post_interpolation: ColorSpace::Srgb,
+        buffer_precision: 4,
+        interpolation: GradientInterpolation::Premultiplied,
+    };
+    let gradient =
+        |options| d.create_gradient_stops_with_options(&stops, options, GradientExtend::Clamp);
+    let pm = gradient(options).unwrap();
+    assert_eq!(pm.options(), options);
+    assert_eq!(pm.gamma(), GradientGamma::Srgb);
+    assert_eq!(
+        pm.interpolation_stops().last().unwrap().color,
+        stops[1].color
+    );
+    let [r, g, b, a] = pm.sample(0.5);
+    assert!((r - 0.735357).abs() < 1e-5);
+    assert_eq!([g, b, a], [0., 0., 0.5]);
+    assert_eq!(pm.sample(1.), [0.; 4]);
+    options.interpolation = GradientInterpolation::Straight;
+    let [r, _, b, a] = gradient(options).unwrap().sample(0.5);
+    assert!((r - 0.537099).abs() < 1e-5 && (b - 0.735357).abs() < 1e-5);
+    assert_eq!(a, 0.5);
+    options.pre_interpolation = ColorSpace::Srgb;
+    options.post_interpolation = ColorSpace::ScRgb;
+    let encoded = gradient(options).unwrap();
+    assert_eq!(encoded.gamma(), GradientGamma::Linear);
+    assert!((encoded.sample(0.5)[2] - 0.214041).abs() < 1e-5);
+    options.buffer_precision = 5;
+    assert!(matches!(gradient(options), Err(Error::UNSUPPORTED)));
+    options.buffer_precision = 1;
+    options.pre_interpolation = ColorSpace::Custom;
+    assert!(matches!(gradient(options), Err(Error::INVALID_ARGUMENT)));
+}

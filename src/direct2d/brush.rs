@@ -1,4 +1,7 @@
 use super::*;
+mod gradient;
+use gradient::Encoding;
+pub use gradient::{GradientInterpolation, GradientOptions};
 mod image;
 mod radial;
 use crate::graphics::{Image, PixelFormat};
@@ -37,7 +40,7 @@ struct Stops {
     device: Device,
     stops: Vec<GradientStop>,
     ramp: Image,
-    gamma: GradientGamma,
+    encoding: Encoding,
     extend: GradientExtend,
 }
 impl GradientStops {
@@ -45,14 +48,41 @@ impl GradientStops {
         &self.0.stops
     }
     pub fn gamma(&self) -> GradientGamma {
-        self.0.gamma
+        match self.0.encoding {
+            Encoding::Legacy(gamma) => gamma,
+            Encoding::Context(options) if options.post_interpolation == ColorSpace::ScRgb => {
+                GradientGamma::Linear
+            }
+            Encoding::Context(_) => GradientGamma::Srgb,
+        }
+    }
+    pub fn options(&self) -> GradientOptions {
+        self.0.encoding.options()
+    }
+    pub fn interpolation_stops(&self) -> impl ExactSizeIterator<Item = GradientStop> + '_ {
+        self.stops().iter().map(|&stop| GradientStop {
+            color: self.0.encoding.input(stop.color),
+            ..stop
+        })
     }
     pub fn extend(&self) -> GradientExtend {
         self.0.extend
     }
     fn paint_mode(&self, kind: u32) -> u32 {
-        let linear = self.gamma() == GradientGamma::Linear && self.0.ramp.height() > 1;
-        kind | ((self.extend() as u32) << 4) | ((linear as u32) << 7)
+        let mode = kind | ((self.extend() as u32) << 4);
+        if self.0.ramp.height() == 1 {
+            return mode;
+        }
+        // The exact stop path in overlay.wgsl converts after interpolation.
+        let p = self.options();
+        let conversion = match (p.pre_interpolation, p.post_interpolation) {
+            (ColorSpace::ScRgb, ColorSpace::Srgb) => 128,
+            (ColorSpace::Srgb, ColorSpace::ScRgb) => 512,
+            _ => 0,
+        };
+        mode | conversion
+            | ((p.interpolation as u32) << 10)
+            | (u32::from(p.buffer_precision == 4) << 11)
     }
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
@@ -63,7 +93,7 @@ impl GradientStops {
             GradientExtend::Wrap => t.rem_euclid(1.),
             GradientExtend::Mirror => 1. - (t.rem_euclid(2.) - 1.).abs(),
         };
-        sample(self.stops(), t, self.gamma())
+        sample(self.stops(), t, self.0.encoding)
     }
 }
 
@@ -81,45 +111,35 @@ fn srgb(v: f32) -> f32 {
         1.055 * v.powf(1. / 2.4) - 0.055
     }
 }
-fn sample(stops: &[GradientStop], t: f32, gamma: GradientGamma) -> Color {
+fn sample(stops: &[GradientStop], t: f32, encoding: Encoding) -> Color {
     let next = stops.partition_point(|s| s.position <= t);
-    if next == 0 {
-        return stops[0].color;
+    let left = stops[next.saturating_sub(1)];
+    let mut color = encoding.prepare(left.color);
+    if next != 0 && next < stops.len() {
+        let right = stops[next];
+        let other = encoding.prepare(right.color);
+        let factor = (t - left.position) / (right.position - left.position);
+        color = std::array::from_fn(|i| color[i] + factor * (other[i] - color[i]));
     }
-    let left = stops[next - 1];
-    if next == stops.len() {
-        return left.color;
-    }
-    let right = stops[next];
-    let factor = (t - left.position) / (right.position - left.position);
-    std::array::from_fn(|i| {
-        let (a, b) = (left.color[i], right.color[i]);
-        if i < 3 && gamma == GradientGamma::Linear {
-            let a = linear(a);
-            srgb(a + factor * (linear(b) - a))
-        } else {
-            a + factor * (b - a)
-        }
-    })
+    encoding.finish(color)
 }
 
-fn gradient_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> Result<Image> {
+fn gradient_image(stops: &[GradientStop], encoding: Encoding, limit: u32) -> Result<Image> {
     let width = limit.min(1025);
     if width < 2 {
         return Err(Error::UNSUPPORTED);
     }
-    // Bilinear filtering cannot preserve a jump or a whole segment
-    // within one ramp interval. Only those gradients need the
-    // exact stop lookup in overlay.wgsl.
-    if stops
-        .windows(2)
-        .any(|w| w[1].position - w[0].position <= 1. / (width - 1) as f32)
+    // The byte ramp cannot preserve high precision or a jump within one interval.
+    if encoding.options().buffer_precision == 4
+        || stops
+            .windows(2)
+            .any(|w| w[1].position - w[0].position <= 1. / (width - 1) as f32)
     {
-        return stop_image(stops, gamma, limit);
+        return stop_image(stops, encoding, limit);
     }
     let mut bytes = Vec::with_capacity(width as usize * 4);
     for i in 0..width {
-        let color = premultiply(sample(stops, i as f32 / (width - 1) as f32, gamma), 1.);
+        let color = premultiply(sample(stops, i as f32 / (width - 1) as f32, encoding), 1.);
         bytes.extend(color.map(|x| (x * 255.).round() as u8));
     }
     Image::from_bytes(width, 1, PixelFormat::Abgr8888, width * 4, bytes).map_err(Into::into)
@@ -127,7 +147,7 @@ fn gradient_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> R
 
 // Five rows per strip, one little-endian float per RGBA8 texel.
 // Pad the last strip by repeating the final stop so upper_bound is unchanged.
-fn stop_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> Result<Image> {
+fn stop_image(stops: &[GradientStop], encoding: Encoding, limit: u32) -> Result<Image> {
     let count = u32::try_from(stops.len()).map_err(|_| Error::OUT_OF_MEMORY)?;
     let strips = count.div_ceil(limit);
     if strips > limit / 5 {
@@ -143,19 +163,19 @@ fn stop_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> Resul
     bytes
         .try_reserve_exact(len)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
-    for strip in stops.chunks(width as usize) {
-        for channel in 0..5 {
-            for x in 0..width as usize {
-                let s = strip[x.min(strip.len() - 1)];
-                let value = match channel {
-                    0 => s.position,
-                    1..=3 if gamma == GradientGamma::Linear => linear(s.color[channel - 1]),
-                    _ => s.color[channel - 1],
-                };
-                bytes.extend(value.to_le_bytes());
+    bytes.resize(len, 0);
+    let width = width as usize;
+    for (strip, stops) in stops.chunks(width).enumerate() {
+        for x in 0..width {
+            let stop = stops[x.min(stops.len() - 1)];
+            let [r, g, b, a] = encoding.prepare(stop.color);
+            for (row, value) in [stop.position, r, g, b, a].into_iter().enumerate() {
+                let offset = ((strip * 5 + row) * width + x) * 4;
+                bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             }
         }
     }
+    let width = width as u32;
     Image::from_bytes(width, height, PixelFormat::Abgr8888, width * 4, bytes).map_err(Into::into)
 }
 
@@ -165,7 +185,7 @@ fn narrow_gradient_stops_span_strips_without_changing_the_last_color() {
         position: i as f32 / 16.,
         color: [0.25, 0.5, 1., i as f32 / 10.],
     });
-    let image = gradient_image(&stops, GradientGamma::Srgb, 10).unwrap();
+    let image = gradient_image(&stops, Encoding::Legacy(GradientGamma::Srgb), 10).unwrap();
     assert_eq!((image.width(), image.height()), (6, 10));
     image
         .try_read(|bytes| {
@@ -181,14 +201,14 @@ fn narrow_gradient_stops_span_strips_without_changing_the_last_color() {
         .unwrap();
     let wide = [stops[0], stops[10]];
     assert_eq!(
-        gradient_image(&wide, GradientGamma::Srgb, 10)
+        gradient_image(&wide, Encoding::Legacy(GradientGamma::Srgb), 10)
             .unwrap()
             .height(),
         1
     );
     let interval = [stops[0], stops[1]];
     assert_eq!(
-        gradient_image(&interval, GradientGamma::Srgb, 17)
+        gradient_image(&interval, Encoding::Legacy(GradientGamma::Srgb), 17)
             .unwrap()
             .height(),
         5
@@ -338,6 +358,14 @@ impl Device {
         gamma: GradientGamma,
         extend: GradientExtend,
     ) -> Result<GradientStops> {
+        self.gradient_stops(stops, Encoding::Legacy(gamma), extend)
+    }
+    fn gradient_stops(
+        &self,
+        stops: &[GradientStop],
+        encoding: Encoding,
+        extend: GradientExtend,
+    ) -> Result<GradientStops> {
         if stops.is_empty()
             || stops
                 .iter()
@@ -346,7 +374,7 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let ramp = gradient_image(stops, gamma, self.maximum_bitmap_size())?;
+        let ramp = gradient_image(stops, encoding, self.maximum_bitmap_size())?;
         let mut records = Vec::new();
         records
             .try_reserve_exact(stops.len())
@@ -356,7 +384,7 @@ impl Device {
             device: self.clone(),
             stops: records,
             ramp,
-            gamma,
+            encoding,
             extend,
         })))
     }

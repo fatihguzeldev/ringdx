@@ -59,7 +59,7 @@ fn stop_color(index:u32, width:u32) -> vec4f {
                  stop_value(index,3u,width),stop_value(index,4u,width));
 }
 
-fn sample_stops(t:f32, dim:vec2u, convert:bool) -> vec4f {
+fn sample_stops(t:f32, dim:vec2u, paint:u32) -> vec4f {
     let count=dim.x*(dim.y/5u);
     // Find the first stop strictly after t so a tie selects its last color.
     var lo=0u;
@@ -75,13 +75,31 @@ fn sample_stops(t:f32, dim:vec2u, convert:bool) -> vec4f {
         let b=stop_value(lo,0u,dim.x);
         c=mix(c,stop_color(lo,dim.x),(t-a)/(b-a));
     }
-    var rgb=c.rgb;
-    if convert {
-        let high=1.055*pow(max(rgb,vec3f(0)),vec3f(1.0/2.4))-0.055;
-        rgb=select(high,12.92*rgb,rgb<=vec3f(0.0031308));
-    }
     let alpha=clamp(c.a,0,1);
-    return clamp(vec4f(rgb*alpha,alpha),vec4f(0),vec4f(1));
+    var rgb=c.rgb;
+    if (paint & 1024u)!=0u {
+        if alpha==0 { return vec4f(0); }
+        rgb/=alpha;
+    }
+    if (paint & 128u)!=0u {
+        rgb=clamp(rgb,vec3f(0),vec3f(1));
+        let high=1.055*pow(rgb,vec3f(1.0/2.4))-0.055;
+        rgb=select(high,12.92*rgb,rgb<=vec3f(0.0031308));
+    } else if (paint & 512u)!=0u {
+        rgb=clamp(rgb,vec3f(0),vec3f(1));
+        let high=pow((rgb+0.055)/1.055,vec3f(2.4));
+        rgb=select(high,rgb/12.92,rgb<=vec3f(0.04045));
+    }
+    let value=vec4f(rgb*alpha,alpha);
+    if (paint & 2048u)!=0u {
+        // Binary16 has ten fraction bits and a minimum step of 2^-24.
+        // Quantize in f32 so this path needs no optional shader capability.
+        let bounded=clamp(value,vec4f(-65504),vec4f(65504));
+        let exponent=bitcast<vec4u>(abs(bounded)) & vec4u(0x7f800000u);
+        let step=bitcast<vec4f>(max(exponent,vec4u(113u<<23u))-vec4u(10u<<23u));
+        return round(bounded/step)*step;
+    }
+    return clamp(value,vec4f(0),vec4f(1));
 }
 
 fn shade(in: Vertex) -> vec4f {
@@ -135,7 +153,7 @@ fn shade(in: Vertex) -> vec4f {
             if extend==1u { t=fract(value); }
             if extend==2u { t=1.0-abs(2.0*fract(value*0.5)-1.0); }
             if dim.y>1 {
-                return color*sample_stops(t,vec2u(dim),(paint & 128u)!=0u)*coverage;
+                return color*sample_stops(t,vec2u(dim),paint)*coverage;
             }
             pos=vec2f(0.5+t*(dim.x-1),0.5);
         } else if clampSource {

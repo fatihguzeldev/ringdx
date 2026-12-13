@@ -5,7 +5,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
 
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
-    const BYTES: u32 = 6 * 4;
+    const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
+    const BYTES: u32 = 64;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
@@ -32,16 +33,18 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             h.host.pointer(64).map_err(js)?
         }}
     }
-    // RTS0 1.0 with a volatile t17,space5 table and a root UAV at u0.
+    // RTS0 1.0 with independent volatile t17,space5 and s3,space6 tables.
     h.host.words(
         128,
-        &[u32::from_le_bytes(*b"DXBC"), 0, 0, 0, 0, 1, 128, 1, 36],
+        &[u32::from_le_bytes(*b"DXBC"), 0, 0, 0, 0, 1, 168, 1, 36],
     );
     h.host
-        .words(164, &[u32::from_le_bytes(*b"RTS0"), 84, 1, 2, 24, 0, 0, 0]);
+        .words(164, &[u32::from_le_bytes(*b"RTS0"), 124, 1, 3, 24, 0, 0, 0]);
     h.host
-        .words(196, &[0, 0, 48, 4, 0, 56, 1, 64, 0, 0, 0, SLOTS, 17, 5, 0]);
-    let root = create!(RootSignature12, 16, 0, 128, 128);
+        .words(196, &[0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104]);
+    h.host.words(256, &[0, SLOTS, 17, 5, 0, 3, 2048, 3, 6, 0]);
+    let root = create!(RootSignature12, 16, 0, 128, 168);
+    h.host.words(280, &[0; 10]);
     let address = h.map_shader(SHADER);
     h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
         root,
@@ -49,6 +52,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         SHADER.len() as u64,
     ]));
     let pso = create!(PipelineState12, 11, 256);
+    let address = h.map_shader(SAMPLE);
+    h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
+        root,
+        address,
+        SAMPLE.len() as u64,
+    ]));
+    let sample_pso = create!(PipelineState12, 11, 256);
     let queue = create!(CommandQueue12, 8, 320);
     let allocator = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12, 12, 0, 0, allocator, pso);
@@ -59,6 +69,21 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let cpu = h.host.pointer(64).map_err(js)?;
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
+    h.host.words(352, &[1, 2048, 1, 0]);
+    let samplers = create!(DescriptorHeap12, 14, 352);
+    let stride = call!(dev, 15, &[1]);
+    call!(samplers, 9, &[64]);
+    let sampler_cpu = h.host.pointer(64).map_err(js)?;
+    call!(samplers, 10, &[64]);
+    let sampler_gpu = h.host.pointer(64).map_err(js)?;
+    let state = |u, red: f32| [0, u, 3, 3, 0, 1, 1, red.to_bits(), 0, 0, 0, 0, 0];
+    h.host.words(672, &state(1, 0.));
+    for i in [0, 16, 2046, 2047] {
+        call!(dev, 22, &[672, sampler_cpu + stride * i]);
+    }
+    // The selected border must be clamped for the UNORM texture.
+    h.host.words(672, &state(4, 1.5));
+    call!(dev, 22, &[672, sampler_cpu + stride * 15]);
     h.host.words(352, &[2, 1, 0, 0]);
     let rtvs = create!(DescriptorHeap12, 14, 352);
     call!(rtvs, 9, &[64]);
@@ -96,11 +121,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(464, &[0]);
     let result = create!(Resource12, 27, 384, 0, 416, 0x400, 0);
     h.host.memory[480..488].copy_from_slice(&heap.to_le_bytes());
-    call!(list, 28, &[1, 480]);
+    h.host.memory[488..496].copy_from_slice(&samplers.to_le_bytes());
+    call!(list, 28, &[2, 480]);
     call!(list, 29, &[root]);
     call!(list, 31, &[0, gpu]);
     let output_address = call!(output, 11, &[]);
     call!(list, 41, &[1, output_address]);
+    call!(list, 14, &[1, 1, 1]);
+    call!(list, 25, &[sample_pso]);
+    call!(list, 31, &[2, sampler_gpu]);
+    call!(list, 41, &[1, output_address + 32]);
     call!(list, 14, &[1, 1, 1]);
     h.host.memory[520..528].copy_from_slice(&output.to_le_bytes());
     h.host.words(528, &[u32::MAX, 8, 0x800]);
@@ -108,6 +138,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(list, 15, &[result, 0, output, 0, u64::from(BYTES)]);
     call!(list, 9, &[]);
     call!(dev, 18, &[last, 560, end]);
+    h.host.words(672, &state(4, 0.75));
+    call!(dev, 22, &[672, sampler_cpu + stride * 2047]);
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 608]);
     call!(result, 8, &[0, 0, 64]);
@@ -125,6 +157,27 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         if bits.abs_diff(expected) > u32::from(red != 0) {
             return Err(js(format!(
                 "Texture SRV {index} returned {bits:#x}, expected {expected:#x}"
+            )));
+        }
+    }
+    // Indices 5–7 select the same texture using three sampler slots.
+    // The null SRV on lane 3 ignores even a nonzero border color.
+    let expected = [
+        1. / 255.,
+        1.,
+        129. / 255.,
+        0.,
+        130. / 255.,
+        10. / 255.,
+        0.75,
+        10. / 255.,
+    ];
+    for (lane, (word, red)) in h.bytes()[32..].chunks_exact(4).zip(expected).enumerate() {
+        let bits = u32::from_le_bytes(word.try_into().unwrap());
+        let value = f32::to_bits(red);
+        if bits.abs_diff(value) > u32::from(red != 0.) {
+            return Err(js(format!(
+                "Indexed sample lane {lane} returned {bits:#x}, expected {value:#x}"
             )));
         }
     }

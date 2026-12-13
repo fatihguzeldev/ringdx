@@ -79,7 +79,7 @@ impl RenderingParams {
         if !self.grayscale_contrast.is_finite()
             || self.grayscale_contrast < 0.
             || self.pixel_geometry > 2
-            || self.rendering_mode > 6
+            || self.rendering_mode > 7
             || self.grid_fit > 2
         {
             return Err(Error::INVALID_ARGUMENT);

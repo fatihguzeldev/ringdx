@@ -56,6 +56,18 @@ macro_rules! interfaces {
 
 interfaces! {
     WriteFactory1 = ("IDWriteFactory1", 0x30572f99_dac6_41db_a16e_0486307e606a, 26, WriteFactory),
+    WriteFactory3 = ("IDWriteFactory3", 0x9a1b41c3_d3bb_466a_87fc_fe67556a3b65, 40, WriteFactory2),
+    WriteFontSet = ("IDWriteFontSet", 0x53585141_d9f8_4095_8321_d73cf6bd116b, 13, Unknown),
+    WriteFontSetBuilder = ("IDWriteFontSetBuilder", 0x2f642afe_9c68_4f40_b8be_457401afcb3d, 7, Unknown),
+    WriteFontSetBuilder1 = ("IDWriteFontSetBuilder1", 0x3ff7715f_3cdc_4dc6_9b72_ec5621dccafd, 8, WriteFontSetBuilder),
+    WriteStringList = ("IDWriteStringList", 0xcfee3140_1157_47ca_8b85_31bfcf3f2d0e, 8, Unknown),
+    WriteFontFaceReference = ("IDWriteFontFaceReference", 0x5e7fa7ca_dde3_424c_89f0_9fcd6fed58cd, 17, Unknown),
+    WriteFontFace3 = ("IDWriteFontFace3", 0xd37d7598_09be_4222_a236_2081341cc1f2, 49, WriteFontFace2),
+    WriteFontFamily1 = ("IDWriteFontFamily1", 0xda20d8ef_812a_4c43_9802_62ec4abd7adf, 12, WriteFontFamily),
+    WriteFontList1 = ("IDWriteFontList1", 0xda20d8ef_812a_4c43_9802_62ec4abd7ade, 9, WriteFontList),
+    WriteFontCollection1 = ("IDWriteFontCollection1", 0x53585141_d9f8_4095_8321_d73cf6bd116c, 9, WriteFontCollection),
+    WriteFontDownloadQueue = ("IDWriteFontDownloadQueue", 0xb71e6052_5aea_4fa3_832e_f60d431f7e91, 9, Unknown),
+    WriteRenderingParams3 = ("IDWriteRenderingParams3", 0xb7924baa_391b_412a_8c5c_e44cc2d867dc, 11, WriteRenderingParams2),
     WriteFactory2 = ("IDWriteFactory2", 0x0439fc60_ca44_4994_8dee_3a9af7b732ec, 31, WriteFactory1),
     WriteFontFile = ("IDWriteFontFile", 0x739d886a_cef5_47dc_8769_1a8b41bebbb0, 6, Unknown),
     WriteFontFileLoader = ("IDWriteFontFileLoader", 0x727cad4e_d6af_4c9e_8a08_d695b11caa49, 4, Unknown),
@@ -105,7 +117,7 @@ interfaces! {
     WriteFontFamily = ("IDWriteFontFamily", 0xda20d8ef_812a_4c43_9802_62ec4abd7add, 9, WriteFontList),
     WriteLocalizedStrings = ("IDWriteLocalizedStrings", 0x08256209_099a_4b34_b86d_c22b110e7771, 9, Unknown),
     WriteFont1 = ("IDWriteFont1", 0xacd16696_8c14_4f5d_877e_fe3fc1d32738, 18, WriteFont),
-    WriteFont2 = ("IDWriteFont2", 0x29748ed6_8c9c_4a6a_be0b_d912e8538944, 19, WriteFont1),
+    WriteFont3 = ("IDWriteFont3", 0x29748ed6_8c9c_4a6a_be0b_d912e8538944, 24, WriteFont1),
     WriteFont = ("IDWriteFont", 0xacd16696_8c14_4f5d_877e_fe3fc1d32737, 14, Unknown),
     WriteFontFace = ("IDWriteFontFace", 0x5f49804d_7024_4d43_bfa9_d25984f53849, 18, Unknown),
     WriteTextFormat = ("IDWriteTextFormat", 0x9c906818_31d7_4fd3_a151_7c5e225db55a, 28, Unknown),
@@ -486,4 +498,14 @@ method_slots! {
         GetFrameStatistics = 16,
         GetLastPresentCount = 17,
     }
+}
+
+impl Interface {
+    /// The SDK assigns IDWriteFont2 and IDWriteFont3 the same IID. A single
+    /// identity implements the complete table including the shared prefix.
+    #[expect(
+        non_upper_case_globals,
+        reason = "preserve the existing interface name"
+    )]
+    pub const WriteFont2: Self = Self::WriteFont3;
 }

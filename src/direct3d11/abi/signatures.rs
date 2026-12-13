@@ -351,7 +351,83 @@ impl Interface {
                 }
             }
             Self::WriteFont1 => const { &[v(2), v(2), h(4), u(1)] },
-            Self::WriteFont2 => const { &[u(1)] },
+            Self::WriteFont3 => const { &[u(1), h(2), u(2), h(2), u(2), u(1)] },
+            Self::WriteFontList1 | Self::WriteFontFamily1 => const { &[u(2), h(3), h(3)] },
+            Self::WriteFontCollection1 => const { &[h(2), h(3)] },
+            Self::WriteRenderingParams3 => const { &[u(1)] },
+            Self::WriteFontDownloadQueue => {
+                const {
+                    &[
+                        h(3),
+                        h(2),
+                        u(1),
+                        h(2),
+                        h(1),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                    ]
+                }
+            }
+            Self::WriteFontFaceReference => {
+                const {
+                    &[
+                        h(2),
+                        h(3),
+                        u(2),
+                        u(1),
+                        u(1),
+                        h(2),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                        h(2),
+                        u(1),
+                        h(1),
+                        h(3),
+                        h(3),
+                        h(3).with_wide_argument(1).with_wide_argument(2),
+                    ]
+                }
+            }
+            Self::WriteFontSet => {
+                const { &[u(1), h(3), h(4), h(4), h(3), h(4), h(5), h(3), h(6), h(4)] }
+            }
+            Self::WriteFontSetBuilder => const { &[h(4), h(2), h(2), h(2)] },
+            Self::WriteFontSetBuilder1 => const { &[h(2)] },
+            Self::WriteStringList => const { &[u(1), h(3), h(4), h(3), h(4)] },
+            Self::WriteFontFace3 => {
+                const {
+                    &[
+                        h(2),
+                        v(2),
+                        u(1),
+                        u(1),
+                        u(1),
+                        h(2),
+                        h(2),
+                        h(4),
+                        u(2),
+                        with_float(with_float(with_float(h(11), 1), 2), 3),
+                        u(2),
+                        u(2),
+                        h(5),
+                        h(5),
+                    ]
+                }
+            }
+            Self::WriteFactory3 => {
+                const {
+                    &[
+                        h(10),
+                        with_float(with_float(with_float(h(9), 1), 2), 3),
+                        h(5),
+                        h(6),
+                        h(2),
+                        h(2),
+                        h(3),
+                        h(4),
+                        h(2),
+                    ]
+                }
+            }
             Self::WriteFont => {
                 const {
                     &[

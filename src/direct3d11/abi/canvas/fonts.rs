@@ -175,7 +175,7 @@ fn glyph_metrics(
     memory::bytes(host, out, bytes.as_flattened().as_flattened())
 }
 
-fn found(host: &mut impl Host, a: Arguments<'_>, result: Option<usize>) -> Result<u64> {
+pub(super) fn found(host: &mut impl Host, a: Arguments<'_>, result: Option<usize>) -> Result<u64> {
     pair(
         host,
         a[1],
@@ -198,7 +198,8 @@ impl Process {
         match value.as_ref() {
             Canvas::Collection(c) => match slot {
                 3 => Ok(c.families().len() as u64),
-                4 => {
+                7 => self.canvas_output(host, a[0], Canvas::Set(c.font_set())),
+                4 | 8 => {
                     let i = a.u32(0) as usize;
                     c.families().get(i).ok_or(Error::INVALID_ARGUMENT)?;
                     self.canvas_output(
@@ -243,8 +244,20 @@ impl Process {
                 match slot {
                     3 => self.canvas_reference(host, a[0], collection),
                     4 => Ok(family.fonts().len() as u64),
-                    5 | 7 => {
-                        let (font, out) = if slot == 5 {
+                    9 => Ok(if (a.u32(0) as usize) < family.fonts().len() {
+                        2
+                    } else {
+                        0
+                    }),
+                    11 => {
+                        let font = family
+                            .fonts()
+                            .get(a.u32(0) as usize)
+                            .ok_or(Error::INVALID_ARGUMENT)?;
+                        self.canvas_output(host, a[1], Canvas::Reference(font.face.clone()))
+                    }
+                    5 | 7 | 10 => {
+                        let (font, out) = if slot != 7 {
                             (
                                 family
                                     .fonts()
@@ -285,9 +298,19 @@ impl Process {
             Canvas::List { family, list } => match slot {
                 3 => self.font_call(host, family, 3, a),
                 4 => Ok(list.len() as u64),
-                5 => {
+                6 => Ok(if (a.u32(0) as usize) < list.len() {
+                    2
+                } else {
+                    0
+                }),
+                5 | 7 | 8 => {
                     let &index = list.get(a.u32(0) as usize).ok_or(Error::INVALID_ARGUMENT)?;
-                    self.font_call(host, family, 5, Arguments::new(&[index as u64, a[1]]))
+                    self.font_call(
+                        host,
+                        family,
+                        if slot == 8 { 11 } else { 5 },
+                        Arguments::new(&[index as u64, a[1]]),
+                    )
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
@@ -317,36 +340,7 @@ impl Process {
                 6 => Ok(font.attributes.style as u64),
                 7 => Ok(font.face.extended_metrics().symbol.into()),
                 8 => self.canvas_output(host, a[0], Canvas::Strings(font.face_names()?)),
-                9 => {
-                    memory::validate_output_pair(
-                        host,
-                        (a[1], memory::pointer_bytes(host)),
-                        (a[2], 4),
-                    )?;
-                    let names = font.informational_strings(a.u32(0))?;
-                    let reference = names
-                        .map(|strings| {
-                            self.export(
-                                Object::Canvas(Rc::new(Canvas::Strings(strings))),
-                                I::WriteLocalizedStrings,
-                            )
-                        })
-                        .transpose()?;
-                    self.publish(
-                        host,
-                        &[
-                            Write {
-                                address: a[1],
-                                value: Value::Interface(reference),
-                            },
-                            Write {
-                                address: a[2],
-                                value: Value::Bytes(&u32::from(reference.is_some()).to_le_bytes()),
-                            },
-                        ],
-                    )?;
-                    Ok(0)
-                }
+                9 => self.optional_strings(host, a[1], a[2], font.informational_strings(a.u32(0))?),
                 10 => Ok(0),
                 11 | 14 => metrics(host, a[0], &font.face, slot == 14, Default::default()),
                 15 => memory::bytes(host, a[0], &font.face.extended_metrics().panose),
@@ -358,7 +352,16 @@ impl Process {
                         char::from_u32(a.u32(0)).is_some_and(|c| font.face.glyph_index(c) != 0);
                     memory::bytes(host, a[1], &u32::from(present).to_le_bytes())
                 }
-                13 => self.canvas_output(host, a[0], Canvas::Face(font.face.clone())),
+                13 | 19 => self.canvas_output(host, a[0], Canvas::Face(font.face.clone())),
+                20 => Ok(self
+                    .face_of(host, a[0], I::WriteFont)
+                    .is_ok_and(|other| other.same_object(&font.face))
+                    .into()),
+                21 => self.canvas_output(host, a[0], Canvas::Reference(font.face.clone())),
+                22 => Ok(char::from_u32(a.u32(0))
+                    .is_some_and(|c| font.face.glyph_index(c) != 0)
+                    .into()),
+                23 => Ok(2),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Face(face) => match slot {
@@ -438,6 +441,27 @@ impl Process {
                         .map(|v| grid.fit(v, vertical).to_le_bytes())
                         .collect();
                     memory::bytes(host, out, bytes.as_flattened())
+                }
+                35 => self.canvas_output(host, a[0], Canvas::Reference(face.clone())),
+                36 => memory::bytes(host, a[0], &face.extended_metrics().panose),
+                37 => Ok(face.attributes().weight.into()),
+                38 => Ok(face.attributes().stretch.into()),
+                39 => Ok(face.attributes().style as u64),
+                40 => self.canvas_output(host, a[0], Canvas::Strings(face.font()?.family_names)),
+                41 => self.canvas_output(host, a[0], Canvas::Strings(face.font()?.face_names()?)),
+                42 => self.optional_strings(
+                    host,
+                    a[1],
+                    a[2],
+                    face.font()?.informational_strings(a.u32(0))?,
+                ),
+                43 => Ok(char::from_u32(a.u32(0))
+                    .is_some_and(|c| face.glyph_index(c) != 0)
+                    .into()),
+                45 | 46 => Ok(1),
+                47 | 48 => {
+                    sets::validate_units(host, a[0], a.u32(1))?;
+                    memory::bytes(host, a[3], &1u32.to_le_bytes())
                 }
                 30 => Ok(face.is_color_font().into()),
                 31 => Ok(face.palette_count().into()),

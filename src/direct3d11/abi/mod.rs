@@ -143,6 +143,9 @@ pub enum TextAnalysis<'a> {
 
 /// A retained application object. The host releases the reference on Drop.
 pub trait DwriteObject {
+    /// The optional download listener on a retained callback or context.
+    fn download_completed(&self, _queue: InterfaceRef, _context: u64, _result: u32) {}
+
     /// The width, height and baseline from IDWriteInlineObject::GetMetrics.
     fn inline_metrics(&self) -> Result<[f32; 3]> {
         Err(NO_INTERFACE)

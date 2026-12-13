@@ -17,6 +17,7 @@ mod fonts;
 mod geometry;
 mod gradient;
 mod layout;
+mod sets;
 mod stroke;
 mod tables;
 
@@ -100,7 +101,12 @@ pub(super) enum Canvas {
     Format(Box<RefCell<dw::TextFormat>>, RefCell<layout::Objects>),
     Layout(RefCell<Rc<dw::TextLayout>>, RefCell<layout::Objects>),
     Typography(RefCell<dw::Typography>),
-    Writing(dw::Factory),
+    Writing(dw::Factory, Rc<Canvas>),
+    Downloads(sets::Queue),
+    Reference(dw::FontFace),
+    Set(dw::FontSet),
+    SetBuilder(RefCell<dw::FontSetBuilder>),
+    StringList(Vec<(String, String)>),
     Fallback(dw::FontFallback),
     Builder(RefCell<fallback::Builder>),
     Collection(dw::FontCollection),
@@ -127,6 +133,7 @@ impl Canvas {
     pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
         match self.as_ref() {
             Self::Fallback(f) => f.weak_native(),
+            Self::Set(set) => set.weak_native(),
             Self::Collection(c) => c.weak_native(),
             Self::File(f) | Self::Loader(f) => f.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
@@ -141,7 +148,7 @@ impl Canvas {
         match self {
             Self::Numbers(..) => I::WriteNumberSubstitution,
             Self::Analyzer(_) => I::WriteTextAnalyzer2,
-            Self::Params(_) => I::WriteRenderingParams2,
+            Self::Params(_) => I::WriteRenderingParams3,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Ellipsis(_) => I::WriteInlineObject,
             Self::Format(..) => I::WriteTextFormat1,
@@ -170,18 +177,23 @@ impl Canvas {
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator,
-            Self::Writing(_) => I::WriteFactory2,
+            Self::Writing(..) => I::WriteFactory3,
+            Self::Downloads(_) => I::WriteFontDownloadQueue,
+            Self::Reference(_) => I::WriteFontFaceReference,
+            Self::Set(_) => I::WriteFontSet,
+            Self::SetBuilder(_) => I::WriteFontSetBuilder1,
+            Self::StringList(_) => I::WriteStringList,
             Self::Fallback(_) => I::WriteFontFallback,
             Self::Builder(_) => I::WriteFontFallbackBuilder,
-            Self::Collection(_) => I::WriteFontCollection,
-            Self::Family { .. } => I::WriteFontFamily,
-            Self::List { .. } => I::WriteFontList,
-            Self::Font { .. } => I::WriteFont2,
+            Self::Collection(_) => I::WriteFontCollection1,
+            Self::Family { .. } => I::WriteFontFamily1,
+            Self::List { .. } => I::WriteFontList1,
+            Self::Font { .. } => I::WriteFont3,
             Self::Strings(_) => I::WriteLocalizedStrings,
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
-            Self::Face(_) => I::WriteFontFace2,
+            Self::Face(_) => I::WriteFontFace3,
         }
     }
 }
@@ -255,7 +267,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory2
+            I::WriteFactory3
         } else {
             I::D2dFactory1
         };
@@ -270,13 +282,16 @@ impl Process {
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
             let factory = self.canvas.fonts.create_factory(kind, &dw::FACTORY_IID)?;
+            let create = || {
+                Rc::new(Canvas::Writing(
+                    factory,
+                    Rc::new(Canvas::Downloads(Default::default())),
+                ))
+            };
             if kind == dw::FactoryType::Shared {
-                self.canvas
-                    .shared
-                    .get_or_insert_with(|| Rc::new(Canvas::Writing(factory)))
-                    .clone()
+                self.canvas.shared.get_or_insert_with(create).clone()
             } else {
-                Rc::new(Canvas::Writing(factory))
+                create()
             }
         } else {
             if options != 0 && u32::from_le_bytes(memory::read(host, options)?) > 3 {
@@ -342,15 +357,25 @@ impl Process {
                 17 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
-            Canvas::Writing(factory) => match slot {
-                3 => {
-                    memory::validate_output(host, args[0], memory::pointer_bytes(host))?;
-                    if let Some(fonts) = host.dwrite_system_fonts(args.u32(1) != 0)? {
+            Canvas::Downloads(q) => q.call(host, id, slot, args),
+            Canvas::Reference(face) => self.reference_call(host, face, slot, args),
+            Canvas::Set(_) | Canvas::SetBuilder(_) | Canvas::StringList(_) => {
+                self.set_call(host, value.as_ref(), slot, args)
+            }
+            Canvas::Writing(factory, queue) => match slot {
+                31 => self.run_analysis(host, slot, args),
+                32 => self.rendering_params(host, slot, args),
+                33..=37 => self.create_set(host, factory, slot, args),
+                39 => self.canvas_reference(host, args[0], queue),
+                3 | 38 => {
+                    let out = usize::from(slot == 38);
+                    memory::validate_output(host, args[out], memory::pointer_bytes(host))?;
+                    if let Some(fonts) = host.dwrite_system_fonts(args.u32(out + 1) != 0)? {
                         self.refresh_system_fonts(fonts);
                     }
                     self.canvas_output(
                         host,
-                        args[0],
+                        args[out],
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
@@ -386,7 +411,8 @@ impl Process {
                 4 => p.enhanced_contrast.to_bits(),
                 5 => p.clear_type_level.to_bits(),
                 6 => p.pixel_geometry,
-                7 => p.rendering_mode,
+                7 if p.rendering_mode == 7 => 5,
+                7 | 10 => p.rendering_mode,
                 8 => p.grayscale_contrast.to_bits(),
                 9 => p.grid_fit,
                 _ => return Err(Error::INVALID_ARGUMENT),

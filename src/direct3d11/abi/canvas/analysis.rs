@@ -364,12 +364,22 @@ impl Process {
                 }
                 p.pixel_geometry = a.u32(level + 1);
                 p.rendering_mode = a.u32(level + 2);
-                if slot == 29 {
+                if slot == 29 || slot == 32 {
                     p.grid_fit = a.u32(6);
                 }
-                (p, a[if slot == 29 { 7 } else { level + 3 }])
+                (
+                    p,
+                    a[if slot == 29 || slot == 32 {
+                        7
+                    } else {
+                        level + 3
+                    }],
+                )
             }
         };
+        if p.rendering_mode == 7 && slot != 32 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         p.validate()?;
         self.canvas_output(host, out, Canvas::Params(p))
     }
@@ -381,7 +391,8 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         let (run, _) = self.glyph_run(host, a[0])?;
-        let (dpi, transform_addr, mode, measuring, hinted, gray, base) = if slot == 30 {
+        let (dpi, transform_addr, mode, measuring, hinted, gray, base) = if slot == 30 || slot == 31
+        {
             if !matches!(a.u32(4), 1 | 2) || a.u32(5) > 1 {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -410,6 +421,7 @@ impl Process {
         } else {
             floats(host, transform_addr)?
         };
+        let mode = if slot == 31 && mode == 7 { 5 } else { mode };
         let texture = match mode {
             1 => dw::TextureType::Aliased,
             2..=5 if gray => dw::TextureType::Grayscale,

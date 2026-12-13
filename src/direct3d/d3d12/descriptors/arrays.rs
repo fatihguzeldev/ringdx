@@ -7,7 +7,8 @@ use crate::graphics::{Renderer, tiled::TileBufferCopy};
 mod sparse;
 
 pub(super) struct Gather {
-    sources: Vec<Buffer>,
+    sources: Vec<(Buffer, Range<u32>)>,
+    aliases: Vec<sparse::Alias>,
     copies: Vec<TileBufferCopy>,
 }
 
@@ -18,7 +19,7 @@ impl Gather {
         states: &mut GroupStates<'a>,
         read: S,
     ) -> Result<()> {
-        for (source, copy) in self.sources.iter().zip(&self.copies) {
+        for (source, range) in &self.sources {
             if bindings.writes.iter().flatten().any(|write| {
                 write.buffer.id() == source.memory().id()
                     || write
@@ -29,19 +30,12 @@ impl Gather {
                 return Err(Error::UNSUPPORTED);
             }
             // Persistent mappings and GPU copies both address the backing heap.
-            states.access_buffer_range(
-                source,
-                read,
-                copy.source_offset..copy.source_offset + copy.size,
-            )?;
-            if let (Some(from), Some(to)) = (
-                copy.source.tiled_resource(),
-                copy.destination.tiled_resource(),
-            ) {
-                // Capture residency after queue waits and preceding mapping
-                // updates. No data copy can preserve a null page.
-                sparse::project(copy, from, to)?;
-            }
+            states.access_buffer_range(source, read, range.clone())?;
+        }
+        // Queue waits and preceding mappings have now resolved. No data
+        // copy can preserve a null page.
+        for alias in &self.aliases {
+            alias.project()?;
         }
         Ok(())
     }
@@ -56,12 +50,7 @@ impl Bindings {
             for batch in array.copies.chunk_by(|a, b| {
                 a.source.tiled_resource().is_some() == b.source.tiled_resource().is_some()
             }) {
-                let tiled_payload = batch[0].destination.tiled_resource().is_some();
-                let tiled_source = batch[0].source.tiled_resource().is_some();
-                if tiled_payload && tiled_source {
-                    continue; // The payload aliases these pages directly.
-                }
-                if tiled_payload || tiled_source {
+                if batch[0].source.tiled_resource().is_some() {
                     for copy in batch {
                         renderer.copy_modern_buffer(
                             &copy.source,
@@ -189,24 +178,53 @@ impl ShaderTable {
         } else {
             BufferMemory::zeroed(bytes)
         };
+        let mut aliases = Vec::new();
         let mut copies = Vec::new();
-        copies
-            .try_reserve_exact(sources.len())
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for ((source, range), [_, first]) in sources.iter().zip(&starts) {
+        if !tiled {
+            copies
+                .try_reserve_exact(sources.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
+        for ((source, range), [_, first]) in sources.iter_mut().zip(&starts) {
             let size = range.end - range.start;
-            copies.push(TileBufferCopy {
-                source: source.memory().clone(),
-                source_offset: source.offset(range.start, size)?,
-                destination: payload.clone(),
-                destination_offset: first * stride,
-                size,
-                predicates: vec![],
-            });
+            let start = source.offset(range.start, size)?;
+            *range = start..start + size;
+            let destination_offset = first * stride;
+            if let Some(to) = payload.tiled_resource() {
+                if let Some(from) = source.memory().tiled_resource() {
+                    aliases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                    aliases.push(sparse::Alias::new(
+                        from,
+                        to,
+                        range.clone(),
+                        destination_offset,
+                    ));
+                } else {
+                    sparse::append_dense(
+                        &mut copies,
+                        source.memory(),
+                        range.clone(),
+                        to,
+                        destination_offset,
+                    )?;
+                }
+            } else {
+                copies.push(TileBufferCopy {
+                    source: source.memory().clone(),
+                    source_offset: start,
+                    destination: payload.clone(),
+                    destination_offset,
+                    size,
+                    predicates: vec![],
+                });
+            }
         }
         self.bind_synthetic_srv(slot, payload, format, mapping)?;
-        let sources = sources.into_iter().map(|(buffer, _)| buffer).collect();
-        let gather = Rc::new(Gather { sources, copies });
+        let gather = Rc::new(Gather {
+            sources,
+            aliases,
+            copies,
+        });
         self.update(
             Register::Resource,
             slot,

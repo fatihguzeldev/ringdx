@@ -60,6 +60,11 @@ impl Renderer for Gpu {
         _: Option<&crate::graphics::modern::Predicate>,
     ) -> std::result::Result<(), RenderError> {
         assert_eq!(copies.len(), 2);
+        assert!(
+            copies
+                .iter()
+                .all(|copy| copy.destination.tiled_resource().is_none())
+        );
         self.0 += 1;
         Ok(())
     }
@@ -588,10 +593,11 @@ fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
     let mapped = make();
     let missing = make();
     let dense = device
-        .create_buffer(HeapType::Default, 8, ResourceState::COMMON)
+        .create_buffer(HeapType::Default, PAGE + 8, ResourceState::COMMON)
         .unwrap();
     for (slot, buffer, first) in [
         (0, &mapped, PAGE / 8 + 1),
+        (1, &dense, PAGE / 8),
         (127, &dense, 0),
         (128, &missing, 0),
     ] {
@@ -658,11 +664,15 @@ fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
         .cpu_contents()
         .unwrap();
     let first = |slot: usize| u32::from_le_bytes(rows[slot * 8..][..4].try_into().unwrap()) * 8;
-    assert_eq!([first(0), first(127), first(128)], [PAGE + 8, 0, 2 * PAGE]);
+    assert_eq!(
+        [first(0), first(1), first(127), first(128)],
+        [2 * PAGE + 8, PAGE, 0, 3 * PAGE]
+    );
     let page = |i| payload.accesses(i).into_iter().next().unwrap().memory;
     assert!(page(0).is_some());
+    assert!(page(1).is_some());
     assert_eq!(
-        page(1).unwrap().id(),
+        page(2).unwrap().id(),
         source
             .accesses(1)
             .into_iter()
@@ -672,7 +682,10 @@ fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
             .unwrap()
             .id()
     );
-    assert!(page(2).is_none());
+    assert!(page(3).is_none());
+    let mut gpu = Gpu::default();
+    snapshot.gather_arrays(&mut gpu).unwrap();
+    assert_eq!(gpu.0, 1, "both dense pages use one physical batch");
 }
 
 #[test]

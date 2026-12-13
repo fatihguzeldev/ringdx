@@ -23,15 +23,72 @@ fn pages(memory: &TileMemory, first: u32, tiles: u32) -> Result<TileIndices> {
         .ok_or(Error::INVALID_ARGUMENT)
 }
 
-pub(super) fn project(copy: &TileBufferCopy, from: &TileMemory, to: &TileMemory) -> Result<()> {
-    let start = copy.source_offset / TILE_BYTES;
-    let count = (copy.source_offset + copy.size).div_ceil(TILE_BYTES) - start;
-    to.copy_mappings(
-        pages(to, copy.destination_offset / TILE_BYTES, count)?,
-        from,
-        pages(from, start, count)?,
-        None,
-    )?;
+pub(super) struct Alias {
+    from: TileMemory,
+    to: TileMemory,
+    start: u32,
+    destination: u32,
+    count: u32,
+}
+
+impl Alias {
+    pub(super) fn new(
+        from: &TileMemory,
+        to: &TileMemory,
+        range: Range<u32>,
+        destination: u32,
+    ) -> Self {
+        let start = range.start / TILE_BYTES;
+        Self {
+            from: from.clone(),
+            to: to.clone(),
+            start,
+            destination: destination / TILE_BYTES,
+            count: range.end.div_ceil(TILE_BYTES) - start,
+        }
+    }
+
+    pub(super) fn project(&self) -> Result<()> {
+        self.to.copy_mappings(
+            pages(&self.to, self.destination, self.count)?,
+            &self.from,
+            pages(&self.from, self.start, self.count)?,
+            None,
+        )?;
+        Ok(())
+    }
+}
+
+// Scratch pages are permanently mapped at capture. Split only the transfer,
+// retaining a single validation range and upload span per source.
+pub(super) fn append_dense(
+    copies: &mut Vec<TileBufferCopy>,
+    source: &BufferMemory,
+    mut range: Range<u32>,
+    to: &TileMemory,
+    mut offset: u32,
+) -> Result<()> {
+    while range.start < range.end {
+        let start = offset % TILE_BYTES;
+        let size = (range.end - range.start).min(TILE_BYTES - start);
+        let destination = to
+            .accesses(offset / TILE_BYTES)
+            .into_iter()
+            .next()
+            .and_then(|access| access.memory)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        copies.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        copies.push(TileBufferCopy {
+            source: source.clone(),
+            source_offset: range.start,
+            destination,
+            destination_offset: start,
+            size,
+            predicates: vec![],
+        });
+        offset += size;
+        range.start += size;
+    }
     Ok(())
 }
 

@@ -158,7 +158,27 @@ impl Process {
         };
         let i = usize::from(completion.is_some());
         let mut batch = ResidencyBatch::default();
-        for pointer in memory::pointers(host, a[i + 1], a.u32(i))? {
+        let mut priorities = Vec::new();
+        for (index, pointer) in memory::pointers(host, a[i + 1], a.u32(i))?.enumerate() {
+            let priority = if slot == 46 {
+                let addr = a[2]
+                    .checked_add(index as u64 * 4)
+                    .ok_or(Error::INVALID_ARGUMENT)?;
+                Some(u32::from_le_bytes(memory::read(host, addr)?))
+            } else {
+                None
+            };
+            let mut collect = |charge: &Rc<crate::graphics::AllocationCharge>| {
+                if let Some(value) = priority {
+                    priorities
+                        .try_reserve(1)
+                        .map_err(|_| api::Error::OUT_OF_MEMORY)?;
+                    priorities.push((charge.clone(), value));
+                } else {
+                    batch.add(charge).ok_or(api::Error::OUT_OF_MEMORY)?;
+                }
+                Ok(())
+            };
             let object = self.explicit_object(host, pointer?, Interface::Pageable12)?;
             if !device.same_object(&object.parent(&self.explicit.devices)?) {
                 return Err(Error::INVALID_ARGUMENT);
@@ -166,7 +186,7 @@ impl Process {
             let charge = match &object {
                 Object::Buffer(buffer) => buffer.committed_charge()?,
                 Object::Texture(texture) => {
-                    texture.collect_residency(&mut batch)?;
+                    texture.visit_charges(collect)?;
                     continue;
                 }
                 Object::Heap(heap) => match &heap.value.backing {
@@ -177,7 +197,13 @@ impl Process {
                 Object::QueryHeap(heap) => heap.value.residency(),
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
-            batch.add(charge).ok_or(Error::OUT_OF_MEMORY)?;
+            collect(charge)?;
+        }
+        if slot == 46 {
+            for (charge, priority) in priorities {
+                charge.set_priority(priority);
+            }
+            return Ok(0);
         }
         batch.apply(slot != 35).map_err(|e| match e {
             RenderError::OutOfMemory => Error::OUT_OF_MEMORY,

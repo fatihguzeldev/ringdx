@@ -383,7 +383,7 @@ impl Process {
                 let f = d.open_shared_fence(self.fence_broker(), FenceToken(args[0]))?;
                 self.publish12(host, args[1], args[2], Object::Fence(Rc::new(f)))
             }
-            34 | 35 | 50 => self.change_residency12(host, &d, args, slot),
+            34 | 35 | 46 | 50 => self.change_residency12(host, &d, args, slot),
             36 => {
                 let f = d.create_fence(args[0], args.u32(1))?;
                 self.publish12(host, args[2], args[3], Object::Fence(Rc::new(f)))

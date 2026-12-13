@@ -63,6 +63,10 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
         let iid = h.store(448, &Interface::Device12_3.iid());
         call!(dev, 0, &[iid, out]).unwrap();
         let extended = memory::pointer(&h, out).unwrap();
+        let priority = h.store(480, &0xa0011234u32.to_le_bytes());
+        assert!(call!(extended, 46, &[1, list, 0]).is_err());
+        assert_eq!(call!(extended, 46, &[1, list, priority]), Ok(0));
+        assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
         let fiid = h.store(464, &Interface::Fence12.iid());
         call!(dev, 36, &[3, 0, fiid, out]).unwrap();
         let fence = memory::pointer(&h, out).unwrap();

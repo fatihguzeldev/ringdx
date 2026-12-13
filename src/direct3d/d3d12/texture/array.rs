@@ -222,9 +222,9 @@ impl Device {
 }
 
 impl Texture {
-    pub(crate) fn collect_residency(
+    pub(crate) fn visit_charges(
         &self,
-        batch: &mut crate::graphics::ResidencyBatch,
+        mut visit: impl FnMut(&Rc<crate::graphics::AllocationCharge>) -> Result<()>,
     ) -> Result<()> {
         if self.color.tracking.placement.is_some() {
             return Err(Error::INVALID_ARGUMENT);
@@ -239,7 +239,7 @@ impl Texture {
                 .charge
                 .as_ref()
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            batch.add(charge).ok_or(Error::OUT_OF_MEMORY)?;
+            visit(charge)?;
         }
         Ok(())
     }

@@ -981,7 +981,9 @@ fn nonresident_mips_and_buffer_reenter_the_budget_together_before_execution() {
     let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
     let change = |acquire| {
         let mut batch = crate::graphics::ResidencyBatch::default();
-        texture.collect_residency(&mut batch).unwrap();
+        texture
+            .visit_charges(|charge| batch.add(charge).ok_or(Error::OUT_OF_MEMORY))
+            .unwrap();
         batch.add(buffer.committed_charge().unwrap()).unwrap();
         batch.apply(acquire)
     };

@@ -115,6 +115,7 @@ impl AdapterBudget {
             process,
             bytes,
             pins: Cell::new(0),
+            priority: Cell::new(0x7800_0000),
         }
     }
 }
@@ -126,9 +127,16 @@ pub struct AllocationCharge {
     process: u64,
     bytes: u64,
     pins: Cell<u32>,
+    priority: Cell<u32>,
 }
 
 impl AllocationCharge {
+    /// Paging hints belong to physical storage and survive eviction. Logical
+    /// residency never discards pinned storage to satisfy a higher priority.
+    pub(crate) fn set_priority(&self, priority: u32) {
+        self.priority.set(priority);
+    }
+
     pub(crate) fn resident(&self) -> bool {
         self.pins.get() != 0
     }
@@ -229,10 +237,13 @@ fn residency_preflights_budget_and_duplicate_references_as_one_change() {
     assert_eq!(budget.info(1).current_usage, 96);
     batch(&[&first, &second], false).unwrap();
     assert_eq!(budget.info(1).current_usage, 0);
+    first.set_priority(0xa001_1234);
     budget.change_limit(90);
     assert_eq!(batch(&[&first, &second], true), Err(E::OutOfMemory));
     assert!(!first.resident() && !second.resident());
     assert_eq!(budget.info(1).current_usage, 0);
+    assert_eq!(first.priority.get(), 0xa001_1234);
+    assert_eq!(second.priority.get(), 0x7800_0000);
     budget.change_limit(96);
     batch(&[&first, &first, &second], true).unwrap();
     assert_eq!(budget.info(1).current_usage, 96);

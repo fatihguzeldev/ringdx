@@ -809,7 +809,7 @@ mod tests {
         let bytes = crate::test_dxbc::compute_nonuniform_uavs();
         let parts = Parts::parse(&bytes).unwrap();
         for version in [0x50050, 0x50051] {
-            for op in [0x700, 0x703, 0x710, 0x72c] {
+            for op in [0x700, 0x703, 0x704, 0x707, 0x710, 0x72c] {
                 let forged = parts
                     .with_specialized_program(&bytes, &[version, 3, 0x01000000 | op])
                     .unwrap();

@@ -433,6 +433,16 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
             return format!("vec4<u32>(select(0u, 0xffffffffu, {a}.x == 0u))");
         }
         Op::Wave(wave) => return pixel_wave::emit(wave, &a, &b),
+        Op::QuadRead(mask) => {
+            // Only the software quad entry point is selected for these shaders.
+            let Some(lane) = registers.lane else {
+                return a;
+            };
+            return match mask {
+                Some(bits) => format!("dx_quad_values[{lane} ^ {bits}u]"),
+                None => format!("dx_quad_values[{b}.x & 3u]"),
+            };
+        }
         Op::Mov => return a,
         Op::Select => return format!("select({c}, {b}, {a} != {BITS}(0u))"),
         Op::CompareFloat(compare) => {

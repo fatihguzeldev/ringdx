@@ -256,22 +256,20 @@ switch next {{"
 }
 
 fn emit_quad_values(result: &mut String, step: &Step, registers: Registers) {
-    let (source, derivative) = match step {
-        Step::Feedback(write) if write.implicit() => (write.uv, false),
-        Step::Write(inst) if inst.operation.needs_quad() => {
-            (inst.sources[0], matches!(inst.operation, Op::Derivative(_)))
-        }
+    let (source, operation) = match step {
+        Step::Feedback(write) if write.implicit() => (write.uv, None),
+        Step::Write(inst) if inst.operation.needs_quad() => (inst.sources[0], Some(inst.operation)),
         _ => return,
     };
-    // Snapshot first so a destination alias cannot change
-    // another lane's derivative while the instruction runs.
+    // Snapshot all lanes before writing aliased destinations. Quad reads
+    // preserve raw bits, even integers that would encode NaNs as floats.
     let bits = source_bits(source, registers);
-    let value = if derivative {
-        format!("dx_float({bits})")
-    } else {
-        format!("bitcast<{FLOAT}>({bits})")
+    let (ty, value) = match operation {
+        Some(Op::QuadRead(_)) => (BITS, bits),
+        Some(Op::Derivative(_)) => (FLOAT, format!("dx_float({bits})")),
+        _ => (FLOAT, format!("bitcast<{FLOAT}>({bits})")),
     };
-    writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
+    writeln!(result, "var dx_quad_values: array<{ty}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
 }
 
 fn live(blocks: &[Block]) -> String {

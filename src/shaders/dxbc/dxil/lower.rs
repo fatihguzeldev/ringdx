@@ -814,6 +814,7 @@ impl Body {
                 self.mesh_output(op, name, args)?;
                 return Ok(None);
             }
+            (122 | 123, _, _) if self.sig.stage == 0 => self.pixel_quad(op, name, args)?,
             (110..=121 | 135 | 136, _, _) => {
                 if self.sig.stage == 0 {
                     self.pixel_wave(op, name, args)?

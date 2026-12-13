@@ -1689,8 +1689,9 @@ impl Shader {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn requires_quad_for_subroutines(&self) -> bool {
-        !self.program.subroutines.is_empty() && self.software_fragment_needs_quad()
+    pub(crate) fn requires_software_quad(&self) -> bool {
+        self.program.pixel_quad_reads
+            || (!self.program.subroutines.is_empty() && self.software_fragment_needs_quad())
     }
 
     pub(crate) fn pulls_interpolation(&self) -> bool {

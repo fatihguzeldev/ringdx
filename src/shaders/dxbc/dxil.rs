@@ -148,6 +148,21 @@ mod tests {
     }
 
     #[test]
+    fn pixel_quad_reads_use_the_software_quad_without_native_waves() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{BindingModel, Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("quad.ps")).unwrap();
+        assert!(Shader::parse(&tokens, ShaderStage::Pixel).is_err());
+        let pixel =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        assert!(pixel.software_fragment_needs_quad());
+        assert!(!pixel.uses_pixel_waves());
+        validate(&pixel.software_fragment_source().unwrap());
+    }
+
+    #[test]
     fn pixel_waves_are_linked_only_and_require_native_subgroups() {
         use crate::shaders::{
             ShaderStage,

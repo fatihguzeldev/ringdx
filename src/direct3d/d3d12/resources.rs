@@ -83,7 +83,9 @@ impl BufferHeap {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.0.tiles.pool(self.size().into(), self.residency()?)
+        self.0
+            .tiles
+            .pool(self.size().into(), self.residency()?, self.0.flags)
     }
 
     fn place(
@@ -293,10 +295,14 @@ impl Device {
         initial: ResourceState,
         allow_uav: bool,
     ) -> Result<Buffer> {
-        use crate::graphics::tiled::{TileLayout, TileMemory};
+        use crate::graphics::tiled::{TileClass, TileLayout, TileMemory};
         self.validate_buffer_size(size)?;
         let layout = TileLayout::buffer(size).ok_or(Error::INVALID_ARGUMENT)?;
-        let memory = BufferMemory::with_tiled_resource(size, TileMemory::reserved(layout), true);
+        let memory = BufferMemory::with_tiled_resource(
+            size,
+            TileMemory::reserved(layout, TileClass::Buffer),
+            true,
+        );
         self.bind_memory(memory, initial, allow_uav)
     }
 

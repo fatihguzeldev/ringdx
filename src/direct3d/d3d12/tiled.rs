@@ -3,7 +3,7 @@
 mod transfer;
 use super::{Buffer, BufferHeap, CommandQueue, Error, Result, Texture, TextureHeap};
 use crate::graphics::tiled::{
-    TileCoordinate, TileIndices, TileLayout, TileMemory, TilePool, TileRange, TileRegion,
+    TileCoordinate, TileIndices, TileLayout, TileMemory, TilePool, TileRange, TileRegion, TileUsage,
 };
 use std::cell::RefCell;
 pub(super) use transfer::Transfer;
@@ -16,13 +16,19 @@ impl HeapTiles {
         &self,
         bytes: u64,
         lease: &std::rc::Rc<crate::graphics::AllocationCharge>,
+        flags: u32,
     ) -> Result<TilePool> {
         let mut pool = self.0.borrow_mut();
         if let Some(pool) = &*pool {
             return Ok(pool.clone());
         }
-        let created =
-            TilePool::with_lease(bytes, Some(lease.clone())).ok_or(Error::INVALID_ARGUMENT)?;
+        let usage = TileUsage {
+            buffers: flags & 4 == 0,
+            textures: flags & 0x80 == 0,
+            attachments: flags & 0x40 == 0,
+        };
+        let created = TilePool::with_lease(bytes, Some(lease.clone()), usage)
+            .ok_or(Error::INVALID_ARGUMENT)?;
         *pool = Some(created.clone());
         Ok(created)
     }
@@ -134,17 +140,13 @@ impl CommandQueue {
                     .ok_or(Error::INVALID_ARGUMENT)?,
             );
         }
-        let pool = match (resource, heap) {
-            (_, None) => None,
-            (Reserved::Buffer(_), Some(TileHeap::Buffers(heap))) => {
-                Some(heap.tile_pool(self.device())?)
-            }
-            (Reserved::Texture(texture), Some(TileHeap::Textures(heap))) => {
-                Some(heap.tile_pool(self.device(), texture.flags())?)
-            }
-            _ => return Err(Error::INVALID_ARGUMENT),
+        let pool = match heap {
+            None => None,
+            Some(TileHeap::Buffers(heap)) => Some(heap.tile_pool(self.device())?),
+            Some(TileHeap::Textures(heap)) => Some(heap.tile_pool(self.device())?),
         };
-        TileMemory::validate_update(pool.as_ref(), &indices, &ranges)
+        memory
+            .validate_update(pool.as_ref(), &indices, &ranges)
             .map_err(|_| Error::INVALID_ARGUMENT)?;
         self.enqueue_mapping(Mapping::Update {
             resource: memory.clone(),

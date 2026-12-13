@@ -239,6 +239,64 @@ fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
 }
 
 #[test]
+fn mixed_heap_mapping_copy_checks_the_physical_class_before_publishing_any_page() {
+    let (mut gpu, device, _) = setup();
+    let queue = device.create_command_queue(QueueType::Copy, 0, 0).unwrap();
+    let source = device
+        .create_reserved_buffer(2 * PAGE, S::COMMON, false)
+        .unwrap();
+    let texture = device
+        .create_reserved_texture_2d([256, 128], PixelFormat::Abgr8888, 0, S::COMMON)
+        .unwrap();
+    let src = Reserved::Buffer(&source);
+    let dst = Reserved::Texture(&texture);
+    let shared = device.create_buffer_heap(HeapType::Default, PAGE).unwrap();
+    let buffers = device
+        .create_buffer_heap_with_flags(HeapType::Default, PAGE, 0xc0)
+        .unwrap();
+    let map = |resource, x, heap| {
+        queue.update_tile_mappings(
+            resource,
+            &[(at(x), span(1))],
+            Some(TileHeap::Buffers(heap)),
+            vec![TileRange {
+                count: 1,
+                kind: Kind::Reuse { tile: 0 },
+            }],
+        )
+    };
+    assert_eq!(map(dst, 0, &buffers), Err(Error::INVALID_ARGUMENT));
+    map(src, 0, &shared).unwrap();
+    map(src, 1, &buffers).unwrap();
+    queue
+        .copy_tile_mappings(dst, at(0), src, at(0), span(2))
+        .unwrap();
+    assert_eq!(device.submit(&mut gpu), Err(Error::INVALID_CALL));
+    let page = |index| {
+        texture
+            .color
+            .image
+            .tiled_resource()
+            .unwrap()
+            .memory
+            .accesses(index)
+            .into_iter()
+            .next()
+            .unwrap()
+            .memory
+            .map(|m| m.id())
+    };
+    assert_eq!([page(0), page(1)], [None, None]);
+    queue
+        .copy_tile_mappings(dst, at(0), src, at(0), span(1))
+        .unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert!(page(0).is_some());
+    assert_eq!(page(0), page_ids(&source)[0]);
+    assert_eq!(page(1), None);
+}
+
+#[test]
 fn copy_tiles_uses_mappings_at_execution_and_validates_before_the_first_transfer() {
     let (mut gpu, device, alloc) = setup();
     let queue = device

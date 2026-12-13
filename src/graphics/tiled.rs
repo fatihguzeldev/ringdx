@@ -5,7 +5,7 @@ mod mapping;
 mod plane;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use mapping::TileAccesses;
-pub(crate) use mapping::{TileBindings, TileMemory, TilePool};
+pub(crate) use mapping::{TileBindings, TileClass, TileMemory, TilePool, TileUsage};
 pub use mapping::{TileRange, TileRangeKind};
 
 pub const TILE_BYTES: u32 = 64 * 1024;

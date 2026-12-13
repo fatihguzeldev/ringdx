@@ -129,7 +129,7 @@ impl Device {
     ) -> Result<Texture> {
         use crate::graphics::{
             modern::TextureDimension,
-            tiled::{TileLayout, TileMemory},
+            tiled::{TileClass, TileLayout, TileMemory},
         };
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
         let storage = if flags & 2 != 0 {
@@ -153,7 +153,12 @@ impl Device {
             samples,
         )
         .ok_or(Error::UNSUPPORTED)?;
-        let memory = TileMemory::reserved(layout);
+        let class = if flags & 3 == 0 {
+            TileClass::Texture
+        } else {
+            TileClass::Attachment
+        };
+        let memory = TileMemory::reserved(layout, class);
         self.allocate_texture(
             shape,
             samples,

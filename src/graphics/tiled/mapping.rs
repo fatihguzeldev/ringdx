@@ -26,10 +26,24 @@ pub struct TileRange {
 #[derive(Clone)]
 pub(crate) struct TilePool(Rc<Pool>);
 
+#[derive(Clone, Copy)]
+pub(crate) enum TileClass {
+    Buffer,
+    Texture,
+    Attachment,
+}
+
+pub(crate) struct TileUsage {
+    pub buffers: bool,
+    pub textures: bool,
+    pub attachments: bool,
+}
+
 /// Reserved-resource pages keep the heap's existing allocation alive without
 /// retaining its public views or charging the page a second time.
 struct Pool {
     lease: Option<Rc<crate::graphics::AllocationCharge>>,
+    usage: TileUsage,
     capacity: Cell<u32>,
     revision: Rc<Cell<u64>>,
     pages: RefCell<HashMap<u32, PoolSlot>>,
@@ -42,20 +56,38 @@ enum PoolSlot {
 
 impl TilePool {
     pub(crate) fn new(bytes: u64) -> Option<Self> {
-        Self::with_lease(bytes, None)
+        Self::with_lease(
+            bytes,
+            None,
+            TileUsage {
+                buffers: true,
+                textures: true,
+                attachments: true,
+            },
+        )
     }
 
     pub(crate) fn with_lease(
         bytes: u64,
         lease: Option<Rc<crate::graphics::AllocationCharge>>,
+        usage: TileUsage,
     ) -> Option<Self> {
         let capacity = pages_for_bytes(bytes)?;
         Some(Self(Rc::new(Pool {
             capacity: Cell::new(capacity),
             lease,
+            usage,
             revision: Rc::default(),
             pages: RefCell::default(),
         })))
+    }
+
+    fn allows(&self, class: TileClass) -> bool {
+        match class {
+            TileClass::Buffer => self.0.usage.buffers,
+            TileClass::Texture => self.0.usage.textures,
+            TileClass::Attachment => self.0.usage.attachments,
+        }
     }
 
     pub(crate) fn has_bindings(&self) -> bool {
@@ -419,7 +451,7 @@ struct Resource {
 struct Mappings {
     // D3D11 changes the pool for the entire resource. D3D12 reserves an
     // address space whose pages may come from independent heaps.
-    independent: bool,
+    reserved: Option<TileClass>,
     pins: Option<TileBindings>,
     revision: u64,
     pool: Option<PoolBinding>,
@@ -455,11 +487,11 @@ impl TileMemory {
         }))
     }
 
-    pub(crate) fn reserved(layout: TileLayout) -> Self {
+    pub(crate) fn reserved(layout: TileLayout, class: TileClass) -> Self {
         Self(Rc::new(Resource {
             layout,
             mappings: RefCell::new(Mappings {
-                independent: true,
+                reserved: Some(class),
                 ..Default::default()
             }),
         }))
@@ -467,7 +499,7 @@ impl TileMemory {
 
     pub(crate) fn pin(&self) -> Result<Option<TileBindings>, RenderError> {
         let mut mappings = self.0.mappings.borrow_mut();
-        if !mappings.independent || mappings.pages.is_empty() {
+        if mappings.reserved.is_none() || mappings.pages.is_empty() {
             return Ok(None);
         }
         if let Some(pins) = &mappings.pins {
@@ -607,10 +639,16 @@ impl TileMemory {
     }
 
     pub(crate) fn validate_update(
+        &self,
         pool: Option<&TilePool>,
         regions: &[TileIndices],
         ranges: &[TileRange],
     ) -> Result<(), RenderError> {
+        if let (Some(class), Some(pool)) = (self.0.mappings.borrow().reserved, pool)
+            && !pool.allows(class)
+        {
+            return Err(RenderError::InvalidCall);
+        }
         let total = regions
             .iter()
             .try_fold(0u32, |count, region| count.checked_add(region.len() as u32));
@@ -640,7 +678,7 @@ impl TileMemory {
         ranges: &[TileRange],
         predicate: Option<&Predicate>,
     ) -> Result<(), RenderError> {
-        Self::validate_update(pool, &regions, ranges)?;
+        self.validate_update(pool, &regions, ranges)?;
         let mut updates = HashMap::new();
         let mut tiles = regions.into_iter().flatten();
         let mapped = self.0.mappings.borrow();
@@ -754,7 +792,7 @@ impl Mappings {
     ) -> Result<(), RenderError> {
         let single_pool =
             self.pages.is_empty() || PoolBinding::same_selection(self.pool.as_ref(), pool.as_ref());
-        if !self.independent && !single_pool {
+        if self.reserved.is_none() && !single_pool {
             let distinct_fixed_pools = matches!(
                 (&self.pool, &pool),
                 (Some(PoolBinding::Value(_)), Some(PoolBinding::Value(_)))
@@ -772,8 +810,19 @@ impl Mappings {
                 });
             }
         }
+        // Copies can cross heap classes and may contain pages from several
+        // pools. Validate every physical source before publishing any change.
+        let mut added = 0;
+        for address in updates.values().flatten() {
+            if let Some(class) = self.reserved
+                && !matches!(address, Address::Value(page) if page.pool.allows(class))
+            {
+                return Err(RenderError::InvalidCall);
+            }
+            added += 1;
+        }
         self.pages
-            .try_reserve(updates.values().filter(|page| page.is_some()).count())
+            .try_reserve(added)
             .map_err(|_| RenderError::OutOfMemory)?;
         let mut changed = false;
         for (tile, page) in updates {
@@ -794,7 +843,7 @@ impl Mappings {
         }
         // A single heap revision can validate cached bindings only while all
         // pages agree. Mixed heaps fall back to uncached bindings.
-        self.pool = if self.independent {
+        self.pool = if self.reserved.is_some() {
             if self.pages.is_empty() || !single_pool {
                 None
             } else {

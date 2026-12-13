@@ -105,16 +105,14 @@ impl TextureHeap {
     pub(in crate::direct3d::d3d12) fn tile_pool(
         &self,
         device: &Device,
-        flags: u32,
     ) -> Result<crate::graphics::tiled::TilePool> {
-        let denied = if flags & 3 != 0 { 0x40 } else { 0x80 };
-        if !self.device.same_device(device.dxgi_device()) || self.flags & denied != 0 {
+        if !self.device.same_device(device.dxgi_device()) {
             return Err(Error::INVALID_ARGUMENT);
         }
         if !self.registry.borrow().is_empty() {
             return Err(Error::UNSUPPORTED);
         }
-        self.tiles.pool(self.size, &self.charge)
+        self.tiles.pool(self.size, &self.charge, self.flags)
     }
 
     /// Place a single-sample Texture2D with one mip, using the heap's category.

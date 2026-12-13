@@ -1,6 +1,6 @@
 //! Batched region copies can run in any order. A destination must be
 //! disjoint from every other read and write in the call.
-use super::{Buffer, CommandList, Error, Result};
+use super::{Buffer, CommandList, Error, QueueType, Result};
 
 pub(crate) struct BufferRegion {
     pub destination: (Buffer, u32),
@@ -9,6 +9,19 @@ pub(crate) struct BufferRegion {
 }
 
 impl CommandList {
+    // Queue and pass restrictions apply even to zero-sized operations.
+    pub(crate) fn validate_batch(&self, copy: bool) -> Result<()> {
+        if self.pass.is_some()
+            || self.edges.waiting()
+            || self.kind() == QueueType::Bundle
+            || self.kind() == QueueType::Copy && !copy
+        {
+            Err(Error::INVALID_ARGUMENT)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) fn copy_buffer_regions(&mut self, regions: &[BufferRegion]) -> Result<()> {
         let mut spans = Vec::new();
         spans

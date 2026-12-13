@@ -34,9 +34,7 @@ pub(in crate::direct3d::d3d12) struct TextureFill {
 
 impl CommandList {
     pub(crate) fn clear_texture_subresources(&mut self, clears: Vec<TextureClear>) -> Result<()> {
-        if !matches!(self.kind(), QueueType::Direct | QueueType::Compute) || self.pass.is_some() {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        self.validate_batch(false)?;
         for clear in clears {
             let TextureClear {
                 texture,

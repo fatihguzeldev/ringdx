@@ -1,7 +1,7 @@
 //! Agility 620 pattern writes are copy destinations. Raw values repeat in
 //! address order. Formatted values use the corresponding component encoding.
 mod texture;
-use super::{Buffer, Command, CommandList, Error, QueueType, ResourceState, Result};
+use super::{Buffer, Command, CommandList, Error, ResourceState, Result};
 use crate::{
     direct3d::d3d12::state::GroupStates,
     graphics::{BlitCompletion, Renderer, TypedFormat, modern::Predicate},
@@ -150,9 +150,7 @@ pub(in crate::direct3d::d3d12) struct BufferFill {
 
 impl CommandList {
     pub(crate) fn fill_buffers(&mut self, fills: Vec<Fill>) -> Result<()> {
-        if !matches!(self.kind(), QueueType::Direct | QueueType::Compute) || self.pass.is_some() {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        self.validate_batch(false)?;
         for Fill {
             buffer,
             offset,

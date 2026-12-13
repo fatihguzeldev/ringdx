@@ -79,7 +79,7 @@ impl Process {
             1 => ResolveMode::Min,
             2 => ResolveMode::Max,
             3 => ResolveMode::Average,
-            4 | 5 if a.u32(7) == 62 => {
+            4 | 5 if slot == 64 && a.u32(7) == 62 => {
                 let encode = a.u32(8) == 4;
                 let (opaque, bytes) = if encode { (0, 4) } else { (4, 0) };
                 let Object::Feedback(map) =

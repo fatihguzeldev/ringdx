@@ -25,6 +25,9 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<()> {
         let n = a.u32(0);
+        if n == 0 || slot <= 90 {
+            list.validate_batch(slot <= 90)?;
+        }
         if n == 0 {
             return Ok(());
         }

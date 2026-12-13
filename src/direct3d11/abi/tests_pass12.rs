@@ -1035,3 +1035,68 @@ fn integer_clear_data_truncates_then_sign_extends_narrow_target_channels() {
         );
     }
 }
+
+#[test]
+fn async_region_resolve_excludes_sampler_feedback_modes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let iid = f.host.store(96, &Interface::Device12_8.iid());
+        let out = f.host.base + 64;
+        f.call(f.device, 0, &[iid, out]).unwrap();
+        f.device = memory::pointer(&f.host, out).unwrap();
+        let heap = f.words(160, &[1]);
+        let desc = f.words(
+            192,
+            &[3, 0, 0, 0, 16, 0, 16, 0x10001, 189, 1, 0, 0, 4, 4, 4, 1],
+        );
+        let map = f.make(Interface::Resource12_2, 69, &[heap, 0, desc, 8, 0, 0]);
+        let bytes = f.texture(62, 1, 0, 0x800);
+        let all = u64::from(u32::MAX);
+        for (dest, source, mode) in [(map, bytes, 4), (bytes, map, 5)] {
+            for slot in [64, 92] {
+                let list = bound_list(&mut f, 0);
+                f.call(list, slot, &[dest, all, 0, 0, source, all, 0, 62, mode])
+                    .unwrap();
+                assert_eq!(
+                    f.call(list, 9, &[]),
+                    if slot == 64 {
+                        Ok(0)
+                    } else {
+                        Err(Error::INVALID_ARGUMENT)
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_async_batches_still_respect_recording_scope() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        for (slot, n) in [(88, 6), (89, 2), (90, 3), (96, 2), (97, 2)] {
+            for kind in [0, 1, 2, 3] {
+                let list = bound_list(&mut f, kind);
+                f.call(list, slot, &[0; 6][..n]).unwrap();
+                let valid = kind != 1 && !(kind == 3 && slot >= 96);
+                assert_eq!(
+                    f.call(list, 9, &[]),
+                    if valid {
+                        Ok(0)
+                    } else {
+                        Err(Error::INVALID_ARGUMENT)
+                    }
+                );
+            }
+            let list = bound_list(&mut f, 0);
+            let target = f.texture(28, 1, 1, 4);
+            let rtv = f.descriptor(target, 2);
+            let color = f.ptr(320, rtv);
+            f.words(320 + f.width, &[1, 0, 0, 0, 0, 0, 1]);
+            f.call(list, 68, &[1, color, 0, 0]).unwrap();
+            f.call(list, slot, &[0; 6][..n]).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            assert_eq!(f.call(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
+    }
+}

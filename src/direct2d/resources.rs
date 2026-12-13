@@ -219,11 +219,27 @@ struct Storage {
 #[derive(Clone)]
 pub struct Bitmap(Rc<Storage>);
 impl Bitmap {
+    pub(crate) const TARGET: u32 = 1;
+    pub(crate) const CANNOT_DRAW: u32 = 2;
+    pub(crate) const CPU_READ: u32 = 4;
+    const READBACK: u32 = Self::CPU_READ | Self::CANNOT_DRAW;
+
+    pub(crate) fn readback(&self) -> Result<ReadbackBitmap> {
+        if self.options() != Self::READBACK {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(ReadbackBitmap(self.clone()))
+    }
     pub(crate) fn with_properties(
         mut self,
         options: u32,
         color: Option<ColorContext>,
     ) -> Result<Self> {
+        if options & Self::CPU_READ != 0
+            && (options != Self::READBACK || !matches!(self.0.backing, Backing::Image(_)))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if let Some(c) = &color {
             self.device().validate(c.device())?;
         }
@@ -351,7 +367,12 @@ impl Bitmap {
         src: [u32; 4],
     ) -> Result<()> {
         let rect = self.copy_region(renderer, dst, source, src)?;
-        source.readable()?;
+        // A mapped readback cannot participate in either side of a copy.
+        if source.options() == Self::READBACK {
+            source.writable()?;
+        } else {
+            source.readable()?;
+        }
         self.copy_pixels(renderer, dst, source, rect)
     }
     pub fn copy_from_render_target(
@@ -438,8 +459,9 @@ impl Device {
         alpha: AlphaMode,
         dpi: Point,
     ) -> Result<ReadbackBitmap> {
-        self.create_bitmap(size, format, alpha, dpi, None)
-            .map(ReadbackBitmap)
+        self.create_bitmap(size, format, alpha, dpi, None)?
+            .with_properties(Bitmap::READBACK, None)?
+            .readback()
     }
 }
 impl ReadbackBitmap {

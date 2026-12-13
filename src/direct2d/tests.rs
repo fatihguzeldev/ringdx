@@ -404,8 +404,39 @@ fn readback_is_exclusive_until_unmapped_and_owns_its_storage() {
             [96.; 2],
         )
         .unwrap();
+    let bitmap = d
+        .create_bitmap(
+            [4, 2],
+            PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    assert!(matches!(bitmap.readback(), Err(Error::INVALID_ARGUMENT)));
+    let backing = d
+        .create_bitmap(
+            [4, 2],
+            PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap()
+        .with_properties(Bitmap::CPU_READ | Bitmap::CANNOT_DRAW, None)
+        .unwrap();
+    let grant = ready(backing.readback().unwrap().map_read(&mut gpu)).unwrap();
+    assert_eq!(
+        bitmap.copy_from_bitmap(&mut gpu, [0; 2], &backing, [0, 0, 4, 2]),
+        Err(Error::WRONG_STATE)
+    );
+    grant.unmap();
     let alias = staging.clone();
     let map = ready(staging.map_read(&mut gpu)).unwrap();
+    assert_eq!(
+        staging.copy_from_bitmap(&mut gpu, [0; 2], &bitmap, [0, 0, 4, 2]),
+        Err(Error::WRONG_STATE)
+    );
     assert_eq!(map.pitch(), 16);
     assert!(matches!(
         ready(alias.map_read(&mut gpu)),

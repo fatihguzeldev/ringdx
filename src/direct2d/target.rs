@@ -307,7 +307,7 @@ impl RenderTarget {
             None,
         )?;
         self.device()
-            .create_render_target(&bitmap.with_properties(1, None)?)
+            .create_render_target(&bitmap.with_properties(Bitmap::TARGET, None)?)
     }
     pub(super) fn unit_scale(&self) -> Matrix {
         match self.state.units {

@@ -205,3 +205,61 @@ fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
     drop(image);
     assert_eq!(usage(&device), 0);
 }
+
+#[test]
+fn copy_tiles_uses_mappings_at_execution_and_validates_before_the_first_transfer() {
+    let (mut gpu, device, alloc) = setup();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let buffer = device
+        .create_reserved_buffer(PAGE * 2, S::COPY_DEST, false)
+        .unwrap();
+    let reserved = Reserved::Buffer(&buffer);
+    let upload = device
+        .create_buffer(HeapType::Upload, PAGE * 2, S::GENERIC_READ)
+        .unwrap();
+    let readback = device
+        .create_buffer(HeapType::Readback, PAGE * 2, S::COPY_DEST)
+        .unwrap();
+    let heap = device.create_buffer_heap(HeapType::Default, PAGE).unwrap();
+    let mut list = device.create_command_list(0, &alloc).unwrap();
+    list.copy_tiles(reserved, at(0), span(2), &upload, 0, true);
+    list.transition_buffer(&buffer, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    list.copy_tiles(reserved, at(0), span(2), &readback, 0, false);
+    list.close().unwrap();
+    queue
+        .update_tile_mappings(
+            reserved,
+            &[(at(1), span(1))],
+            Some(TileHeap::Buffers(&heap)),
+            vec![TileRange {
+                count: 1,
+                kind: Kind::Sequential { first_tile: 0 },
+            }],
+        )
+        .unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    device.submit(&mut gpu).unwrap();
+    let physical = page_ids(&buffer)[1].unwrap();
+    assert_eq!(gpu.copies.len(), 3);
+    assert_eq!(
+        gpu.copies[0],
+        (upload.memory().id(), PAGE, physical, 0, PAGE)
+    );
+    assert_ne!(gpu.copies[1].0, physical);
+    assert_eq!(
+        gpu.copies[2],
+        (physical, 0, readback.memory().id(), PAGE, PAGE)
+    );
+    let mut invalid = device.create_command_list(0, &alloc).unwrap();
+    invalid.copy_tiles(reserved, at(0), span(1), &upload, 1, true);
+    assert_eq!(invalid.close(), Err(Error::INVALID_ARGUMENT));
+    let mut invalid = device.create_command_list(0, &alloc).unwrap();
+    invalid.copy_tiles(reserved, at(0), span(1), &upload, 0, true);
+    invalid.copy_tiles(reserved, at(0), span(1), &upload, 0, false);
+    invalid.close().unwrap();
+    queue.execute_command_lists(&[&invalid]).unwrap();
+    assert_eq!(device.submit(&mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(gpu.copies.len(), 3);
+}

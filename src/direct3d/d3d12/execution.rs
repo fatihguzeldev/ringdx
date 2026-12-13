@@ -223,6 +223,7 @@ impl Command {
                 states.access(&dst.tracking, S::RESOLVE_DEST)
             }
             Self::TextureCopy(copy) => copy.preflight(states),
+            Self::CopyTiles(copy) => copy.preflight(states),
             Self::Copy {
                 source,
                 source_offset,
@@ -306,6 +307,9 @@ impl Command {
                 } else {
                     renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?;
                 }
+            }
+            Self::CopyTiles(copy) => {
+                copy.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
             }
             Self::TextureCopy(copy) => {
                 copy.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?

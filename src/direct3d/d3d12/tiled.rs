@@ -1,10 +1,12 @@
 //! Reserved resources keep the virtual layout, while queue records and page
 //! bindings retain the physical heap. No record holds a Device or CommandQueue.
-use super::{Buffer, BufferHeap, CommandQueue, Device, Error, Result, Texture, TextureHeap};
+mod transfer;
+use super::{Buffer, BufferHeap, CommandQueue, Error, Result, Texture, TextureHeap};
 use crate::graphics::tiled::{
     TileCoordinate, TileIndices, TileLayout, TileLease, TileMemory, TilePool, TileRange, TileRegion,
 };
 use std::cell::RefCell;
+pub(super) use transfer::Transfer;
 
 #[derive(Default)]
 pub(super) struct HeapTiles(RefCell<Option<TilePool>>);
@@ -54,13 +56,13 @@ impl<'a> Reserved<'a> {
     pub fn layout(self) -> Result<&'a TileLayout> {
         Ok(self.memory()?.layout())
     }
-    fn checked(self, device: &Device) -> Result<&'a TileMemory> {
+    fn checked(self, device: &crate::dxgi::Device) -> Result<&'a TileMemory> {
         device.check_live()?;
         let owner = match self {
             Self::Buffer(b) => b.device(),
             Self::Texture(t) => &t.color.device,
         };
-        if !owner.same_device(device.dxgi_device()) {
+        if !owner.same_device(device) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.memory()
@@ -114,7 +116,7 @@ impl CommandQueue {
         heap: Option<TileHeap<'_>>,
         ranges: Vec<TileRange>,
     ) -> Result<()> {
-        let memory = resource.checked(self.device())?;
+        let memory = resource.checked(self.device().dxgi_device())?;
         let mut indices = Vec::new();
         indices
             .try_reserve_exact(regions.len())
@@ -155,8 +157,8 @@ impl CommandQueue {
         from: TileCoordinate,
         region: TileRegion,
     ) -> Result<()> {
-        let destination = destination.checked(self.device())?;
-        let source = source.checked(self.device())?;
+        let destination = destination.checked(self.device().dxgi_device())?;
+        let source = source.checked(self.device().dxgi_device())?;
         let to = destination
             .layout()
             .region(to, region, true)

@@ -115,6 +115,7 @@ pub(super) enum Command {
     Alias(Option<Resource>, Option<Resource>),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),
+    CopyTiles(Box<super::tiled::Transfer>),
     Copy {
         source: Buffer,
         source_offset: u32,

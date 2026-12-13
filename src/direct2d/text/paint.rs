@@ -38,7 +38,9 @@ fn bounds(face: &FontFace, nodes: &[Paint], m: Matrix) -> Result<Option<Rect>> {
             Paint::ClipBox(rect, _) => Some(m.bounds(*rect)),
             Paint::ClipGlyph(id, _) => Some(outline(face, *id, m)?.bounds().map(|n| n as f32)),
             Paint::Transform(t, children) => bounds(face, children, Matrix(*t).then(m))?,
-            Paint::Layer(_, children) => bounds(face, children, m)?,
+            Paint::Layer(_, children) | Paint::ColorGlyph(_, children) => {
+                bounds(face, children, m)?
+            }
             // A top-level unbounded paint has no finite bitmap representation.
             _ => return Err(Error::UNSUPPORTED),
         };
@@ -79,7 +81,9 @@ fn scratch_stride(nodes: &[Paint]) -> usize {
     nodes
         .iter()
         .map(|node| match node {
-            Paint::Transform(_, children) => scratch_stride(children),
+            Paint::Transform(_, children) | Paint::ColorGlyph(_, children) => {
+                scratch_stride(children)
+            }
             Paint::Layer(_, children) => size_of::<Color>() + scratch_stride(children),
             Paint::ClipBox(_, children) | Paint::ClipGlyph(_, children) => {
                 1 + scratch_stride(children)
@@ -119,7 +123,7 @@ impl Surface<'_> {
         for node in nodes {
             // Charge total work independently from peak live bytes.
             let work = match node {
-                Paint::Transform(..) => 0,
+                Paint::Transform(..) | Paint::ColorGlyph(..) => 0,
                 Paint::ClipBox(..) | Paint::ClipGlyph(..) => 2,
                 Paint::Layer(..) => 16,
                 _ => 1,
@@ -129,6 +133,7 @@ impl Surface<'_> {
                 .checked_sub(dst.len() * work)
                 .ok_or(Error::OUT_OF_MEMORY)?;
             match node {
+                Paint::ColorGlyph(_, children) => self.draw(children, m, coverage, dst)?,
                 Paint::Transform(t, children) => {
                     self.draw(children, Matrix(*t).then(m), coverage, dst)?
                 }

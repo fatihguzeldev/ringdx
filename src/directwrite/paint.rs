@@ -5,7 +5,7 @@ use read_fonts::types::{BoundingBox, Point};
 pub use skrifa::color::{ColorStop, CompositeMode, Extend};
 use skrifa::{
     GlyphId, MetadataProvider,
-    color::{Brush, ColorGlyphFormat, ColorPainter, Transform},
+    color::{Brush, ColorGlyphFormat, ColorPainter, PaintCachedColorGlyph, PaintError, Transform},
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -19,6 +19,7 @@ pub enum Gradient {
 #[derive(Debug)]
 pub enum Paint {
     Transform([f32; 6], Box<[Paint]>),
+    ColorGlyph(u16, Box<[Paint]>),
     ClipGlyph(u16, Box<[Paint]>),
     ClipBox([f32; 4], Box<[Paint]>),
     Layer(CompositeMode, Box<[Paint]>),
@@ -43,13 +44,13 @@ pub(super) struct Cache {
 enum Group {
     Transform([f32; 6]),
     Glyph(u16),
+    ColorGlyph(u16),
     Rect([f32; 4]),
     Layer(CompositeMode),
 }
 
-#[derive(Default)]
-struct Recorder {
-    glyph_count: u32,
+struct Recorder<'a> {
+    face: &'a FontFace,
     palette_len: usize,
     items: Vec<Paint>,
     stack: Vec<(Group, Vec<Paint>)>,
@@ -57,7 +58,18 @@ struct Recorder {
     error: Option<Error>,
 }
 
-impl Recorder {
+impl<'a> Recorder<'a> {
+    fn new(face: &'a FontFace) -> Self {
+        Self {
+            face,
+            palette_len: face.palette_entry_count() as usize,
+            items: Vec::new(),
+            stack: Vec::new(),
+            weight: 0,
+            error: None,
+        }
+    }
+
     fn charge(&mut self, n: usize) -> bool {
         if self.error.is_some() {
             return false;
@@ -91,6 +103,7 @@ impl Recorder {
         self.items.push(match group {
             Group::Transform(t) => Paint::Transform(t, children),
             Group::Glyph(id) => Paint::ClipGlyph(id, children),
+            Group::ColorGlyph(id) => Paint::ColorGlyph(id, children),
             Group::Rect(rect) => Paint::ClipBox(rect, children),
             Group::Layer(op) => Paint::Layer(op, children),
         });
@@ -120,7 +133,38 @@ impl Recorder {
     }
 }
 
-impl ColorPainter for Recorder {
+impl ColorPainter for Recorder<'_> {
+    fn paint_cached_color_glyph(
+        &mut self,
+        glyph: GlyphId,
+    ) -> std::result::Result<PaintCachedColorGlyph, PaintError> {
+        // The default traversal inlines referenced glyphs, losing their ID and
+        // clip boundary. Keep both on the same bounded stack as their caller.
+        let face = self.face;
+        let id = glyph.to_u32();
+        if id >= face.metrics().glyph_count {
+            return Err(PaintError::GlyphNotFound(glyph));
+        }
+        if self
+            .stack
+            .iter()
+            .any(|(g, _)| matches!(g, Group::ColorGlyph(other) if u32::from(*other) == id))
+        {
+            return Err(PaintError::PaintCycleDetected);
+        }
+        self.push(Group::ColorGlyph(id as u16));
+        if self.error.is_some() {
+            return Err(PaintError::DepthLimitExceeded);
+        }
+        face.font_ref()
+            .color_glyphs()
+            .get_with_format(glyph, ColorGlyphFormat::ColrV1)
+            .ok_or(PaintError::GlyphNotFound(glyph))?
+            .paint(face.location(), self)?;
+        self.pop();
+        Ok(PaintCachedColorGlyph::Ok)
+    }
+
     fn push_transform(&mut self, t: Transform) {
         let matrix = [t.xx, t.yx, t.xy, t.yy, t.dx, t.dy];
         if !matrix.into_iter().all(f32::is_finite) {
@@ -132,7 +176,7 @@ impl ColorPainter for Recorder {
         self.pop();
     }
     fn push_clip_glyph(&mut self, glyph: GlyphId) {
-        if glyph.to_u32() >= self.glyph_count {
+        if glyph.to_u32() >= self.face.metrics().glyph_count {
             self.error = Some(Error::FILE_FORMAT);
         }
         self.push(Group::Glyph(glyph.to_u32() as u16));
@@ -222,11 +266,7 @@ impl FontFace {
         let glyph = font
             .color_glyphs()
             .get_with_format(GlyphId::new(id.into()), ColorGlyphFormat::ColrV1);
-        let mut recorder = Recorder {
-            glyph_count: self.metrics().glyph_count,
-            palette_len: self.palette_entry_count() as usize,
-            ..Default::default()
-        };
+        let mut recorder = Recorder::new(self);
         let tree: Option<Rc<[Paint]>> = if let Some(glyph) = glyph {
             glyph
                 .paint(self.location(), &mut recorder)
@@ -270,9 +310,10 @@ fn paint_tree_holds_ordered_color_records_at_the_face_instance() {
 
 #[test]
 fn malformed_clips_and_palette_indices_fail_before_capture() {
+    let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
     for bounds in [[f32::NAN, 0., 1., 1.], [1., 0., 0., 1.], [0., 1., 1., 0.]] {
         let [x_min, y_min, x_max, y_max] = bounds;
-        let mut recorder = Recorder::default();
+        let mut recorder = Recorder::new(&face);
         recorder.push_clip_box(BoundingBox {
             x_min,
             y_min,
@@ -282,16 +323,15 @@ fn malformed_clips_and_palette_indices_fail_before_capture() {
         assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
         assert!(recorder.stack.is_empty());
     }
-    let mut recorder = Recorder {
-        palette_len: 1,
-        ..Default::default()
-    };
+    let mut recorder = Recorder::new(&face);
+    recorder.palette_len = 1;
     recorder.fill(Brush::Solid {
         palette_index: 1,
         alpha: 1.,
     });
     assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::new(&face);
+    recorder.palette_len = 0;
     recorder.gradient(
         Gradient::Linear([0., 0.], [1., 0.]),
         &[ColorStop {
@@ -303,4 +343,27 @@ fn malformed_clips_and_palette_indices_fail_before_capture() {
     );
     assert_eq!(recorder.error, Some(Error::FILE_FORMAT));
     assert!(recorder.items.is_empty());
+}
+
+#[test]
+fn nested_color_glyphs_preserve_their_reference_and_share_the_cycle_guard() {
+    fn referenced(nodes: &[Paint]) -> bool {
+        nodes.iter().any(|node| match node {
+            Paint::ColorGlyph(_, children) => matches!(children.as_ref(), [Paint::ClipBox(..)]),
+            Paint::Transform(_, children)
+            | Paint::ClipBox(_, children)
+            | Paint::ClipGlyph(_, children)
+            | Paint::Layer(_, children) => referenced(children),
+            _ => false,
+        })
+    }
+    let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+    let tree = face.paint_tree(180).unwrap().unwrap();
+    assert!(referenced(&tree));
+    let mut recorder = Recorder::new(&face);
+    recorder.push(Group::ColorGlyph(180));
+    assert!(matches!(
+        recorder.paint_cached_color_glyph(GlyphId::new(180)),
+        Err(PaintError::PaintCycleDetected)
+    ));
 }

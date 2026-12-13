@@ -1,5 +1,5 @@
 use super::{Result, ShaderError, bitcode::Record, metadata::string};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Value {
@@ -142,6 +142,7 @@ pub(super) struct Values {
     types: Vec<(u32, u64)>,
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
+    feedback: BTreeSet<usize>,
 }
 
 impl Values {
@@ -151,6 +152,8 @@ impl Values {
         let mut types = vec![];
         let mut ty = (0, 0);
         let mut version = false;
+        let mut feedback = BTreeSet::new();
+        let mut results = 0usize;
         let mut entry = false;
         for r in records {
             let bad = || invalid(r.offset);
@@ -175,6 +178,7 @@ impl Values {
                 (17, 1 | 19, _) => {}
                 (17, 7, &[width @ 1..=64]) => types.push((7, width)),
                 (17, 7, _) => return Err(bad()),
+                (17, 21, [_, ret, ..]) => types.push((21, *ret)),
                 (17, _, _) => types.push((r.code, 0)),
                 (11, 1, [t]) => {
                     ty = *types
@@ -209,6 +213,31 @@ impl Values {
                     true,
                 )),
                 (11, _, _) => values.push(Value::Other),
+                // extractvalue #4 consumes the residency status from one
+                // specific SSA result. Count only value-producing records,
+                // including calls with a non-void return type.
+                (12, 26, [delta, 4]) => {
+                    let source = (values.len() + results)
+                        .checked_sub(usize::try_from(*delta).map_err(|_| bad())?)
+                        .ok_or_else(bad)?;
+                    feedback.insert(source);
+                    results += 1;
+                }
+                (12, 34, [_, 32768, ty, ..]) => {
+                    let lookup = |i| {
+                        types
+                            .get(usize::try_from(i).map_err(|_| bad())?)
+                            .copied()
+                            .ok_or_else(bad)
+                    };
+                    let (21, ret) = lookup(*ty)? else {
+                        return Err(bad());
+                    };
+                    if lookup(ret)?.0 != 2 {
+                        results += 1;
+                    }
+                }
+                (12, 2 | 3 | 16 | 26 | 28 | 29, _) => results += 1,
                 (14, 1, [id, name @ ..]) => {
                     let key = usize::try_from(*id).map_err(|_| bad())?;
                     if names.insert(key, string(name, r.offset)?).is_some() {
@@ -225,7 +254,11 @@ impl Values {
             types,
             names,
             values,
+            feedback,
         })
+    }
+    pub fn needs_feedback(&self) -> bool {
+        self.feedback.contains(&self.values.len())
     }
     pub fn is_i1(&self, ty: u64) -> bool {
         usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 1))

@@ -181,6 +181,27 @@ mod tests {
     }
 
     #[test]
+    fn sparse_texture_status_does_not_expand_an_unrelated_buffer_table() {
+        use crate::shaders::dxbc::{BindingRange, ComputeShader, RegisterLink};
+        let (tokens, slots) = RegisterLink::default()
+            .shader(fixture!("mixed_feedback.cs"), &|_, _, _| {
+                BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(u32::MAX),
+                }
+            })
+            .unwrap();
+        assert!((0..3).any(|slot| {
+            slots
+                .buffer_array(slot)
+                .is_some_and(|array| array.count == 1_000_000)
+        }));
+        let shader = ComputeShader::parse_linked(&tokens).unwrap();
+        assert!(shader.uses_tiled_feedback());
+        validate(shader.source());
+    }
+
+    #[test]
     fn indexed_tiled_feedback_preserves_both_destinations() {
         use crate::shaders::dxbc::{ComputeShader, registers};
         let (tokens, _) = registers(fixture!("indexed_feedback.cs")).unwrap();

@@ -24,7 +24,6 @@ struct Body {
     thread_mask: [u32; 4],
     entry_block: bool,
     wave_address: Option<Value>,
-    reads_status: bool,
     at: usize,
 }
 
@@ -139,7 +138,7 @@ impl Body {
         })
     }
 
-    fn call(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>> {
+    fn call(&mut self, name: &str, args: &[Value], reads_status: bool) -> Result<Option<Value>> {
         use Value::*;
         let at = self.at;
         let bad = || invalid(at);
@@ -211,7 +210,7 @@ impl Body {
                     lod,
                 ],
             ) => {
-                let feedback = self.reads_status || (op == 60 && !matches!(lod, Undef));
+                let feedback = reads_status || (op == 60 && !matches!(lod, Undef));
                 let zero = Constant(0, true);
                 let (opcode, level) = match (op, name, lod) {
                     (60, "sample.f32", Undef) if !feedback => (69, &[][..]),
@@ -266,7 +265,7 @@ impl Body {
                 let coords = self.vector(&[x, y, zero, level], false)?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
-                let status = self.feedback(&mut operands, self.reads_status)?;
+                let status = self.feedback(&mut operands, reads_status)?;
                 operands.extend([0x0010_0e46, coords]);
                 index.emit(&mut operands, reg);
                 let opcode = if status.is_none() {
@@ -340,7 +339,7 @@ impl Body {
                 let dst = self.temp()?;
                 self.buffer_masks.resize(dst as usize + 1, 0);
                 let mut operands = vec![0x0010_0012, dst];
-                let status = self.feedback(&mut operands, self.reads_status)?;
+                let status = self.feedback(&mut operands, reads_status)?;
                 address.source(&mut operands, at)?;
                 let op = match byte {
                     Undef => 165,
@@ -537,7 +536,7 @@ impl Body {
                 for (p, &v) in parameters.iter_mut().zip(args) {
                     *p = get(v)?
                 }
-                self.call(name, &parameters[..args.len()])
+                self.call(name, &parameters[..args.len()], values.needs_feedback())
             }
             _ => Err(ShaderError::unsupported(
                 at,
@@ -565,9 +564,6 @@ pub(super) fn program(
         thread_mask: [0; 4],
         entry_block: true,
         wave_address: None,
-        reads_status: records
-            .iter()
-            .any(|r| r.block == 12 && r.code == 26 && r.args.get(1) == Some(&4)),
         at,
     };
     let mut ops = records.iter().filter(|r| r.block == 12);

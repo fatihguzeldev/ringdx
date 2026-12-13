@@ -6,7 +6,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const BYTES: u32 = 96 + 9 * 24;
+    const BYTES: u32 = 96 + 10 * 24;
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
     // green endpoint distinguishes the second cube from the first.
@@ -79,6 +79,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let mut shapes = [
         (2, 2, 1, 1, 0),
         (4, 6, 4, 1, 0),
+        (5, 8, 1, 2, 0),
         (6, 9, 1, 6, 0),
         (7, 3, 1, 2, 0),
         (8, 5, 1, 2, 0),
@@ -275,7 +276,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         h.host
             .words(744, &[28, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
         call!(dev, 18, &[0, 744, start + step]);
-        let kind = if matches!(shape, 2 | 7) { 2 } else { 3 };
+        let kind = match shape {
+            2 | 7 => 2,
+            5 => 4,
+            _ => 3,
+        };
         h.host.words(
             416,
             &[
@@ -318,12 +323,25 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(464, &[u32::from(block.is_none())]);
                 h.host.words(744, &[format, dimension, routes]);
             }
-            if oversized {
+            if shape == 5 {
+                // Two local Z chains, [2, 1] and [4, 2, 1]. Only the second
+                // view starts at mip 1. Write Z = 1 at different local mips.
+                let (layout, base, levels, mip) = if red == 0.25 {
+                    (0x20002, 0, 2, 0)
+                } else {
+                    (0x40008, 1, 3, 2)
+                };
+                h.host.words(444, &[layout]);
+                h.host.words(760, &[base, levels]);
+                h.host.words(784, &[28, 8, mip, 1, 1, 0]);
+            } else if oversized {
                 h.host.words(444, &[0x10000 | 680]);
             }
             let initial = if block.is_some() { 0x400u32 } else { 4 };
             let image = create!(Resource12, 27, 384, 0, 416, u64::from(initial), 0);
-            let target_view = if shape >= 7 {
+            let target_view = if shape == 5 {
+                784
+            } else if shape >= 7 {
                 // The first SRV has one logical slice and its neighbor two.
                 // Clear only the last visible slice, or the last cube's +X face.
                 let count = if red == 0.25 { 1 } else { 2 };
@@ -494,6 +512,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     for ((kind, array), pixels) in [
         ("1D", false),
         ("2DMS", false),
+        ("3D", true),
         ("Cube", false),
         ("1DArray", true),
         ("2DArray", true),
@@ -508,6 +527,18 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             .zip([64, 128, 64, 0, 128, 64])
             .enumerate()
         {
+            if kind == "3D" {
+                // Load mip 0, level count, base depth, load mip 1.
+                let expected = match red {
+                    64 => [64, 128, 128, 0],
+                    128 => [0, 191, 255, 128],
+                    _ => [0; 4],
+                };
+                if pixel != expected {
+                    return Err(js(format!("Indexed volume lane {lane} returned {pixel:?}")));
+                }
+                continue;
+            }
             let present = if red == 0 { 0 } else { 255 };
             let slices = if array { red } else { 0 };
             // Load(slice=1) must miss the one-slice view. SampleLevel(cube=5)

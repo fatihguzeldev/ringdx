@@ -6,8 +6,8 @@ use crate::{
     graphics::{
         PixelFormat, TypedFormat,
         modern::{
-            BufferData, BufferMemory, Pipeline, SamplerBinding, StorageTexture, StorageTextureView,
-            StorageView, TextureAspect, TextureView,
+            BufferData, BufferMemory, ComponentMapping, Pipeline, SamplerBinding, StorageTexture,
+            StorageTextureView, StorageView, TextureAspect, TextureView,
         },
     },
     shaders::ShaderStage,
@@ -650,7 +650,27 @@ impl ShaderTable {
     }
 
     pub fn write_texture_srv(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
-        self.write_sampled_view(slot, texture.map(|t| (t, t.full_range())))
+        self.write_texture_srv_with_mapping(slot, texture, ComponentMapping::default())
+    }
+
+    pub fn write_texture_srv_with_mapping(
+        &self,
+        slot: u32,
+        texture: Option<&Texture>,
+        components: ComponentMapping,
+    ) -> Result<()> {
+        self.write_sampled_view(
+            slot,
+            texture.map(|t| {
+                (
+                    t,
+                    super::texture::SampleRange {
+                        components,
+                        ..t.full_range()
+                    },
+                )
+            }),
+        )
     }
 
     pub(super) fn write_sampled_view(
@@ -680,6 +700,7 @@ impl ShaderTable {
                 dimension: range.dimension,
                 depth_or_array_layers: range.layers,
                 srgb: t.format().is_srgb(),
+                components: range.components,
                 resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
                 sample_pattern: Default::default(),
             };

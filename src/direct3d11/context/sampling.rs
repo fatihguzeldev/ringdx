@@ -282,6 +282,7 @@ fn downlevel_npot_sampling_only_checks_the_used_wrap_pair() {
         depth_or_array_layers: 1,
         levels: Rc::from([Image::new(width, 4, PixelFormat::Argb8888).unwrap()]),
         srgb: false,
+        components: Default::default(),
         resource_min_lod: 0.,
         sample_pattern: Default::default(),
     };

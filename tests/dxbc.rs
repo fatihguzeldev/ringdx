@@ -1343,7 +1343,11 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
         assert_eq!(pipeline.textures()[0].dimension, dimension);
         assert!(pipeline.source().contains(binding_type));
-        assert!(pipeline.source().contains(".xyz).zyxw"));
+        assert!(pipeline.source().lines().any(|line| {
+            line.contains("dx_texture_components(")
+                && line.contains(".xyz)")
+                && line.contains(").zyxw")
+        }));
         let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -3014,5 +3018,18 @@ fn lod_query_accepts_sm41_or_later_and_uses_sampler_state_without_a_native_sampl
         )
         .validate(&module)
         .unwrap();
+    }
+}
+
+#[test]
+fn component_mapping_requires_four_valid_selectors_and_the_initialization_bit() {
+    use ringdx::graphics::modern::ComponentMapping;
+    assert_eq!(
+        ComponentMapping::new(0x1688),
+        Some(ComponentMapping::default())
+    );
+    assert_eq!(ComponentMapping::new(0x1000).unwrap().bits(), 0x1000);
+    for invalid in [0, 0x688, 0x1006, 0x1000 | 7 << 9, 0x3688, 0x1_1688] {
+        assert!(ComponentMapping::new(invalid).is_none());
     }
 }

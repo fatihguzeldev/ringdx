@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SampleRange {
+    pub components: crate::graphics::modern::ComponentMapping,
     pub dimension: Dim,
     pub aspect: TextureAspect,
     pub mip: u32,
@@ -37,6 +38,7 @@ impl Texture {
             (_, false, false) => Dim::D2,
         };
         SampleRange {
+            components: Default::default(),
             dimension,
             aspect: if self.format().is_depth() {
                 TextureAspect::Depth

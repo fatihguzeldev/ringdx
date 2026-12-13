@@ -2,8 +2,9 @@ struct DxSamplerComparison {
     predicate: u32,
     reference: f32,
     unorm_bits: u32,
+    channel: u32,
 }
-const DX_ORDINARY_SAMPLE = DxSamplerComparison(0u, 0.0, 0u);
+const DX_ORDINARY_SAMPLE = DxSamplerComparison(0u, 0.0, 0u, 0u);
 
 fn dx_sample_unorm_code(value: f32, width: u32) -> u32 {
     if !(value > 0.0) { return 0u; }
@@ -37,7 +38,7 @@ fn dx_compare_sample(color: vec4<f32>, comparison: DxSamplerComparison) -> vec4<
     if comparison.predicate == 0u { return color; }
     if comparison.predicate == 8u { return vec4<f32>(1.0); }
     var reference = comparison.reference;
-    var depth = color.r;
+    var depth = select(color[comparison.channel & 3u], f32(comparison.channel & 1u), comparison.channel >= 4u);
     if comparison.unorm_bits != 0u {
         reference = f32(dx_sample_unorm_code(reference, comparison.unorm_bits));
         depth = f32(dx_sample_unorm_code(depth, comparison.unorm_bits));

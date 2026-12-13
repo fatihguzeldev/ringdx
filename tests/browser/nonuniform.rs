@@ -14,7 +14,13 @@ async fn nonuniform(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(
         ));
     }
     for (slot, value) in words.into_iter().enumerate() {
-        let red = if slot % 2 == 0 { slot + 1 } else { slot + 127 };
+        let red = match slot % 8 {
+            1 => 43,
+            2 => 0,
+            3 => 256,
+            _ if slot % 2 == 0 => slot + 1,
+            _ => slot + 127,
+        };
         let expected = (red + 256 * (slot % 14 + 1)) as u32;
         if value != expected {
             return Err(js(format!(
@@ -76,7 +82,7 @@ async fn tier_one_bindings(
 ) -> d3d12::Result<Vec<u32>> {
     use ringdx::graphics::{
         AddressMode, BufferImageCopy, PixelFormat, Rect,
-        modern::{Filter, SamplerDesc},
+        modern::{ComponentMapping, Filter, SamplerDesc},
     };
     let table = device
         .create_compute_pipeline(&modern_shader_bytes::compute_tier_one_registers())?
@@ -91,7 +97,7 @@ async fn tier_one_bindings(
         let offset = slot * 512;
         pixels.write(
             offset,
-            &[slot as u8 + 1, 0, 0, 255, slot as u8 + 127, 0, 0, 255],
+            &[slot as u8 + 1, 0, 21, 255, slot as u8 + 127, 0, 43, 255],
         )?;
         list.copy_buffer_texture(
             &pixels,
@@ -114,7 +120,14 @@ async fn tier_one_bindings(
             S::NON_PIXEL_SHADER_RESOURCE,
             Transition::Full,
         );
-        table.write_texture_srv(slot, Some(&image))?;
+        let red = match slot % 8 {
+            1 => 2,
+            2 => 4,
+            3 => 5,
+            _ => 0,
+        };
+        let mapping = ComponentMapping::new(0x1688 | red).unwrap();
+        table.write_texture_srv_with_mapping(slot, Some(&image), mapping)?;
     }
     for slot in 0..16 {
         let sampler = SamplerDesc {

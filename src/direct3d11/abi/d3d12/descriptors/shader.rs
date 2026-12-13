@@ -82,11 +82,17 @@ impl Process {
         let word = |offset| memory::at_u32(&raw, offset);
         let dimension = word(4);
         let format = word(0);
-        if !write && word(8) != 0x1688 {
-            return Err(Error::UNSUPPORTED);
-        }
+        use crate::graphics::modern::ComponentMapping;
+        let components = if write {
+            ComponentMapping::default()
+        } else {
+            ComponentMapping::new(word(8)).ok_or(Error::INVALID_ARGUMENT)?
+        };
         let start = if write { 8 } else { 16 };
         if dimension == 1 {
+            if components != ComponentMapping::default() {
+                return Err(Error::UNSUPPORTED);
+            }
             if texture.is_some() || word(32) > 1 || write && counter == 0 && wide(&raw, 24) != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -139,6 +145,7 @@ impl Process {
                 _ => return Err(Error::UNSUPPORTED),
             };
             let range = api::texture::SampleRange {
+                components,
                 dimension,
                 aspect,
                 mip: word(8),
@@ -178,6 +185,7 @@ impl Process {
             (word(16), word(20))
         };
         let range = api::texture::SampleRange {
+            components,
             dimension,
             aspect,
             mip,

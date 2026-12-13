@@ -1008,8 +1008,30 @@ pub enum TextureAspect {
     Stencil,
 }
 
+/// Four three-bit selectors choose RGBA, zero, or one. Bit 12 prevents
+/// uninitialized descriptors from silently selecting red in all channels.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ComponentMapping(u16);
+
+impl ComponentMapping {
+    pub fn new(bits: u32) -> Option<Self> {
+        (bits >> 12 == 1 && (0..4).all(|i| (bits >> (3 * i)) & 7 <= 5)).then_some(Self(bits as u16))
+    }
+
+    pub fn bits(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for ComponentMapping {
+    fn default() -> Self {
+        Self(0x1688)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TextureView {
+    pub components: ComponentMapping,
     pub levels: Rc<[Image]>,
     pub aspect: TextureAspect,
     pub dimension: TextureDimension,

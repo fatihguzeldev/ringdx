@@ -46,6 +46,7 @@ impl ViewState {
             dimension: self.dimension,
             depth_or_array_layers: self.array_size(),
             srgb: levels[0].format().is_srgb(),
+            components: Default::default(),
             resource_min_lod: min_lod,
             sample_pattern,
         }

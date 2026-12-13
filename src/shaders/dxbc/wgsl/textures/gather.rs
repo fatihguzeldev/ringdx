@@ -1,6 +1,6 @@
 use super::{
-    BITS, FLOAT, Registers, atlas, binding_type, coordinates, fallback_alpha, lane, layer,
-    resource_min_lod, sampler_texture_settings, source_bits, texture_type,
+    BITS, FLOAT, Registers, atlas, binding_type, component_mapping, coordinates, fallback_alpha,
+    lane, layer, resource_min_lod, sampler_texture_settings, source_bits, texture_type,
 };
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, SamplerUse, Shader,
@@ -120,7 +120,7 @@ pub(super) fn emit(
     let border = sampler_texture_settings(result, binding, sampler, helpers);
     let comparison = inst.operation.comparison_sample();
     let comparison_control = if comparison {
-        format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
+        format!("DxSamplerComparison({settings}.x, reference, {border}_unorm, channel)")
     } else {
         "DX_ORDINARY_SAMPLE".to_owned()
     };
@@ -140,7 +140,13 @@ pub(super) fn emit(
     } else {
         (2, "uv", "layer", format!("{settings}.y"), "")
     };
-    let channel = gather.component;
+    let mapping = component_mapping(texture);
+    let shift = 3 * gather.component;
+    let constant = if comparison {
+        format!("dx_compare_sample(vec4<f32>(0.0), {comparison_control})")
+    } else {
+        format!("vec4<{scalar}>({scalar}(channel - 4u))")
+    };
     let minimum = resource_min_lod(texture);
     let fallback_alpha = fallback_alpha(texture);
     atlas::texture_variants(result, binding, |output, virtualized| {
@@ -157,13 +163,15 @@ pub(super) fn emit(
         writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{
+            let channel = ({mapping} >> {shift}u) & 7u;
+            if channel >= 4u {{ return {constant}; }}
             let minimum = {minimum};
             if minimum >= 1.0 || minimum > f32({levels}(dx_tex{binding}) - 1u) {{
                 let fallback = vec4<{scalar}>(0, 0, 0, {scalar}({fallback_alpha}));
-                return vec4<{scalar}>(dx_gather_component_{helper}(fallback, {channel}u, {comparison_control}));
+                return vec4<{scalar}>(dx_gather_component_{helper}(fallback, channel, {comparison_control}));
             }}
             {projection}
-            return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, {channel}u, offset, {mode}, {border}, {comparison_control});
+            return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, channel, offset, {mode}, {border}, {comparison_control});
         }}
         {EXTENDED_SAMPLER_SOURCE_CLOSE}
         return vec4<{scalar}>(0);

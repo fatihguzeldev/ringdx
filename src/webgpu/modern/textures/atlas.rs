@@ -1033,6 +1033,7 @@ impl Renderer {
             aspect: TextureAspect::Color,
             depth_or_array_layers,
             srgb: source.format().is_srgb(),
+            components: Default::default(),
             resource_min_lod: 0.0,
             sample_pattern: Default::default(),
         };

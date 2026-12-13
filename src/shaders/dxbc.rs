@@ -929,7 +929,9 @@ pub(crate) const TEXTURE_CENTER_OFFSET: usize = TEXTURE_PRESENT_OFFSET + TEXTURE
 pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_METADATA_LANES;
 pub(crate) const TEXTURE_RASTER_OFFSET: usize =
     TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
-pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_RASTER_OFFSET + 1;
+pub(crate) const TEXTURE_MAPPING_OFFSET: usize = TEXTURE_RASTER_OFFSET + 1;
+pub(crate) const TEXTURE_METADATA_VECTORS: usize =
+    TEXTURE_MAPPING_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 8;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerUse {

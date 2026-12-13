@@ -2,8 +2,8 @@ use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN,
     SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, TEXTURE_CLAMP_OFFSET,
-    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET,
-    TEXTURE_SAMPLES_OFFSET, TextureDimension, TextureUse,
+    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
+    TEXTURE_PRESENT_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureDimension, TextureUse,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -58,6 +58,24 @@ fn resource_min_lod(texture: TextureUse) -> String {
     let row = TEXTURE_CLAMP_OFFSET + slot / 4;
     let channel = lane((slot % 4) as u8);
     format!("bitcast<f32>(dx_load_alpha[{row}].{channel})")
+}
+
+fn component_mapping(texture: TextureUse) -> String {
+    let slot = texture.stage.sampled_metadata_lane() * TextureUse::SLOTS + texture.slot as usize;
+    let row = TEXTURE_MAPPING_OFFSET + slot / 8;
+    let channel = lane(((slot / 2) % 4) as u8);
+    let shift = (slot % 2) * 16;
+    format!("(((dx_load_alpha[{row}].{channel} >> {shift}u) & 0xffffu) ^ 0x1688u)")
+}
+
+fn mapped(texture: TextureUse, access: &str, swizzle: &str) -> String {
+    let one = if texture.component == ComponentType::Float {
+        1f32.to_bits()
+    } else {
+        1
+    };
+    let mapping = component_mapping(texture);
+    format!("dx_texture_components(bitcast<{BITS}>({access}), {mapping}, {one}u).{swizzle}")
 }
 
 fn fallback_alpha(texture: TextureUse) -> String {
@@ -411,7 +429,10 @@ fn emit_sample(
                 );
             }
             let filter = if comparison {
-                format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
+                format!(
+                    "DxSamplerComparison({settings}.x, reference, {border}_unorm, {} & 7u)",
+                    component_mapping(texture)
+                )
             } else {
                 "DX_ORDINARY_SAMPLE".to_owned()
             };
@@ -610,9 +631,8 @@ pub(super) fn evaluate(
             let mode = if virtualized { "atlas_" } else { "" };
             write!(output, "dx_{mode}load_{name}{suffix}").unwrap();
         });
-        return format!(
-            "bitcast<{BITS}>({call}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample}).{swizzle})"
-        );
+        let access = format!("{call}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample})");
+        return mapped(texture, &access, &swizzle);
     }
     let Register::Sampler(slot) = source[2].register else {
         unreachable!()
@@ -681,7 +701,11 @@ pub(super) fn evaluate(
         Op::SampleWithHoistedGradient => format!("{name}_grad(uv{i}{layer}, dx{i}, dy{i})"),
         _ => unreachable!(),
     };
-    format!("bitcast<{BITS}>({access}.{swizzle})")
+    if op.comparison_sample() {
+        format!("bitcast<{BITS}>({access}.{swizzle})")
+    } else {
+        mapped(texture, &access, &swizzle)
+    }
 }
 
 pub(super) use sample_query::evaluate as evaluate_sample_query;
@@ -887,6 +911,7 @@ pub(super) fn emit_group(
     if !uses_texture_load && textures.is_empty() {
         return;
     }
+    result.push_str(include_str!("textures/components.wgsl"));
     writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {TEXTURE_METADATA_VECTORS}>;").unwrap();
     if shaders.iter().any(|shader| {
         shader

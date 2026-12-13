@@ -9,17 +9,17 @@ use crate::{
     graphics::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
-            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerBinding, SamplerDesc,
-            SamplerReduction, StorageView, TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect,
-            TextureBindings, TextureComponent, TextureDimension, TextureView,
+            ComponentMapping, Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerBinding,
+            SamplerDesc, SamplerReduction, StorageView, TEXTURE_LOAD_DEFAULTS_BINDING,
+            TextureAspect, TextureBindings, TextureComponent, TextureDimension, TextureView,
         },
     },
     shaders::dxbc::{
         ComputeShader, HULL_SAMPLED_BASE, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair,
         SampledResources, SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
-        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET,
-        TEXTURE_RASTER_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureUse, native_sampled_binding,
-        raster_srv_binding,
+        TEXTURE_CLAMP_OFFSET, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
+        TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureUse,
+        native_sampled_binding, raster_srv_binding,
     },
 };
 use std::{
@@ -1073,6 +1073,7 @@ struct View {
     srgb: bool,
     aspect: TextureAspect,
     min_lod: f32,
+    components: ComponentMapping,
 }
 
 pub(in crate::webgpu) struct Bindings {
@@ -1166,6 +1167,7 @@ impl Bindings {
                             && old.srgb == new.srgb
                             && old.aspect == new.aspect
                             && old.min_lod == new.resource_min_lod
+                            && old.components == new.components
                             && old
                                 .revisions
                                 .iter()
@@ -1639,6 +1641,7 @@ impl Renderer {
                     srgb: view.srgb,
                     aspect: view.aspect,
                     min_lod: view.resource_min_lod,
+                    components: view.components,
                     tile_revision: view
                         .levels
                         .first()
@@ -1658,6 +1661,11 @@ impl Renderer {
                 let clamp_slot = slot + stage * TextureUse::SLOTS;
                 load_defaults[TEXTURE_CLAMP_OFFSET + clamp_slot / 4][clamp_slot % 4] =
                     view.resource_min_lod.to_bits();
+                // Pack two mappings per word. Zero-initialized (null) slots
+                // retain their zero result rather than applying forced channels.
+                load_defaults[TEXTURE_MAPPING_OFFSET + clamp_slot / 8][(clamp_slot / 2) % 4] |=
+                    u32::from(view.components.bits() ^ ComponentMapping::default().bits())
+                        << (16 * (clamp_slot % 2));
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
                 if loads && (view.aspect != TextureAspect::Color || missing_alpha(format)) {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);

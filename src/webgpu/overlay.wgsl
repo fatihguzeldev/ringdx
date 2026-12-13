@@ -63,7 +63,11 @@ fn shade(in: Vertex) -> vec4f {
         if mode==4u {
             let direction=q.source.zw-q.source.xy;
             let value=dot(local-q.source.xy,direction)/max(dot(direction,direction),1e-20);
-            pos=vec2f(0.5+clamp(value,0,1)*(dim.x-1),0.5);
+            let extend=paint>>4u;
+            var t=clamp(value,0,1);
+            if extend==1u { t=fract(value); }
+            if extend==2u { t=1.0-abs(2.0*fract(value*0.5)-1.0); }
+            pos=vec2f(0.5+t*(dim.x-1),0.5);
         } else if clampSource {
             let halfStep=min(vec2f(0.5),(q.source.zw-q.source.xy)*0.5);
             pos=clamp(pos,q.source.xy+halfStep,q.source.zw-halfStep);

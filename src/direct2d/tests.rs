@@ -449,3 +449,40 @@ fn earlier_targets_are_readable_only_inside_the_recording_context() {
         second.storage_id()
     );
 }
+
+#[test]
+fn gradient_modes_and_inverse_transpose_survive_brush_snapshots() {
+    let (mut gpu, d, mut target) = setup();
+    let stops = [
+        GradientStop {
+            position: 0.,
+            color: [0., 0., 0., 1.],
+        },
+        GradientStop {
+            position: 1.,
+            color: [1.; 4],
+        },
+    ];
+    let linear = d
+        .create_gradient_stops_with(&stops, GradientGamma::Linear, GradientExtend::Mirror)
+        .unwrap();
+    assert!((linear.sample(-0.5)[0] - 0.735357).abs() < 0.00001);
+    assert_eq!(linear.sample(-0.5), linear.sample(1.5));
+    let wrapped = d
+        .create_gradient_stops_with(&stops, GradientGamma::Srgb, GradientExtend::Wrap)
+        .unwrap();
+    assert_eq!(wrapped.sample(-0.25), [0.75, 0.75, 0.75, 1.]);
+    let brush = d
+        .create_linear_gradient_brush([0.; 2], [1., 1.], &wrapped)
+        .unwrap();
+    brush.set_transform(Matrix::scale([2., 1.]));
+    target.begin_draw();
+    target.fill_rectangle([0., 0., 10., 10.], &brush);
+    brush.set_linear_gradient([[0., 0.], [2., 0.]]).unwrap();
+    target.fill_rectangle([0., 0., 10., 10.], &brush);
+    target.end_draw(&mut gpu).unwrap();
+    let quads = &gpu.frames[0].quads;
+    assert_eq!(quads[0].source, [0., 0., 0.8, 1.6]);
+    assert_eq!(quads[0].params[2], 20.);
+    assert_eq!(quads[1].source, [0., 0., 4., 0.]);
+}

@@ -15,23 +15,67 @@ pub struct GradientStop {
     pub color: Color,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientExtend {
+    #[default]
+    Clamp,
+    Wrap,
+    Mirror,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientGamma {
+    #[default]
+    Srgb,
+    Linear,
+}
+
 #[derive(Clone)]
 pub struct GradientStops(Rc<Stops>);
 struct Stops {
     device: Device,
     stops: Vec<GradientStop>,
     ramp: Image,
+    gamma: GradientGamma,
+    extend: GradientExtend,
 }
 impl GradientStops {
     pub fn stops(&self) -> &[GradientStop] {
         &self.0.stops
     }
+    pub fn gamma(&self) -> GradientGamma {
+        self.0.gamma
+    }
+    pub fn extend(&self) -> GradientExtend {
+        self.0.extend
+    }
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
+    }
     pub fn sample(&self, t: f32) -> Color {
-        sample(self.stops(), t)
+        let t = match self.extend() {
+            GradientExtend::Clamp => t.clamp(0., 1.),
+            GradientExtend::Wrap => t.rem_euclid(1.),
+            GradientExtend::Mirror => 1. - (t.rem_euclid(2.) - 1.).abs(),
+        };
+        sample(self.stops(), t, self.gamma())
     }
 }
 
-fn sample(stops: &[GradientStop], t: f32) -> Color {
+fn linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn srgb(v: f32) -> f32 {
+    if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1. / 2.4) - 0.055
+    }
+}
+fn sample(stops: &[GradientStop], t: f32, gamma: GradientGamma) -> Color {
     let next = stops.partition_point(|s| s.position <= t);
     if next == 0 {
         return stops[0].color;
@@ -42,14 +86,22 @@ fn sample(stops: &[GradientStop], t: f32) -> Color {
     }
     let right = stops[next];
     let factor = (t - left.position) / (right.position - left.position);
-    std::array::from_fn(|i| left.color[i] + factor * (right.color[i] - left.color[i]))
+    std::array::from_fn(|i| {
+        let (a, b) = (left.color[i], right.color[i]);
+        if i < 3 && gamma == GradientGamma::Linear {
+            let a = linear(a);
+            srgb(a + factor * (linear(b) - a))
+        } else {
+            a + factor * (b - a)
+        }
+    })
 }
 
 #[derive(Clone)]
 enum Paint {
     Solid(Cell<Color>),
     Image(Box<image::ImagePaint>),
-    Linear(GradientStops, Point, Point),
+    Linear(GradientStops, Cell<[Point; 2]>),
 }
 #[derive(Clone)]
 struct Properties {
@@ -98,6 +150,22 @@ impl Brush {
             self.reset_graph();
         }
     }
+    pub fn linear_gradient(&self) -> Option<(&GradientStops, [Point; 2])> {
+        let Paint::Linear(stops, points) = &self.0.paint else {
+            return None;
+        };
+        Some((stops, points.get()))
+    }
+    pub fn set_linear_gradient(&self, points: [Point; 2]) -> Result<()> {
+        let Paint::Linear(_, current) = &self.0.paint else {
+            return Err(Error::WRONG_STATE);
+        };
+        if !points.into_iter().flatten().all(f32::is_finite) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        current.set(points);
+        Ok(())
+    }
     pub fn set_color(&self, v: Color) -> Result<()> {
         let Paint::Solid(c) = &self.0.paint else {
             return Err(Error::WRONG_STATE);
@@ -117,15 +185,25 @@ impl Brush {
         match &self.0.paint {
             Paint::Image(_) => Err(Error::UNSUPPORTED),
             Paint::Solid(c) => Ok(Ink::solid(premultiply(c.get(), opacity))),
-            Paint::Linear(stops, start, end) => {
+            Paint::Linear(stops, points) => {
                 let m = self.transform();
-                let [x, y] = m.point(*start);
-                let [u, v] = m.point(*end);
+                let [start, end] = points.get();
+                let [x, y] = m.point(start);
+                // The gradient is a linear functional. Its normal transforms
+                // by the inverse transpose, including under shear.
+                let Some(Matrix([a, b, c, d, _, _])) = m.inverse() else {
+                    return Ok(Ink::solid([0.; 4]));
+                };
+                let dx = end[0] - start[0];
+                let dy = end[1] - start[1];
+                let (nx, ny) = (a * dx + b * dy, c * dx + d * dy);
+                let ratio = (dx * dx + dy * dy) / (nx * nx + ny * ny).max(f32::MIN_POSITIVE);
+                let (u, v) = (x + nx * ratio, y + ny * ratio);
                 Ok(Ink {
                     color: [opacity; 4],
                     source: Some(stops.0.ramp.clone()),
                     coords: [x, y, u, v],
-                    mode: 4,
+                    mode: 4 | ((stops.extend() as u32) << 4),
                 })
             }
         }
@@ -145,6 +223,14 @@ impl Device {
         self.brush(Paint::Solid(Cell::new(color)))
     }
     pub fn create_gradient_stops(&self, stops: &[GradientStop]) -> Result<GradientStops> {
+        self.create_gradient_stops_with(stops, GradientGamma::Srgb, GradientExtend::Clamp)
+    }
+    pub fn create_gradient_stops_with(
+        &self,
+        stops: &[GradientStop],
+        gamma: GradientGamma,
+        extend: GradientExtend,
+    ) -> Result<GradientStops> {
         if stops.is_empty()
             || stops
                 .iter()
@@ -159,14 +245,21 @@ impl Device {
         }
         let mut bytes = Vec::with_capacity(width as usize * 4);
         for i in 0..width {
-            let color = premultiply(sample(stops, i as f32 / (width - 1) as f32), 1.);
+            let color = premultiply(sample(stops, i as f32 / (width - 1) as f32, gamma), 1.);
             bytes.extend(color.map(|x| (x * 255.).round() as u8));
         }
         let ramp = Image::from_bytes(width, 1, PixelFormat::Abgr8888, width * 4, bytes)?;
+        let mut records = Vec::new();
+        records
+            .try_reserve_exact(stops.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        records.extend_from_slice(stops);
         Ok(GradientStops(Rc::new(Stops {
             device: self.clone(),
-            stops: stops.to_vec(),
+            stops: records,
             ramp,
+            gamma,
+            extend,
         })))
     }
     pub fn create_linear_gradient_brush(
@@ -176,6 +269,9 @@ impl Device {
         stops: &GradientStops,
     ) -> Result<Brush> {
         self.validate(&stops.0.device)?;
-        Ok(self.brush(Paint::Linear(stops.clone(), start, end)))
+        if !start.into_iter().chain(end).all(f32::is_finite) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(self.brush(Paint::Linear(stops.clone(), Cell::new([start, end]))))
     }
 }

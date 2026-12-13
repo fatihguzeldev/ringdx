@@ -80,6 +80,64 @@ impl Probe {
                 }
             }
         }
+        // The center of pixel x has gradient parameter (x + 0.5 - 4) / 4.
+        // Cover negative and repeated periods independently of the CPU sampler.
+        target.begin_draw();
+        let modes = [
+            d2::GradientExtend::Clamp,
+            d2::GradientExtend::Wrap,
+            d2::GradientExtend::Mirror,
+        ];
+        for (row, extend) in modes.into_iter().enumerate() {
+            let stops = d
+                .create_gradient_stops_with(
+                    &[
+                        d2::GradientStop {
+                            position: 0.,
+                            color: [0., 0., 0., 1.],
+                        },
+                        d2::GradientStop {
+                            position: 1.,
+                            color: [1.; 4],
+                        },
+                    ],
+                    d2::GradientGamma::Srgb,
+                    extend,
+                )
+                .map_err(js)?;
+            let brush = d
+                .create_linear_gradient_brush([4., 0.], [8., 0.], &stops)
+                .map_err(js)?;
+            let y = row as f32 * 4.;
+            target.fill_rectangle([0., y, 16., y + 4.], &brush);
+        }
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        for (i, rgba) in pixels.chunks_exact(4).take(16 * 12).enumerate() {
+            let x = i % 16;
+            let row = i / (4 * 16);
+            let rising = [32, 96, 159, 223];
+            let gray = match row {
+                0 if x < 4 => 0,
+                0 if x >= 8 => 255,
+                2 if (x / 4).is_multiple_of(2) => rising[3 - x % 4],
+                _ => rising[x % 4],
+            };
+            if rgba
+                .iter()
+                .zip([gray, gray, gray, 255])
+                .any(|(a, b)| a.abs_diff(b) > 1)
+            {
+                return Err(js(format!(
+                    "gradient row {row} x {x}, expected {gray} got {rgba:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

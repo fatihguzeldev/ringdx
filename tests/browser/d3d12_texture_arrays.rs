@@ -220,7 +220,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(list, 15, &[result, offset, resource, 0, size]);
     }
     // Each shape uses its own heap so the GPU sees the exact descriptor
-    // class at acceptance. Two unique views, repeated indices and one null.
+    // class at acceptance, including repeated indices and one null.
     h.host.words(384, &[1]);
     for (i, (shape, dimension, samples, layers, pso)) in shapes.into_iter().enumerate() {
         h.host.words(352, &[0, 129, 1, 0]);
@@ -255,6 +255,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             ],
         );
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
+            let oversized = shape == 8 && red == 0.5;
+            if oversized {
+                h.host.words(444, &[0x10000 | 95]);
+            }
             let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
             let target_view = if shape >= 7 {
                 // The first SRV has one logical slice and its neighbor two.
@@ -262,6 +266,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 let count = if red == 0.25 { 1 } else { 2 };
                 let layer = (count - 1) * (layers / 2);
                 let (srv, target) = match shape {
+                    8 if oversized => ([0, 1, 0, count], [28, 5, 0, 1, 2, 0]),
                     9 => ([0, count, 0, 0], [28, 7, layer, 1, 0, 0]),
                     _ => ([0, 1, 0, count], [28, dimension.min(5), 0, layer, 1, 0]),
                 };
@@ -279,6 +284,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             call!(list, 26, &[1, 512]);
             for slot in slots {
                 call!(dev, 18, &[image, 744, start + step * slot]);
+            }
+            if oversized {
+                // 64 overlapping views of 32 slices force slot 127 beyond
+                // 2,048 logical layers while referencing only 95 images.
+                for layer in 0..64 {
+                    h.host.words(768, &[layer, 32]);
+                    call!(dev, 18, &[image, 744, start + step * u64::from(10 + layer)]);
+                }
+                h.host.words(768, &[1, 2]);
+                call!(dev, 18, &[image, 744, start + step * 127]);
             }
         }
         h.host

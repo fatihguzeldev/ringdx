@@ -36,6 +36,24 @@ impl Body {
                 return self.scalar(1, &[args[0], Value::Constant(0x7fff_ffff, false)], true);
             }
             (7, "unary.f32", 1) => 54 | 0x2000,
+            (8..=11, "isSpecialFloat.f32", 1) => {
+                // Compare the unsigned magnitude so no floating operation
+                // flushes subnormals or quiets NaNs before classification.
+                let bits = |n| Value::Constant(n, false);
+                let magnitude = self.scalar(1, &[args[0], bits(0x7fff_ffff)], false)?;
+                let infinity = bits(0x7f80_0000);
+                return match op {
+                    8 => self.compare(34, [magnitude, infinity]),
+                    9 => self.compare(32, [magnitude, infinity]),
+                    10 => self.compare(36, [magnitude, infinity]),
+                    _ => {
+                        // Subtract the smallest normal. Smaller values wrap
+                        // beyond the upper end of the normal range.
+                        let offset = self.scalar(30, &[magnitude, bits(0xff80_0000)], false)?;
+                        self.compare(36, [offset, bits(0x7f00_0000)])
+                    }
+                };
+            }
             (12 | 13, "unary.f32", 1) => return self.pair(77, args, op == 12),
             (21, "unary.f32", 1) => 25,
             (22, "unary.f32", 1) => 26,

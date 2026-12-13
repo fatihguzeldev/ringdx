@@ -263,6 +263,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/shared.cs.dxil"),
     include_bytes!("../support/dxil/shared_float.cs.dxil"),
     include_bytes!("../support/dxil/shared_wave.cs.dxil"),
+    include_bytes!("../support/dxil/classify.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -453,6 +454,13 @@ async fn verify_dxil_control_flow(
     expected.extend(input.iter().rev().map(|x| 2 * x));
     let initial_sum = input.iter().sum::<u32>();
     expected.extend(input.map(|x| initial_sum + if x == 11 { 77 } else { x }));
+    // Each lane stores half(x - 10), classification bits, and the result
+    // of an exact half-to-float round trip. Both signs share a class.
+    let classes = [4u32, 4, 2, 2, 4, 4, 1, 1];
+    for (x, class) in input.into_iter().zip(classes) {
+        let bits = half::f16::from_f32(x as f32 - 10.).to_bits();
+        expected.push(u32::from(bits) | (class << 16) | (1 << 24));
+    }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }

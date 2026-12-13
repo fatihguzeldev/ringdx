@@ -419,6 +419,12 @@ impl Body {
                 }
                 value
             }
+            (130, "legacyF32ToF16", &[value]) if value.float(at)? => {
+                self.scalar(130, args, false)?
+            }
+            (131, "legacyF16ToF32", &[value]) if !value.float(at)? => {
+                self.scalar(131, args, true)?
+            }
             (60..=65, _, _) => self.sample(op, name, args, reads_status)?,
             (73 | 74, _, _) => self.gather(op, name, args, reads_status)?,
             (81, "calculateLOD.f32", _) => self.lod(args)?,

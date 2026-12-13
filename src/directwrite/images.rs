@@ -33,7 +33,107 @@ pub struct GlyphImage {
     data: FontFragment,
 }
 
+fn sbix_format(tag: [u8; 4]) -> u32 {
+    match &tag {
+        b"png " => GlyphImageFormat::Png as u32,
+        b"jpg " => GlyphImageFormat::Jpeg as u32,
+        b"tiff" => GlyphImageFormat::Tiff as u32,
+        _ => 0,
+    }
+}
+
 impl FontFace {
+    pub(super) fn outline_format(&self) -> u32 {
+        if self.format() == OutlineGlyphFormat::Glyf {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// Inspect table directories and strike headers, never decompress pixels.
+    pub fn glyph_image_formats(&self) -> u32 {
+        let Ok(colors) = self.colors() else {
+            return self.outline_format();
+        };
+        *colors.formats.get_or_init(|| {
+            let font = self.font_ref();
+            let mut formats = self.outline_format();
+            if font.colr().is_ok() {
+                formats |= 4;
+            }
+            if font.svg().is_ok() {
+                formats |= 8;
+            }
+            if let Ok(sbix) = font.sbix() {
+                // A malformed strike directory may reference the same offset
+                // repeatedly. Bound the work to one traversal of the font.
+                let count = self.metrics().glyph_count;
+                let limit = self.bytes().len() / (4 * (count as usize + 1));
+                for strike in sbix.strikes().iter().take(limit).flatten() {
+                    for id in 0..count {
+                        if let Ok(Some(data)) = strike.glyph_data(GlyphId::new(id)) {
+                            formats |= sbix_format(data.graphic_type().to_be_bytes());
+                        }
+                    }
+                }
+            }
+            if let Ok(cblc) = font.cblc() {
+                for bitmap in cblc.bitmap_sizes() {
+                    if bitmap.bit_depth() == 32 {
+                        formats |= 16;
+                    }
+                }
+            }
+            formats
+        })
+    }
+
+    pub fn glyph_formats(&self, glyph: u16, first: u32, last: u32) -> Result<u32> {
+        if first > last {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if glyph as u32 >= self.metrics().glyph_count {
+            return Ok(0);
+        }
+        let id = GlyphId::new(glyph.into());
+        let font = self.font_ref();
+        let mut formats = if font.outline_glyphs().get(id).is_some() {
+            self.outline_format()
+        } else {
+            0
+        };
+        if !self.color_layers(glyph)?.is_empty() {
+            formats |= 4;
+        }
+        if font.svg().ok().and_then(|s| s.glyph_data(id)).is_some() {
+            formats |= 8;
+        }
+        let range = first..=last;
+        if let Ok(sbix) = font.sbix() {
+            for strike in sbix.strikes().iter().flatten() {
+                if range.contains(&u32::from(strike.ppem()))
+                    && let Ok(Some(data)) = strike.glyph_data(id)
+                {
+                    formats |= sbix_format(data.graphic_type().to_be_bytes());
+                }
+            }
+        } else {
+            for strike in font.bitmap_strikes().iter() {
+                if range.contains(&(strike.ppem() as u32))
+                    && let Some(bitmap) = strike.get(id)
+                {
+                    formats |= match bitmap.data {
+                        BitmapData::Png(_) => 16,
+                        BitmapData::Bgra(_) => 128,
+                        BitmapData::Mask(_) => 0,
+                    };
+                }
+            }
+        }
+        Ok(formats)
+    }
+
     pub fn glyph_image(&self, glyph: u16, ppem: u32, formats: u32) -> Result<GlyphImage> {
         if ppem == 0 || glyph as u32 >= self.metrics().glyph_count {
             return Err(Error::INVALID_ARGUMENT);
@@ -133,6 +233,35 @@ impl FontFace {
     }
 }
 impl GlyphImage {
+    /// Each image is an immutable span in this face's file. SVG glyphs can
+    /// share a document, so key on the actual payload instead of the glyph.
+    pub fn data_id(&self) -> u32 {
+        self.data.offset()
+    }
+
+    pub fn origins(&self, face: &FontFace) -> Result<[[i32; 2]; 4]> {
+        if face.identity() != self.id.face {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut metric = DesignMetrics::default();
+        face.glyph_metrics(
+            &[self.id.glyph],
+            MetricGrid::default(),
+            std::slice::from_mut(&mut metric),
+        )?;
+        let scale = self.id.ppem as f32 / face.metrics().units_per_em as f32;
+        let [x, y] = self.offset.map(|v| -v);
+        let mid = x + 0.5 * metric.width as f32 * scale;
+        let top = y - metric.origin_y as f32 * scale;
+        Ok([
+            [x, y],
+            [x + metric.width as f32 * scale, y],
+            [mid, top],
+            [mid, top + metric.height as f32 * scale],
+        ]
+        .map(|p| p.map(|v| v.round() as i32)))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         self.data.as_ref()
     }
@@ -198,6 +327,14 @@ fn sbix_handle_pins_strike_bytes_and_decodes_only_the_requested_shape() {
     let image = face
         .glyph_image(7, 80, GlyphImageFormat::Png as u32)
         .unwrap();
+    assert_ne!(face.glyph_image_formats() & 16, 0);
+    assert_ne!(face.glyph_formats(7, 109, 109).unwrap() & 16, 0);
+    assert_eq!(face.glyph_formats(7, 70, 100).unwrap() & 16, 0);
+    assert_eq!(face.glyph_formats(u16::MAX, 0, 109).unwrap(), 0);
+    assert_eq!(
+        image.origins(&face).unwrap()[0],
+        [-4, image.size[1] as i32 - 27]
+    );
     drop(face);
     assert_eq!(image.id.ppem, 109);
     assert_eq!(image.offset, [4., 27. - image.size[1] as f32]);

@@ -137,6 +137,12 @@ pub struct FontFragment {
     bytes: Blob,
     range: Range<usize>,
 }
+impl FontFragment {
+    pub(super) fn offset(&self) -> u32 {
+        // A font snapshot is bounded by the sfnt 32-bit table offsets.
+        self.range.start as u32
+    }
+}
 impl AsRef<[u8]> for FontFragment {
     fn as_ref(&self) -> &[u8] {
         &self.bytes[self.range.clone()]

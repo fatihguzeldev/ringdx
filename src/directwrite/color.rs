@@ -21,6 +21,7 @@ pub(super) struct Colors {
     count: usize,
     bases: Vec<(u16, Range<usize>)>,
     layers: Vec<ColorLayer>,
+    pub(super) formats: std::cell::OnceCell<u32>,
     has_images: bool,
 }
 

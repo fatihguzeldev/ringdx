@@ -721,17 +721,11 @@ mod tests {
         let b = device
             .create_buffer(HeapType::Default, 64, ResourceState::COMMON)
             .unwrap();
+        let mapping = ComponentMapping::new(0x1a81).unwrap();
         let set = |slot, buffer, format, first, count| {
-            let descriptor = Descriptor::buffer(
-                buffer,
-                Some(ComponentMapping::default()),
-                first,
-                count,
-                0,
-                format as u32,
-                false,
-            )
-            .unwrap();
+            let descriptor =
+                Descriptor::buffer(buffer, Some(mapping), first, count, 0, format as u32, false)
+                    .unwrap();
             heap.write(slot, Rc::new(descriptor)).unwrap();
         };
         set(129, None, TypedFormat::Rg32Uint, 0, 1);
@@ -741,6 +735,7 @@ mod tests {
         set(128, Some(&a), TypedFormat::Rg8Uint, 1, 1);
         let single = ShaderTable::snapshot(&table).unwrap();
         let payload = single.reads[1].as_ref().unwrap();
+        assert_eq!(payload.components, mapping);
         assert_eq!(
             (payload.typed_format, payload.offset, payload.size),
             (Some(TypedFormat::Rg8Uint), 2, 2)
@@ -753,6 +748,10 @@ mod tests {
         set(128, Some(&a), TypedFormat::Rg8Uint, 2, 2);
         let packed = ShaderTable::snapshot(&table).unwrap();
         let payload = packed.reads[1].as_ref().unwrap();
+        assert_eq!(payload.components, mapping);
+        let metadata = packed.reads[0].as_ref().unwrap();
+        assert_eq!(metadata.components, ComponentMapping::default());
+        assert_eq!(metadata.size, 130 * 8);
         assert_eq!(
             (payload.typed_format, payload.size),
             (Some(TypedFormat::Rg8Uint), 8)

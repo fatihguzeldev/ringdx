@@ -156,26 +156,7 @@ impl Load<'_> {
             55,
             &[&[write, index, read, valid, read, index, IMM, u32::MAX]],
         );
-        if opcode == 45 {
-            // Preserve load extensions for the ordinary typed-buffer decoder.
-            // Narrow formats synthesize alpha=1 on loads, including OOB.
-            // A null descriptor must instead return zero in every component.
-            op(
-                45 | (prefix[0] & 0x8000_0000),
-                &[
-                    &prefix[1..header],
-                    &[
-                        WRITE | (dst[0] & 0xf0),
-                        valid,
-                        X,
-                        index,
-                        0x0010_7000 | (token & 0xfff),
-                        data,
-                    ],
-                ],
-            );
-            op(55, &[dst, &[Y, meta, XYZW, valid, IMM, 0]]);
-        } else if raw {
+        if raw {
             for lane in 0..4 {
                 if dst[0] & (16 << lane) != 0 {
                     let source = (token >> (4 + lane * 2)) & 3;
@@ -195,15 +176,19 @@ impl Load<'_> {
                 }
             }
         } else {
+            // Retain extensions for the ordinary typed / structured decoder.
+            // Narrow formats synthesize alpha=1, and either kind can force
+            // a constant via component mapping. Null views always read zero.
             op(
-                167,
+                opcode | (prefix[0] & 0x8000_0000),
                 &[
-                    dst,
-                    &[X, index],
+                    &prefix[1..header],
+                    &[WRITE | (dst[0] & 0xf0), valid, X, index],
                     &prefix[addr..],
                     &[0x0010_7000 | (token & 0xfff), data],
                 ],
             );
+            op(55, &[dst, &[Y, meta, XYZW, valid, IMM, 0]]);
         }
         Ok(())
     }

@@ -409,6 +409,7 @@ impl ShaderTable {
         slot: u32,
         memory: BufferMemory,
         typed_format: Option<TypedFormat>,
+        components: ComponentMapping,
     ) -> Result<()> {
         if u64::from(memory.size()) > self.0.device.buffer_limit() {
             return Err(Error::UNSUPPORTED);
@@ -424,7 +425,7 @@ impl ShaderTable {
             size: memory.size(),
             buffer: memory,
             counter: None,
-            components: ComponentMapping::default(),
+            components,
             typed_format,
         };
         self.update(Register::Resource, slot, None, |views| {

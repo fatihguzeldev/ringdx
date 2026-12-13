@@ -111,6 +111,7 @@ impl ShaderTable {
         sources: Vec<(Buffer, Range<u32>)>,
         size: u32,
         format: Option<TypedFormat>,
+        mapping: ComponentMapping,
     ) -> Result<()> {
         let payload = BufferMemory::zeroed(size);
         let mut copies = Vec::new();
@@ -133,7 +134,7 @@ impl ShaderTable {
             });
             destination_offset += size;
         }
-        self.bind_synthetic_srv(slot, payload, format)?;
+        self.bind_synthetic_srv(slot, payload, format, mapping)?;
         let sources = sources.into_iter().map(|(buffer, _)| buffer).collect();
         let gather = Rc::new(Gather { sources, copies });
         self.update(

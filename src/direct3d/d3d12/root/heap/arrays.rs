@@ -13,6 +13,7 @@ struct Sources {
     buffers: Vec<(Buffer, Range<u32>)>,
     indices: Vec<u32>,
     format: Option<TypedFormat>,
+    mapping: Option<ComponentMapping>,
 }
 
 impl Sources {
@@ -83,11 +84,14 @@ impl Sources {
                     }
                 }
             }
-            let view = Some((buffer, range.clone()));
-            return match self.format {
-                Some(format) => table.write_typed_srv(slot, format, view),
-                None => table.write_srv(slot, view),
-            };
+            return table.bind_buffer_descriptor(
+                slot,
+                self.mapping,
+                if self.format.is_none() { stride } else { 0 },
+                self.format,
+                Some((buffer, range.clone())),
+                None,
+            );
         }
         let mut starts = Vec::new();
         starts
@@ -113,7 +117,13 @@ impl Sources {
             let index = first - self.buffers[i].1.start / stride + starts[i];
             row[..4].copy_from_slice(&index.to_le_bytes());
         }
-        table.bind_array_sources(slot, self.buffers, bytes, self.format)
+        table.bind_array_sources(
+            slot,
+            self.buffers,
+            bytes,
+            self.format,
+            self.mapping.unwrap_or_default(),
+        )
     }
 }
 
@@ -182,7 +192,9 @@ impl Heap {
             };
             let buffer = buffer.upgrade()?;
             if array.payload {
-                if *mapping != ComponentMapping::default() {
+                if *sources.mapping.get_or_insert(*mapping) != *mapping
+                    || array.kind == StorageKind::Raw && *mapping != ComponentMapping::default()
+                {
                     return Err(Error::UNSUPPORTED);
                 }
                 sources.add(i, span.len(), buffer, range.clone())?;
@@ -193,6 +205,11 @@ impl Heap {
             bytes[i * 8 + 4..i * 8 + 8].copy_from_slice(&count.to_le_bytes());
         }
         sources.bind(table, array, &mut bytes)?;
-        table.bind_synthetic_srv(array.slot, BufferMemory::new(bytes.into()), None)
+        table.bind_synthetic_srv(
+            array.slot,
+            BufferMemory::new(bytes.into()),
+            None,
+            ComponentMapping::default(),
+        )
     }
 }

@@ -368,7 +368,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         // reference falls below the D32 value.
         let views: &[(f32, &[u64], [u32; 3])] = match aspect {
             Depth => &[
-                (32768. / 65535., &[0, 128, 9], [53, 56, 55]),
+                // A color plane first must not select the decoder for the
+                // following depth planes in the same comparison table.
+                (32768. / 65535., &[0], [56, 56, 0]),
+                (32768. / 65535., &[128, 9], [53, 56, 55]),
                 (32768. / 65535., &[127], [39, 41, 40]),
                 (8388608. / 16777215., &[2], [44, 46, 45]),
             ],
@@ -381,7 +384,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 (0.5, &[127, 2], [41, 41, 0]),
             ],
         };
-        for &(red, slots, [resource, srv, target]) in views {
+        for &(red, slots, [resource, srv, dsv_format]) in views {
             let oversized = shape == 8 && red == 0.5;
             // (format, upload offset, destination +X face, component routes)
             let block = match (shape, red == 0.25) {
@@ -399,10 +402,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             if shape == 3 {
                 h.host.words(448, &[resource]);
                 h.host.words(744, &[srv]);
-                if aspect != Color {
+                if dsv_format != 0 {
                     h.host.words(464, &[2]);
                     h.host.words(768, &[u32::from(aspect == Stencil)]);
-                    h.host.words(784, &[target, 3, 0, 0, 0, 0]);
+                    h.host.words(784, &[dsv_format, 3, 0, 0, 0, 0]);
                 }
             }
             if matches!(shape, 6 | 10) {
@@ -429,7 +432,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             } else if oversized {
                 h.host.words(444, &[0x10000 | 680]);
             }
-            let initial = if aspect != Color {
+            let initial = if dsv_format != 0 {
                 0x10
             } else if block.is_some() {
                 0x400u32
@@ -461,7 +464,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.memory[848..856].copy_from_slice(&image.to_le_bytes());
                 h.host.words(856, &[0, 0, face, 0, 0, 0, 0, 0, 0, 0]);
                 call!(list, 16, &[848, 0, 0, 0, 800, 0]);
-            } else if aspect != Color {
+            } else if dsv_format != 0 {
                 call!(dev, 21, &[image, 784, dsv]);
                 let (flags, value, stencil) = if aspect == Stencil {
                     (3, 0, red as u64)

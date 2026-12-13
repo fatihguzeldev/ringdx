@@ -3,6 +3,7 @@
 use super::super::InterfaceRef;
 use super::*;
 mod extended;
+mod source;
 
 fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
     words.into_iter().flat_map(u16::to_le_bytes).collect()
@@ -110,6 +111,9 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
+        if matches!(slot, 3..=6 | 12) {
+            return source::analyze(host, slot, a);
+        }
         if slot >= 10 {
             return self.extended_analysis(host, slot, a);
         }

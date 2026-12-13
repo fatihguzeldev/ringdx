@@ -152,6 +152,7 @@ struct Guest {
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
     text_runs: Vec<(u64, Vec<u16>)>,
+    analysis_ranges: Vec<(std::ops::Range<u32>, u8)>,
 }
 
 impl Guest {
@@ -161,6 +162,7 @@ impl Guest {
             guest_thread: 0,
             core_events: Default::default(),
             text_runs: Vec::new(),
+            analysis_ranges: Vec::new(),
             base: if width == PointerWidth::Bits32 {
                 0x1000
             } else {
@@ -204,11 +206,45 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dwrite_analysis_sink(
+        &mut self,
+        sink: u64,
+        positions: std::ops::Range<u32>,
+        value: TextAnalysis<'_>,
+    ) -> Result<()> {
+        if sink != 71 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let marker = match value {
+            TextAnalysis::LineBreakpoints(v) => {
+                assert_eq!(v.len(), positions.len());
+                assert_eq!(v[1] >> 2 & 3, 2);
+                assert_eq!(v[3] >> 2 & 3, 3);
+                6
+            }
+            TextAnalysis::Bidi { resolved, .. } => resolved,
+            TextAnalysis::Script { no_visual, .. } => u8::from(no_visual),
+            TextAnalysis::NumberSubstitution(_) => 5,
+            TextAnalysis::Orientation { angle, .. } => angle as u8,
+        };
+        self.analysis_ranges.push((positions, marker));
+        Ok(())
+    }
     fn dwrite_text_span(
         &mut self,
         source: u64,
         positions: std::ops::Range<u32>,
     ) -> Result<TextSpan> {
+        if source == 64 && matches!(positions.start, 5 | 7) && positions.end == 9 {
+            return Ok(TextSpan {
+                text: if positions.start == 5 {
+                    vec![0x41, 0xd83d]
+                } else {
+                    vec![0xde42, 10]
+                },
+                locale: "en-US".into(),
+            });
+        }
         if source != 57 || positions != (5..8) {
             return Err(Error::INVALID_ARGUMENT);
         }

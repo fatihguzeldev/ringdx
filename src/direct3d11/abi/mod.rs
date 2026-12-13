@@ -110,7 +110,54 @@ pub struct TextSpan {
     pub locale: String,
 }
 
+/// Attributes constant over the span supplied by the analysis source.
+/// The host retains the optional substitution object through the sink call.
+#[derive(Clone, Copy, Default)]
+pub struct AnalysisAttributes {
+    pub right_to_left: bool,
+    pub stacked: bool,
+    pub bidi_level: Option<u8>,
+    pub substitution: Option<InterfaceRef>,
+}
+
+/// Values for one synchronous IDWriteTextAnalysisSink callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAnalysis<'a> {
+    Script {
+        script: u16,
+        no_visual: bool,
+    },
+    Bidi {
+        explicit: u8,
+        resolved: u8,
+    },
+    NumberSubstitution(Option<InterfaceRef>),
+    LineBreakpoints(&'a [u8]),
+    Orientation {
+        angle: u32,
+        adjusted_level: u8,
+        sideways: bool,
+        right_to_left: bool,
+    },
+}
+
 pub trait Host {
+    fn dwrite_analysis_attributes(
+        &mut self,
+        _source: u64,
+        _positions: std::ops::Range<u32>,
+    ) -> Result<AnalysisAttributes> {
+        Ok(Default::default())
+    }
+    fn dwrite_analysis_sink(
+        &mut self,
+        _sink: u64,
+        _positions: std::ops::Range<u32>,
+        _value: TextAnalysis<'_>,
+    ) -> Result<()> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     fn dwrite_text_span(
         &mut self,
         _source: u64,

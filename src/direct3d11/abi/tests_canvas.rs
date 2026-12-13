@@ -1006,3 +1006,35 @@ fn analyzer_orientations_preserve_origin_and_spacing_allows_in_place_clusters() 
         );
     }
 }
+
+#[test]
+fn analyzer_callbacks_join_fragmented_utf16_and_propagate_the_first_sink_error() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 48;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        for slot in [3, 4, 5, 6, 12] {
+            assert_eq!(
+                call!(analyzer, slot, &[64, 5, 4, 73]),
+                Err(Error::UNSUPPORTED)
+            );
+            assert!(h.analysis_ranges.is_empty());
+            call!(analyzer, slot, &[64, 5, 4, 71]).unwrap();
+            let events = std::mem::take(&mut h.analysis_ranges);
+            match slot {
+                3 => assert_eq!(events, [(5..8, 0), (8..9, 1)]),
+                4 => assert_eq!(events, [(5..9, 0)]),
+                5 => assert_eq!(events, [(5..7, 5), (7..9, 5)]),
+                6 => assert_eq!(events, [(5..9, 6)]),
+                12 => assert_eq!(events, [(5..6, 1), (6..8, 0), (8..9, 1)]),
+                _ => unreachable!(),
+            }
+        }
+    }
+}

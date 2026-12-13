@@ -19,15 +19,22 @@ impl TextFormat {
     }
 
     pub(super) fn upright(&self, text: &[u16]) -> bool {
-        if self.vertical_flow.is_none() {
-            return false;
-        }
-        if self.stacked {
-            return true;
-        }
+        self.vertical_flow.is_some() && TextAnalyzer::upright(text, self.stacked)
+    }
+}
+impl TextAnalyzer {
+    pub(crate) fn upright(text: &[u16], stacked: bool) -> bool {
+        use unicode_script::UnicodeScript;
         let Some(ch) = crate::directwrite::analysis::scalars(text).next() else {
             return false;
         };
+        // Stacking connected scripts would split joining strokes.
+        if stacked {
+            return !matches!(
+                ch.script(),
+                Script::Arabic | Script::Syriac | Script::Phags_Pa | Script::Ogham
+            );
+        }
         !matches!(
             CodePointMapData::<VerticalOrientation>::new().get(ch),
             VerticalOrientation::Rotated

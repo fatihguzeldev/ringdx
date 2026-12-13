@@ -9,6 +9,7 @@ pub use factory::{
     CollectionLoader, FACTORY_IID, Factories, Factory, FactoryType, FileLoader, FontStream,
 };
 mod analysis;
+pub(crate) use analysis::bidi_levels;
 pub use analysis::{
     GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script, ShapedRun,
     TextAnalyzer, TextCluster, Typography, analyze_text,

@@ -55,10 +55,7 @@ impl Device {
         if self
             .feature_level()
             .is_some_and(|level| level < FeatureLevel::Level10_0)
-            || format.buffer_view().is_none_or(|layout| {
-                !layout.writable()
-                    && !matches!(format, TypedFormat::Bgra8Unorm | TypedFormat::Bgrx8Unorm)
-            })
+            || !format.buffer_renderable()
             || self.check_format_support(format as u32)? & FORMAT_RENDER_TARGET == 0
         {
             return Err(Error::UNSUPPORTED);

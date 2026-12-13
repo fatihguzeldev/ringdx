@@ -678,23 +678,17 @@ impl ImmediateContext {
             if buffer.owner.is_mapped() {
                 return Err(Error::INVALID_CALL);
             }
-            let (words, count) = buffer
-                .format
-                .buffer_view()
-                .unwrap()
-                .clear_pattern(color.map(f32::to_bits), true);
-            let bytes = buffer.bytes();
-            let stride = buffer.format.bytes_per_pixel();
-            for range in revision1::buffer_clear_ranges(bytes, stride, rects) {
-                renderer
-                    .clear_modern_buffer_pattern(
-                        &buffer.target.buffer,
-                        range,
-                        &words[..count],
-                        predicate.as_ref(),
-                    )
-                    .map_err(|error| self.0.render_error(error))?;
-            }
+            buffer
+                .target
+                .clear(
+                    renderer,
+                    buffer.format,
+                    buffer.image.width(),
+                    color,
+                    rects,
+                    predicate.as_ref(),
+                )
+                .map_err(|error| self.0.render_error(error))?;
             self.context_state().buffer_updated(&buffer.owner);
             return Ok(());
         }

@@ -27,10 +27,7 @@ const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
 
 pub(super) fn decode_typed_buffer_format(value: u32) -> Option<TypedFormat> {
-    TypedFormat::BUFFER_VIEWS
-        .iter()
-        .map(|&(format, ..)| format)
-        .find(|&format| format as u32 == value)
+    TypedFormat::buffer_format(value)
 }
 
 #[derive(Clone)]
@@ -881,7 +878,7 @@ impl ImmediateContext {
                 },
                 |layout| layout.clear_pattern(values, matches!(clear, UavClear::Float(_))),
             );
-        for range in super::revision1::buffer_clear_ranges(range, stride, rects) {
+        for range in crate::graphics::modern::buffer_clear_ranges(range, stride, rects) {
             renderer
                 .clear_modern_buffer_pattern(
                     &view.1.storage.memory,

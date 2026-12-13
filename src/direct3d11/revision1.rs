@@ -290,19 +290,6 @@ impl ClearTarget {
     }
 }
 
-pub(super) fn buffer_clear_ranges(
-    bytes: std::ops::Range<u32>,
-    stride: u32,
-    rects: &[crate::graphics::Rect],
-) -> impl Iterator<Item = std::ops::Range<u32>> {
-    let start = bytes.start;
-    rects.is_empty().then_some(bytes).into_iter().chain(
-        rects
-            .iter()
-            .map(move |rect| start + rect.left * stride..start + rect.right * stride),
-    )
-}
-
 pub(super) fn discard_allowed(device: &Device, resource: &super::TextureResource) -> Result<()> {
     use super::{BufferUsage, TextureResource, TextureUsage};
     device.dxgi_device().check_live()?;

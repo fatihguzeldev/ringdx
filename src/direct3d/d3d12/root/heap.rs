@@ -432,8 +432,19 @@ pub(in crate::direct3d::d3d12) struct Link {
     pub(super) array: Option<crate::shaders::dxbc::BufferArray>,
 }
 
+// Scope the cache to one graphics snapshot. The links keep all heaps alive
+// for its duration; subsequent command submissions must rescan volatile rows.
+pub(in crate::direct3d::d3d12) type SharedArrays = std::collections::HashMap<
+    (*const Heap, u32, u32, crate::shaders::dxbc::StorageKind),
+    super::super::descriptors::ArrayView,
+>;
+
 impl Link {
-    pub(in crate::direct3d::d3d12) fn bind(&self, table: &ShaderTable) -> Result<()> {
+    pub(in crate::direct3d::d3d12) fn bind(
+        &self,
+        table: &ShaderTable,
+        shared: Option<&mut SharedArrays>,
+    ) -> Result<()> {
         let index = self
             .table
             .base
@@ -441,7 +452,15 @@ impl Link {
             .ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &self.table.heap;
         if let Some(array) = self.array {
-            heap.bind_array(table, index, array)?;
+            let key = (Rc::as_ptr(heap), index, array.count, array.kind);
+            if let Some(view) = shared.as_ref().and_then(|cache| cache.get(&key)) {
+                table.share_array(array.slot, view)?;
+            } else {
+                heap.bind_array(table, index, array)?;
+                if let Some(cache) = shared {
+                    cache.insert(key, table.array_view(array.slot));
+                }
+            }
         } else if let Some(remaining) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live
@@ -489,6 +508,15 @@ mod tests {
             unreachable!()
         }
         fn dispatch_modern(&mut self, _: &Dispatch<'_>) -> std::result::Result<(), RenderError> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn copy_tile_buffers(
+            &mut self,
+            copies: &[crate::graphics::tiled::TileBufferCopy],
+            _: Option<&crate::graphics::modern::Predicate>,
+        ) -> std::result::Result<(), RenderError> {
+            assert_eq!(copies.len(), 2);
             self.0 += 1;
             Ok(())
         }
@@ -588,9 +616,22 @@ mod tests {
             heap.write(index, Rc::new(descriptor)).unwrap();
         }
         let views = table.snapshot().unwrap();
+        let mut gpu = Gpu::default();
         for stage in views.iter().flatten() {
             assert_eq!(stage.reads[0].as_ref().unwrap().size, 256 * 8);
             assert_eq!(stage.reads[1].as_ref().unwrap().size, 16);
+            stage.gather_arrays(&mut gpu).unwrap();
+        }
+        assert_eq!(gpu.0, 1);
+        for slot in 0..2 {
+            let ids = [0, 1].map(|stage| {
+                views[stage].as_ref().unwrap().reads[slot]
+                    .as_ref()
+                    .unwrap()
+                    .buffer
+                    .id()
+            });
+            assert_eq!(ids[0], ids[1]);
         }
         let writes = device
             .create_compute_pipeline(&crate::test_dxbc::compute_fill_shader())
@@ -599,14 +640,41 @@ mod tests {
             .unwrap();
         writes.write_uav(0, Some((&b, 0..8))).unwrap();
         let uavs = ShaderTable::snapshot(&writes).unwrap();
-        assert_eq!(
-            views[0].as_ref().unwrap().validate_with_uavs(
-                &mut GroupStates::default(),
-                ResourceState::NON_PIXEL_SHADER_RESOURCE,
-                &uavs,
-            ),
-            Err(Error::UNSUPPORTED)
-        );
+        for (stage, usage) in [
+            ResourceState::NON_PIXEL_SHADER_RESOURCE,
+            ResourceState::PIXEL_SHADER_RESOURCE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                views[stage].as_ref().unwrap().validate_with_uavs(
+                    &mut GroupStates::default(),
+                    usage,
+                    &uavs,
+                ),
+                Err(Error::UNSUPPORTED)
+            );
+        }
+        // The next snapshot must honor volatile writes, even when the heap,
+        // offset and range have not changed.
+        let replacement = Descriptor::buffer(
+            Some(&a),
+            Some(ComponentMapping::default()),
+            0,
+            2,
+            0,
+            39,
+            true,
+        )
+        .unwrap();
+        heap.write(3 + 255, Rc::new(replacement)).unwrap();
+        for stage in table.snapshot().unwrap().iter().flatten() {
+            assert_eq!(
+                stage.reads[1].as_ref().unwrap().buffer.id(),
+                a.memory().id()
+            );
+        }
     }
 
     #[test]

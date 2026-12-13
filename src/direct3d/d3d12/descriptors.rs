@@ -17,6 +17,7 @@ use crate::{
         StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureUse,
     },
 };
+pub(super) use arrays::ArrayView;
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,6 +31,7 @@ enum Register {
 #[derive(Clone)]
 enum Retained {
     Buffer(Buffer, Range<u32>),
+    Gather(Rc<arrays::Gather>),
     Texture(Rc<[Rc<Color>]>),
 }
 
@@ -88,9 +90,6 @@ impl Bindings {
                 return Err(Error::UNSUPPORTED);
             }
         }
-        for array in &self.arrays {
-            array.validate(uavs, states, read)?;
-        }
         for (&(register, slot), view) in &self.resources {
             let usage = match register {
                 Register::Constant => S::VERTEX_AND_CONSTANT_BUFFER,
@@ -117,6 +116,7 @@ impl Bindings {
                     }
                     states.access_buffer_range(buffer, usage, range.clone())?
                 }
+                Retained::Gather(array) => array.validate(uavs, states, read)?,
                 Retained::Texture(planes) => {
                     for plane in planes.iter() {
                         states.access(&plane.tracking, usage)?
@@ -356,6 +356,13 @@ impl ShaderTable {
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
+        self.snapshot_with_arrays(None)
+    }
+
+    pub(super) fn snapshot_with_arrays(
+        &self,
+        mut shared: Option<&mut super::root::heap::SharedArrays>,
+    ) -> Result<Rc<Bindings>> {
         let links = self.0.links.borrow();
         let views = self.0.views.borrow().clone();
         if links.is_empty() {
@@ -373,7 +380,7 @@ impl ShaderTable {
             None,
         );
         for link in links.iter() {
-            link.bind(&target)?;
+            link.bind(&target, shared.as_deref_mut())?;
         }
         Ok(target.0.views.borrow().clone())
     }

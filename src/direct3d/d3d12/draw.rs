@@ -121,10 +121,12 @@ impl GraphicsTable {
     }
     pub(super) fn snapshot(&self) -> Result<TableSnapshot> {
         let mut result: TableSnapshot = Default::default();
-        result[0] = Some(self.vertex.snapshot()?);
-        result[1] = Some(self.pixel.snapshot()?);
+        let mut shared = Default::default();
+        let mut bind = |table: &ShaderTable| table.snapshot_with_arrays(Some(&mut shared));
+        result[0] = Some(bind(&self.vertex)?);
+        result[1] = Some(bind(&self.pixel)?);
         for (slot, stage) in result[2..].iter_mut().zip(&self.extra) {
-            *slot = stage.as_ref().map(ShaderTable::snapshot).transpose()?;
+            *slot = stage.as_ref().map(&mut bind).transpose()?;
         }
         Ok(result)
     }

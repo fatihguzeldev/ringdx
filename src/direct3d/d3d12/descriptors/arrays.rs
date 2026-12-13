@@ -67,7 +67,44 @@ impl Bindings {
     }
 }
 
+// A graphics stage can reuse an earlier stage's two physical views.
+// Retain sources in every stage for state validation, but only the stage
+// that created the payload records GPU copies.
+pub(in crate::direct3d::d3d12) struct ArrayView {
+    metadata: StorageView,
+    payload: Option<StorageView>,
+    source: Option<Retained>,
+}
+
 impl ShaderTable {
+    pub(in crate::direct3d::d3d12) fn array_view(&self, slot: u32) -> ArrayView {
+        let views = self.0.views.borrow();
+        ArrayView {
+            metadata: views.reads[slot as usize].as_ref().unwrap().clone(),
+            payload: views.reads.get(slot as usize + 1).cloned().flatten(),
+            source: views
+                .resources
+                .get(&(Register::Resource, slot + 1))
+                .cloned(),
+        }
+    }
+
+    pub(in crate::direct3d::d3d12) fn share_array(
+        &self,
+        slot: u32,
+        array: &ArrayView,
+    ) -> Result<()> {
+        self.update(
+            Register::Resource,
+            slot + 1,
+            array.source.clone(),
+            |views| {
+                set(&mut views.reads, slot, Some(array.metadata.clone()))?;
+                set(&mut views.reads, slot + 1, array.payload.clone())
+            },
+        )
+    }
+
     pub(in crate::direct3d::d3d12) fn bind_array_sources(
         &self,
         slot: u32,
@@ -98,10 +135,15 @@ impl ShaderTable {
         }
         self.bind_synthetic_srv(slot, payload, format)?;
         let sources = sources.into_iter().map(|(buffer, _)| buffer).collect();
-        let mut current = self.0.views.borrow_mut();
-        Rc::make_mut(&mut current)
-            .arrays
-            .push(Rc::new(Gather { sources, copies }));
-        Ok(())
+        let gather = Rc::new(Gather { sources, copies });
+        self.update(
+            Register::Resource,
+            slot,
+            Some(Retained::Gather(gather.clone())),
+            |views| {
+                views.arrays.push(gather);
+                Ok(())
+            },
+        )
     }
 }

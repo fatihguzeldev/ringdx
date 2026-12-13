@@ -49,8 +49,13 @@ impl Amplification {
         else {
             return Err(bad());
         };
-        let values = Values::parse(&records, at, 0, 1)?;
-        let md = Metadata::new(&records, &values.values, at)?;
+        Self::lower(&parts, &records, at, payload_bytes)
+    }
+
+    fn lower(parts: &Parts<'_>, records: &[Record], at: usize, payload_bytes: u32) -> Result<Self> {
+        let bad = || invalid(at);
+        let values = Values::parse(records, at, 0, 1)?;
+        let md = Metadata::new(records, &values.values, at)?;
         let [0, 0, props] = entry(&md, "as", at)? else {
             return Err(bad());
         };
@@ -72,7 +77,7 @@ impl Amplification {
             payload_bytes,
             ..Default::default()
         };
-        let sig = function(&mut words, sig, values, &records, 0, false, at)?;
+        let sig = function(&mut words, sig, values, records, 0, false, at)?;
         let fanout = sig.amplification.ok_or_else(bad)?;
         Ok(Self {
             compute: std::rc::Rc::new(compile(words, at)?),
@@ -186,18 +191,54 @@ impl Body {
             self.mesh_store(0, address, v)?;
         }
         self.code.push(0x0100_0015);
-        // Distribute copying of the payload across the parent workgroup.
-        for start in (0..len).step_by(self.sig.threads as usize) {
-            let i = self.binary(0, [uint(start), lane])?;
-            let active = self.compare(36, [i, uint(len)])?;
-            self.instruction(31 | 1 << 18, &[], &[active])?;
-            let byte = self.binary(2, [i, uint(4)])?;
-            let value = self.shared_load(slot, byte, false)?;
-            let dst = self.binary(0, [base, byte])?;
-            let dst = self.binary(0, [dst, uint(16)])?;
-            self.mesh_store(0, dst, value)?;
-            self.code.push(0x0100_0015);
-        }
+        // Stride through shared words in the shader. Unrolling the 16 KiB
+        // limit for a one-lane group would exhaust temporary registers.
+        let payload_base = self.binary(0, [base, uint(16)])?;
+        let cursor = self.temp()?;
+        self.instruction(54, &[0x0010_0012, cursor], &[lane])?;
+        let i = Self::result(cursor, false);
+        self.code.push(0x0100_0030); // loop
+        let active = self.compare(36, [i, uint(len)])?;
+        self.instruction(3, &[], &[active])?; // breakc_z
+        let byte = self.binary(2, [i, uint(4)])?;
+        let value = self.shared_load(slot, byte, false)?;
+        let dst = self.binary(0, [payload_base, byte])?;
+        self.mesh_store(0, dst, value)?;
+        self.instruction(30, &[0x0010_0012, cursor], &[i, uint(self.sig.threads)])?;
+        self.code.push(0x0100_0016); // endloop
         Ok(())
     }
+}
+
+#[test]
+fn mesh_payload_copy_uses_constant_shader_space_for_sixteen_kib() {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/dxil/payload.as.dxil"
+    ));
+    let small = Amplification::parse(bytes, 8).unwrap();
+    let parts = Parts::parse(bytes).unwrap();
+    let (chunk, _) = parts.program.unwrap();
+    let (_, mut records) = super::super::super::decode(chunk).unwrap();
+    // Grow the fixture's two-u32 payload and its sign-rotated size metadata.
+    let payload = records
+        .iter_mut()
+        .find(|r| r.block == 17 && r.code == 20 && matches!(&r.args[..], [0, a, b] if a == b))
+        .unwrap();
+    payload.args.resize(4097, payload.args[1]);
+    let size = records
+        .iter_mut()
+        .find(|r| r.block == 11 && r.code == 4 && r.args == [8 << 1])
+        .unwrap();
+    size.args[0] = 16384 << 1;
+    let large = Amplification::lower(&parts, &records, chunk.offset, 16384).unwrap();
+    assert_eq!(large.stride, 16400);
+    assert!(large.compute.source().len() < small.compute.source().len() + 256);
+    let shader = naga::front::wgsl::parse_str(large.compute.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&shader)
+    .unwrap();
 }

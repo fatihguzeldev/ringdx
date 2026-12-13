@@ -1199,7 +1199,7 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
-    fn supports_feedback_transcode(&self) -> bool {
+    fn supports_feedback_transcode(&self, _plane: super::modern::FeedbackPlane) -> bool {
         false
     }
     fn transcode_feedback(

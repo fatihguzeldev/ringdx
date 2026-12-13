@@ -106,6 +106,13 @@ impl StorageTextureView {
 pub struct FeedbackTranscode<'a> {
     pub map: &'a BufferMemory,
     pub decoded: &'a BufferMemory,
+    pub plane: FeedbackPlane,
+    pub encode: bool,
+}
+
+/// The same plane is validated before submission and bound at execution.
+#[derive(Clone, Copy)]
+pub struct FeedbackPlane {
     pub map_word: u32,
     pub map_pitch: u32,
     pub map_origin: [u32; 2],
@@ -113,7 +120,32 @@ pub struct FeedbackTranscode<'a> {
     pub byte_pitch: u32,
     pub extent: [u32; 2],
     pub min_mip: bool,
-    pub encode: bool,
+}
+
+impl FeedbackPlane {
+    /// Include preceding rows within the plane so the shader can use map coordinates.
+    pub fn byte_ranges(self) -> Option<[std::ops::Range<u32>; 2]> {
+        let [x, y] = self.map_origin;
+        let [w, h] = self.extent;
+        if w == 0 || h == 0 || w > self.byte_pitch || x.checked_add(w)? > self.map_pitch {
+            return None;
+        }
+        let count = (y.checked_add(h)? - 1)
+            .checked_mul(self.map_pitch)?
+            .checked_add(x + w)?;
+        let words = if self.min_mip {
+            count
+        } else {
+            count.div_ceil(32)
+        };
+        let map =
+            self.map_word.checked_mul(4)?..self.map_word.checked_add(words)?.checked_mul(4)?;
+        let end = self
+            .byte_offset
+            .checked_add((h - 1).checked_mul(self.byte_pitch)?)?
+            .checked_add(w)?;
+        Some([map, self.byte_offset..end])
+    }
 }
 
 pub struct Dispatch<'a> {

@@ -1292,8 +1292,8 @@ impl Render for Renderer {
         self.run_compute(dispatch)
     }
 
-    fn supports_feedback_transcode(&self) -> bool {
-        true
+    fn supports_feedback_transcode(&self, plane: crate::graphics::modern::FeedbackPlane) -> bool {
+        self.feedback_bindings(plane).is_ok()
     }
 
     fn transcode_feedback(

@@ -13,6 +13,7 @@ use crate::{
 #[derive(Default)]
 struct Gpu {
     feedback: Vec<([u32; 2], u32, bool)>,
+    feedback_limit: Option<u32>,
     copies: Vec<(u64, u32, u64, u32, u32)>,
     deliveries: std::collections::VecDeque<Box<dyn FnOnce()>>,
     clears: Vec<[f32; 4]>,
@@ -25,15 +26,20 @@ struct Gpu {
 }
 
 impl Renderer for Gpu {
-    fn supports_feedback_transcode(&self) -> bool {
-        true
+    fn supports_feedback_transcode(&self, plane: modern::FeedbackPlane) -> bool {
+        plane.byte_ranges().is_some_and(|ranges| {
+            ranges
+                .iter()
+                .all(|r| r.end - r.start <= self.feedback_limit.unwrap_or(u32::MAX))
+        })
     }
     fn transcode_feedback(
         &mut self,
         r: modern::FeedbackTranscode<'_>,
         _: Option<&modern::Predicate>,
     ) -> std::result::Result<(), RenderError> {
-        self.feedback.push((r.extent, r.map_word, r.encode));
+        self.feedback
+            .push((r.plane.extent, r.plane.map_word, r.encode));
         Ok(())
     }
 
@@ -1069,9 +1075,15 @@ fn feedback_copy_and_min_mip_transcode_validate_the_full_chain_before_submission
         list.transcode_feedback(&b, Decoded::Buffer(&bytes), region())
             .unwrap();
         list.close().unwrap();
-        let result = Group::accept(&device, QueueType::Direct, 1, &[&list])
-            .unwrap()
-            .execute(&mut gpu);
+        let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+        if sub == u32::MAX {
+            gpu.feedback_limit = Some(63);
+            assert_eq!(group.execute(&mut gpu), Err(Error::UNSUPPORTED));
+            assert!(gpu.copies.is_empty() && gpu.feedback.is_empty());
+            assert_eq!(b.states()[0].state(), S::COPY_DEST);
+            gpu.feedback_limit = Some(64);
+        }
+        let result = group.execute(&mut gpu);
         if sub == 0 {
             assert_eq!(result, Err(Error::INVALID_ARGUMENT));
             assert!(gpu.copies.is_empty() && gpu.feedback.is_empty());
@@ -1082,6 +1094,27 @@ fn feedback_copy_and_min_mip_transcode_validate_the_full_chain_before_submission
             assert_eq!(gpu.feedback, [([4, 4], 0, false)]);
         }
     }
+}
+
+#[test]
+fn feedback_planes_bound_only_the_selected_slice_and_pitched_rows() {
+    let mut plane = modern::FeedbackPlane {
+        map_word: 65,
+        map_pitch: 8,
+        map_origin: [1, 3],
+        byte_offset: 65536,
+        byte_pitch: 256,
+        extent: [2, 2],
+        min_mip: false,
+    };
+    assert_eq!(plane.byte_ranges(), Some([260..268, 65536..65794]));
+    plane.min_mip = true;
+    assert_eq!(plane.byte_ranges(), Some([260..400, 65536..65794]));
+    plane.byte_offset = u32::MAX - 257;
+    assert_eq!(plane.byte_ranges(), None);
+    plane.byte_offset = 0;
+    plane.map_word = u32::MAX;
+    assert_eq!(plane.byte_ranges(), None);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use crate::{
     },
     graphics::{
         BlitCompletion, BufferImageCopy, Renderer,
-        modern::{BufferMemory, FeedbackTranscode, Predicate},
+        modern::{BufferMemory, FeedbackPlane, FeedbackTranscode, Predicate},
     },
 };
 
@@ -34,10 +34,7 @@ enum Bytes {
 pub(in crate::direct3d::d3d12) struct Transcode {
     map: Map,
     states: std::ops::Range<usize>,
-    word: u32,
-    pitch: u32,
-    origin: [u32; 2],
-    extent: [u32; 2],
+    plane: FeedbackPlane,
     decoded: Bytes,
     encode: bool,
 }
@@ -211,13 +208,23 @@ impl Transcode {
         } else {
             index..index + 1
         };
+        let (byte_offset, byte_pitch) = match &decoded {
+            Bytes::Texture(_, layout) => (0, layout.pitch),
+            Bytes::Buffer(b, start) if b.memory().tiled_resource().is_none() => (*start, width),
+            Bytes::Buffer(..) => (0, width),
+        };
         Ok(Self {
             map: map.clone(),
             states: states.start as usize..states.end as usize,
-            word: d.word_offset(layer, mip),
-            pitch: width,
-            origin,
-            extent,
+            plane: FeedbackPlane {
+                map_word: d.word_offset(layer, mip),
+                map_pitch: width,
+                map_origin: origin,
+                byte_offset,
+                byte_pitch,
+                extent,
+                min_mip: d.min_mip(),
+            },
             decoded,
             encode: r.encode,
         })
@@ -227,7 +234,7 @@ impl Transcode {
         renderer: &impl Renderer,
         states: &mut GroupStates<'a>,
     ) -> Result<()> {
-        if !renderer.supports_feedback_transcode() {
+        if !renderer.supports_feedback_transcode(self.plane) {
             return Err(Error::UNSUPPORTED);
         }
         let (opaque, decoded) = if self.encode {
@@ -242,7 +249,7 @@ impl Transcode {
             Bytes::Buffer(b, start) => states.access_buffer_range(
                 b,
                 decoded,
-                *start..start + self.extent[0] * self.extent[1],
+                *start..start + self.plane.extent[0] * self.plane.extent[1],
             ),
             Bytes::Texture(t, _) => states.access(&t.tracking, decoded),
         }
@@ -253,18 +260,12 @@ impl Transcode {
         predicate: Option<&Predicate>,
         deliver: &mut impl FnMut(BlitCompletion),
     ) -> Result<()> {
-        let run = |renderer: &mut R, decoded: &BufferMemory, byte_offset: u32, byte_pitch: u32| {
+        let run = |renderer: &mut R, decoded: &BufferMemory| {
             renderer.transcode_feedback(
                 FeedbackTranscode {
                     map: self.map.memory(),
                     decoded,
-                    map_word: self.word,
-                    map_pitch: self.pitch,
-                    map_origin: self.origin,
-                    byte_offset,
-                    byte_pitch,
-                    extent: self.extent,
-                    min_mip: self.map.description().min_mip(),
+                    plane: self.plane,
                     encode: self.encode,
                 },
                 predicate,
@@ -272,7 +273,7 @@ impl Transcode {
         };
         match &self.decoded {
             Bytes::Texture(t, layout) => {
-                let scratch = BufferMemory::zeroed(layout.pitch * self.extent[1]);
+                let scratch = BufferMemory::zeroed(layout.pitch * self.plane.extent[1]);
                 if self.encode || predicate.is_some() {
                     renderer.copy_buffer_image(
                         &scratch,
@@ -283,24 +284,24 @@ impl Transcode {
                         },
                     )?;
                 }
-                run(renderer, &scratch, 0, layout.pitch)?;
+                run(renderer, &scratch)?;
                 if !self.encode {
                     renderer.copy_buffer_image(&scratch, &t.image, *layout)?;
                 }
             }
             Bytes::Buffer(b, start) => {
-                let len = self.extent[0] * self.extent[1];
+                let len = self.plane.extent[0] * self.plane.extent[1];
                 if b.memory().tiled_resource().is_some() {
                     let scratch = BufferMemory::zeroed(len);
                     if self.encode || predicate.is_some() {
                         renderer.copy_modern_buffer(b.memory(), *start, &scratch, 0, len)?;
                     }
-                    run(renderer, &scratch, 0, self.extent[0])?;
+                    run(renderer, &scratch)?;
                     if !self.encode {
                         renderer.copy_modern_buffer(&scratch, 0, b.memory(), *start, len)?;
                     }
                 } else {
-                    run(renderer, b.memory(), *start, self.extent[0])?;
+                    run(renderer, b.memory())?;
                 }
                 if !self.encode {
                     b.publish_mapped(renderer, *start..start + len, deliver)?;

@@ -3,48 +3,56 @@
 use super::{Renderer, Result, predication::Arguments};
 use crate::graphics::{
     RenderError,
-    modern::{FeedbackTranscode, Predicate},
+    modern::{FeedbackPlane, FeedbackTranscode, Predicate},
 };
 use wgpu::util::DeviceExt;
 
 impl Renderer {
+    pub(super) fn feedback_bindings(
+        &self,
+        plane: FeedbackPlane,
+    ) -> Result<[std::ops::Range<u64>; 2]> {
+        let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+        let ranges = plane
+            .byte_ranges()
+            .ok_or(RenderError::InvalidCall)?
+            .map(|range| {
+                let start = u64::from(range.start);
+                start - start % alignment..u64::from(range.end).next_multiple_of(4)
+            });
+        if plane
+            .extent
+            .into_iter()
+            .any(|n| n.div_ceil(8) > self.limits.max_compute_workgroups_per_dimension)
+            || ranges
+                .iter()
+                .any(|r| r.end - r.start > self.limits.max_storage_buffer_binding_size)
+        {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(ranges)
+    }
+
     pub(super) fn encode_feedback(
         &mut self,
         request: FeedbackTranscode<'_>,
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        let r = request;
+        let r = request.plane;
         let [x, y] = r.map_origin;
         let [w, h] = r.extent;
-        if w == 0
-            || h == 0
-            || w > r.byte_pitch
-            || r.map.id() == r.decoded.id()
-            || x.checked_add(w).is_none_or(|end| end > r.map_pitch)
-            || y.checked_add(h).is_none()
-            || r.map.tiled_resource().is_some()
-            || r.decoded.tiled_resource().is_some()
-        {
-            return Err(RenderError::InvalidCall);
-        }
-        let count = u64::from(y + h - 1) * u64::from(r.map_pitch) + u64::from(x + w);
-        let words = if r.min_mip { count } else { count.div_ceil(32) };
-        let end =
-            u64::from(r.byte_offset) + u64::from(h - 1) * u64::from(r.byte_pitch) + u64::from(w);
-        if words + u64::from(r.map_word) > u64::from(r.map.size() / 4)
-            || end > u64::from(r.decoded.size())
+        let [opaque, decoded] = self.feedback_bindings(r)?;
+        if request.map.id() == request.decoded.id()
+            || request.map.tiled_resource().is_some()
+            || request.decoded.tiled_resource().is_some()
+            || r.byte_ranges()
+                .is_none_or(|[a, b]| a.end > request.map.size() || b.end > request.decoded.size())
         {
             return Err(RenderError::InvalidCall);
         }
         let grid = [w.div_ceil(8), h.div_ceil(8), 1];
-        if grid[0].max(grid[1]) > self.limits.max_compute_workgroups_per_dimension
-            || u64::from(r.map.size().max(r.decoded.size())).next_multiple_of(4)
-                > self.limits.max_storage_buffer_binding_size
-        {
-            return Err(RenderError::Unsupported);
-        }
-        let map = self.realize_buffer_memory(r.map)?;
-        let bytes = self.realize_buffer_memory(r.decoded)?;
+        let map = self.realize_buffer_memory(request.map)?;
+        let bytes = self.realize_buffer_memory(request.decoded)?;
         self.flush()?;
         let guard = predicate
             .map(|test| self.guard_arguments(test, Arguments::Direct(&grid)))
@@ -69,8 +77,13 @@ impl Renderer {
                 label: Some("Sampler feedback plane"),
                 contents: bytemuck::bytes_of(&[
                     [x, y, w, h],
-                    [r.map_word, r.map_pitch, r.min_mip as u32, r.encode as u32],
-                    [r.byte_offset, r.byte_pitch, 0, 0],
+                    [
+                        r.map_word - (opaque.start / 4) as u32,
+                        r.map_pitch,
+                        r.min_mip as u32,
+                        request.encode as u32,
+                    ],
+                    [r.byte_offset - decoded.start as u32, r.byte_pitch, 0, 0],
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -80,11 +93,19 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: map.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &map,
+                        offset: opaque.start,
+                        size: std::num::NonZeroU64::new(opaque.end - opaque.start),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: bytes.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &bytes,
+                        offset: decoded.start,
+                        size: std::num::NonZeroU64::new(decoded.end - decoded.start),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -104,7 +125,11 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
-        self.mark_buffer_memory_written(if r.encode { r.map } else { r.decoded });
+        self.mark_buffer_memory_written(if request.encode {
+            request.map
+        } else {
+            request.decoded
+        });
         Ok(())
     }
 }

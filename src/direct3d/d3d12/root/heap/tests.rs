@@ -2,11 +2,14 @@ use super::*;
 use crate::{
     direct3d::d3d12::{Device, Devices, QueueType, ResourceState},
     dxgi,
-    graphics::{Clear, Draw, RenderError, Renderer, ResidencyBatch, modern::Dispatch},
+    graphics::{
+        Clear, Draw, RenderError, Renderer, ResidencyBatch,
+        modern::{BufferMemory, Dispatch},
+    },
 };
 
 #[derive(Default)]
-struct Gpu(usize);
+struct Gpu(usize, Vec<Vec<BufferMemory>>);
 impl Renderer for Gpu {
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
@@ -14,7 +17,15 @@ impl Renderer for Gpu {
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
-    fn dispatch_modern(&mut self, _: &Dispatch<'_>) -> std::result::Result<(), RenderError> {
+    fn dispatch_modern(&mut self, packet: &Dispatch<'_>) -> std::result::Result<(), RenderError> {
+        self.1.push(
+            packet
+                .shader_resources
+                .iter()
+                .flatten()
+                .map(|srv| srv.buffer.clone())
+                .collect(),
+        );
         self.0 += 1;
         Ok(())
     }
@@ -664,20 +675,23 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
             },
         )
         .unwrap();
-    let table = device
+    let pipeline = device
         .compile_compute(&code, registers.binding_model())
-        .unwrap()
-        .create_table()
         .unwrap();
+    let bind = |heap: &Rc<Heap>, base, count| {
+        let table = pipeline.create_table().unwrap();
+        table.link(Link {
+            table: Bound::new(heap.clone(), base, std::iter::empty()).unwrap(),
+            offset: 0,
+            file: File::Srv,
+            slot: 0,
+            projection: Some(Projection::Layers(count)),
+            array: None,
+        });
+        table
+    };
     let heap = Heap::new(false, 129, None).unwrap();
-    table.link(Link {
-        table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
-        offset: 0,
-        file: File::Srv,
-        slot: 0,
-        projection: Some(Projection::Layers(129)),
-        array: None,
-    });
+    let table = bind(&heap, 0, 129);
     heap.write(
         128,
         Rc::new(Descriptor::null_texture(false, TextureDimension::D2, 28).unwrap()),
@@ -709,7 +723,9 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     let mut shared = SharedArrays::default();
     let captured = table.snapshot_with_arrays(&mut shared).unwrap();
     let view = captured.textures[1].as_ref().unwrap();
-    let also = table.snapshot_with_arrays(&mut shared).unwrap();
+    let also = bind(&heap, 0, u32::MAX)
+        .snapshot_with_arrays(&mut shared)
+        .unwrap();
     assert_eq!(
         also.reads[0].as_ref().unwrap().buffer.id(),
         captured.reads[0].as_ref().unwrap().buffer.id()
@@ -719,6 +735,20 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         &also.textures[1].as_ref().unwrap().levels
     ));
     assert_eq!(view.depth_or_array_layers, 2);
+    // The same live span aliases across finite and open declarations only.
+    // Distinct starts, lengths and heaps must not alias.
+    assert_eq!(shared.views.len(), 1);
+    let second = Heap::new(false, 129, None).unwrap();
+    second
+        .write(128, Rc::new(Descriptor::texture(&b, false).unwrap()))
+        .unwrap();
+    for (heap, base, count) in [(&heap, 0, 128), (&heap, 1, 128), (&second, 0, 129)] {
+        let rows = bind(heap, base, count)
+            .snapshot_with_arrays(&mut shared)
+            .unwrap();
+        assert_eq!(rows.reads[0].as_ref().unwrap().size, count * 4);
+    }
+    assert_eq!(shared.views.len(), 4);
     let bytes = captured.reads[0]
         .as_ref()
         .unwrap()
@@ -806,9 +836,17 @@ fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_sta
     };
     write(0, 0, 1.);
     write(2047, 0, 0.75);
-    let first = ShaderTable::snapshot(&table).unwrap();
+    let mut shared = SharedArrays::default();
+    let first = table.snapshot_with_arrays(&mut shared).unwrap();
+    let again = table.snapshot_with_arrays(&mut shared).unwrap();
+    let metadata = |snapshot: &crate::direct3d::d3d12::descriptors::Bindings| {
+        snapshot.reads[srv as usize].as_ref().unwrap().buffer.id()
+    };
+    assert_eq!(metadata(&first), metadata(&again));
+    assert_eq!(shared.views.len(), 1);
     write(2047, 0, 0.25);
     let second = ShaderTable::snapshot(&table).unwrap();
+    assert_ne!(metadata(&first), metadata(&second));
     for (snapshot, red) in [(first, 0.75f32), (second, 0.25)] {
         let metadata = snapshot.reads[srv as usize].as_ref().unwrap();
         assert_eq!(metadata.size, 36 * 2048);
@@ -1020,5 +1058,53 @@ fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
             .unwrap();
         assert_eq!(table.exceeds_projection(), slot >= 16);
         table.capture(&device, &mut Default::default()).unwrap();
+    }
+
+    // Force both arrays into their indexed layouts. The same recorded list
+    // binds them twice, then executes again with different volatile contents.
+    let image = Rc::new(Descriptor::texture(&images[0], false).unwrap());
+    textures.write(1, image.clone()).unwrap();
+    textures.write(127, image).unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    for _ in 0..2 {
+        list.set_compute_table(&table);
+        list.dispatch([1; 3]);
+        list.uav_barrier(Some(&output));
+    }
+    list.close().unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let mut gpu = Gpu::default();
+    queue.execute_command_lists(&[&list]).unwrap();
+    device.submit(&mut gpu).unwrap();
+    textures
+        .write(
+            127,
+            Rc::new(Descriptor::null_texture(false, TextureDimension::D2, 28).unwrap()),
+        )
+        .unwrap();
+    let mut changed = words;
+    changed[1] = 4; // Use the new border color on U.
+    changed[7] = 1f32.to_bits();
+    let state = sampler(changed.map(u32::to_le_bytes).as_flattened(), false).unwrap();
+    samplers
+        .write(2047, Rc::new(Descriptor::sampler(state)))
+        .unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.1.len(), 4);
+    for (size, offset, expected) in [
+        (128 * 4, 127 * 4, [1u32, 0]),
+        (2048 * 36, 2047 * 36 + 16, [0, 1f32.to_bits()]),
+    ] {
+        let rows = |i: usize| gpu.1[i].iter().find(|b| b.size() == size).unwrap();
+        assert_ne!(rows(0).id(), rows(2).id());
+        for (i, value) in [0, 2].into_iter().zip(expected) {
+            assert_eq!(rows(i).id(), rows(i + 1).id());
+            let bytes = rows(i).cpu_contents().unwrap();
+            assert_eq!(&bytes[offset..offset + 4], value.to_le_bytes());
+        }
     }
 }

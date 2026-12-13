@@ -71,22 +71,31 @@ impl Bindings {
 // submission. Retain sources in every stage for state validation.
 pub(in crate::direct3d::d3d12) struct ArrayView {
     metadata: StorageView,
-    payload: Option<StorageView>,
+    payload: Option<Payload>,
+}
+
+struct Payload {
+    buffer: Option<StorageView>,
     texture: Option<TextureView>,
-    source: Option<Retained>,
+    source: Retained,
 }
 
 impl ShaderTable {
-    pub(in crate::direct3d::d3d12) fn array_view(&self, slot: u32) -> ArrayView {
+    pub(in crate::direct3d::d3d12) fn array_view(&self, slot: u32, has_payload: bool) -> ArrayView {
         let views = self.0.views.borrow();
         ArrayView {
             metadata: views.reads[slot as usize].as_ref().unwrap().clone(),
-            payload: views.reads.get(slot as usize + 1).cloned().flatten(),
-            texture: views.textures.get(slot as usize + 1).cloned().flatten(),
-            source: views
+            // Sampler rows occupy only one SRV. The adjacent slot may belong
+            // to an unrelated binding in either shader.
+            payload: views
                 .resources
                 .get(&(Register::Resource, slot + 1))
-                .cloned(),
+                .filter(|_| has_payload)
+                .map(|source| Payload {
+                    buffer: views.reads.get(slot as usize + 1).cloned().flatten(),
+                    texture: views.textures.get(slot as usize + 1).cloned().flatten(),
+                    source: source.clone(),
+                }),
         }
     }
 
@@ -96,19 +105,24 @@ impl ShaderTable {
         array: &ArrayView,
         first_stage: bool,
     ) -> Result<()> {
+        self.update(Register::Resource, slot, None, |views| {
+            set(&mut views.reads, slot, Some(array.metadata.clone()))
+        })?;
+        let Some(payload) = &array.payload else {
+            return Ok(());
+        };
         self.update(
             Register::Resource,
             slot + 1,
-            array.source.clone(),
+            Some(payload.source.clone()),
             |views| {
-                if first_stage && let Some(Retained::Gather(gather)) = &array.source {
+                if first_stage && let Retained::Gather(gather) = &payload.source {
                     views.arrays.push(gather.clone());
                 }
-                set(&mut views.reads, slot, Some(array.metadata.clone()))?;
-                if let Some(texture) = &array.texture {
+                if let Some(texture) = &payload.texture {
                     set(&mut views.textures, slot + 1, Some(texture.clone()))
                 } else {
-                    set(&mut views.reads, slot + 1, array.payload.clone())
+                    set(&mut views.reads, slot + 1, payload.buffer.clone())
                 }
             },
         )

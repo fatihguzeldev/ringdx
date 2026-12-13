@@ -957,14 +957,21 @@ impl ShaderTable {
             .ok_or(Error::INVALID_ARGUMENT)
     }
 
+    pub(super) fn indexed_sampler_comparison(&self, slot: u32) -> Result<bool> {
+        let sampler = self.sampler(slot)?;
+        sampler
+            .indexed
+            .then_some(sampler.comparison)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
     pub(super) fn bind_sampler_array(
         &self,
-        slot: u32,
+        comparison: bool,
         srv: u32,
         states: impl ExactSizeIterator<Item = Option<SamplerBinding>>,
     ) -> Result<()> {
-        let declared = self.sampler(slot)?;
-        if !declared.indexed || states.len() > SamplerUse::LINKED_SLOTS {
+        if states.len() > SamplerUse::LINKED_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
         }
         // One 36-byte structured record. Format-dependent border conversion
@@ -976,7 +983,7 @@ impl ShaderTable {
         rows.resize(size, 0);
         for (row, state) in rows.chunks_exact_mut(36).zip(states) {
             let Some(state) = state else { continue };
-            check_sampler(declared, state)?;
+            check_sampler(comparison, state)?;
             let desc = state.desc();
             let [r, g, b, a] = state.border_color().map(f32::to_bits);
             let words = [
@@ -1006,16 +1013,16 @@ impl ShaderTable {
             return Err(Error::INVALID_ARGUMENT);
         }
         if let Some(sampler) = sampler {
-            check_sampler(declared, sampler)?;
+            check_sampler(declared.comparison, sampler)?;
         }
         let mut views = self.0.views.borrow_mut();
         set(&mut Rc::make_mut(&mut views).samplers, slot, sampler)
     }
 }
 
-fn check_sampler(declared: &SamplerUse, state: SamplerBinding) -> Result<()> {
+fn check_sampler(comparison: bool, state: SamplerBinding) -> Result<()> {
     let desc = state.desc();
-    if state.comparison().is_some() != declared.comparison
+    if state.comparison().is_some() != comparison
         || !desc.lod_min.is_finite()
         || !desc.lod_max.is_finite()
         || desc.lod_min > desc.lod_max

@@ -470,6 +470,7 @@ pub(in crate::direct3d::d3d12) struct Link {
 enum ArrayKind {
     Buffer(crate::shaders::dxbc::StorageKind, bool),
     Texture(crate::shaders::dxbc::ComponentType),
+    Sampler { comparison: bool },
 }
 type ArrayKey = (*const Heap, u32, u32, ArrayKind);
 
@@ -506,44 +507,54 @@ impl Link {
             .ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &self.table.heap;
         let indexed = if let Some(array) = self.array {
-            Some((array.count, ArrayKind::Buffer(array.kind, array.payload)))
+            Some((
+                array.count,
+                self.slot,
+                ArrayKind::Buffer(array.kind, array.payload),
+            ))
         } else if let Some(Projection::Layers(count)) = self.projection {
             let declared = table.layer_declaration(self.slot + 1)?;
-            Some((count, ArrayKind::Texture(declared.component)))
+            Some((count, self.slot, ArrayKind::Texture(declared.component)))
+        } else if let Some(Projection::Samplers { srv, count }) = self.projection {
+            let comparison = table.indexed_sampler_comparison(self.slot)?;
+            Some((count, srv, ArrayKind::Sampler { comparison }))
         } else {
             None
         };
-        if let Some((count, kind)) = indexed {
-            let live = self.table.live(File::Srv, self.offset).min(count);
+        if let Some((count, srv, kind)) = indexed {
+            let live = self.table.live(self.file, self.offset).min(count);
             let key = (Rc::as_ptr(heap), index, live, kind);
             if let Some((previous, view)) = shared.views.get_mut(&key) {
-                table.share_array(self.slot, view, *previous != shared.table)?;
+                table.share_array(srv, view, *previous != shared.table)?;
                 *previous = shared.table;
             } else {
                 if let Some(array) = self.array {
                     heap.bind_array(table, index, array, live)?;
+                } else if let ArrayKind::Sampler { comparison } = kind {
+                    let entries = heap.entries.borrow();
+                    let span = entries
+                        .get(index as usize..(index + live) as usize)
+                        .ok_or(Error::INVALID_ARGUMENT)?;
+                    let states = span.iter().map(|entry| match &entry.as_ref()?.0 {
+                        View::Sampler(state) => Some(*state),
+                        _ => unreachable!("sampler heaps only accept samplers"),
+                    });
+                    table.bind_sampler_array(comparison, srv, states)?;
                 } else {
-                    heap.bind_texture_array(table, index, self.slot, live)?;
+                    heap.bind_texture_array(table, index, srv, live)?;
                 }
                 shared
                     .views
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
+                let payload = !matches!(
+                    kind,
+                    ArrayKind::Sampler { .. } | ArrayKind::Buffer(_, false)
+                );
                 shared
                     .views
-                    .insert(key, (shared.table, table.array_view(self.slot)));
+                    .insert(key, (shared.table, table.array_view(srv, payload)));
             }
-        } else if let Some(Projection::Samplers { srv, count }) = self.projection {
-            let live = self.table.live(File::Sampler, self.offset).min(count);
-            let entries = heap.entries.borrow();
-            let span = entries
-                .get(index as usize..(index + live) as usize)
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            let states = span.iter().map(|entry| match &entry.as_ref()?.0 {
-                View::Sampler(state) => Some(*state),
-                _ => unreachable!("sampler heaps only accept samplers"),
-            });
-            table.bind_sampler_array(self.slot, srv, states)?;
         } else if let Some(Projection::Tail(_)) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live

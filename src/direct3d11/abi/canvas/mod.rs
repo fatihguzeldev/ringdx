@@ -40,6 +40,7 @@ impl From<d2::Error> for Error {
 pub(super) struct Bindings {
     fonts: dw::Factories,
     pub(super) tables: tables::Tables,
+    pub(super) bitmap_maps: std::collections::HashMap<u64, d2::MappedBitmap>,
     shared: Option<Rc<Canvas>>,
 }
 
@@ -358,7 +359,7 @@ impl Process {
         Ok(0)
     }
 
-    pub(super) fn canvas_method(
+    pub(super) async fn canvas_method(
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
@@ -536,6 +537,10 @@ impl Process {
             | Canvas::Effect { .. }
             | Canvas::Output { .. }
             | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
+            Canvas::Bitmap { bitmap, .. } if slot == 14 => {
+                self.map_bitmap(host, renderer, id, bitmap, args).await
+            }
+            Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
             | Canvas::Realization { .. }

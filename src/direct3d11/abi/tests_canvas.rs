@@ -3210,3 +3210,6 @@ fn copying_a_render_target_drains_the_batch_and_keeps_its_writer() {
         assert_eq!(gpu.1[1], [0, 0, 16, 12, 0, 0]);
     }
 }
+
+#[path = "tests_canvas_readback.rs"]
+mod readback;

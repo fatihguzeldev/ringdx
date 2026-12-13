@@ -1058,6 +1058,9 @@ impl Process {
                     discarded.extend(objects.borrow().references())
                 }
                 canvas::Canvas::Layers(layers) => discarded.extend(layers.face.get()),
+                canvas::Canvas::Bitmap { .. } => {
+                    self.canvas.bitmap_maps.remove(&reference.id);
+                }
                 _ => {}
             }
             self.canvas.tables.detach(reference.id);

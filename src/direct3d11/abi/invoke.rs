@@ -57,6 +57,7 @@ impl Process {
             Object::RootData(value) => value.invoke(host, slot, args),
             Object::Canvas(value) => {
                 self.canvas_method(host, renderer, reference.id, value, slot, args)
+                    .await
             }
             Object::D3d12(value) => {
                 self.explicit_call(host, renderer, reference.id, value, slot, args)

@@ -6,6 +6,7 @@ use d2::{
 };
 
 mod bitmap_brush;
+mod readback;
 mod state;
 
 pub(in super::super) struct Target {
@@ -70,8 +71,6 @@ fn structure<const N: usize>(host: &mut impl Host, out: u64, fields: [u32; N]) -
     memory::bytes(host, out, fields.map(u32::to_le_bytes).as_flattened())?;
     Ok(out)
 }
-const TARGET: u32 = 1;
-const CANNOT_DRAW: u32 = 2;
 fn bitmap_options(
     process: &Process,
     host: &impl Host,
@@ -88,7 +87,7 @@ fn bitmap_options(
             20
         })
         .ok_or(POINTER)?;
-    if options & !(TARGET | CANNOT_DRAW) != 0 {
+    if options & !(Bitmap::TARGET | Bitmap::CANNOT_DRAW | Bitmap::CPU_READ) != 0 {
         return Err(d2::Error::UNSUPPORTED.into());
     }
     Ok((
@@ -146,7 +145,7 @@ impl Canvas {
     }
     pub(super) fn drawable_bitmap(&self) -> d2::Result<&Bitmap> {
         match self {
-            Self::Bitmap { bitmap, .. } if bitmap.options() & CANNOT_DRAW != 0 => {
+            Self::Bitmap { bitmap, .. } if bitmap.options() & Bitmap::CANNOT_DRAW != 0 => {
                 Err(d2::Error::BITMAP_CANNOT_DRAW)
             }
             Self::Bitmap { bitmap, .. } => Ok(bitmap),
@@ -180,15 +179,15 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         };
         let (options, color) = options.unwrap_or((
-            TARGET
+            Bitmap::TARGET
                 | if buffer.shader_input() {
                     0
                 } else {
-                    CANNOT_DRAW
+                    Bitmap::CANNOT_DRAW
                 },
             None,
         ));
-        if options & CANNOT_DRAW == 0 && !buffer.shader_input() {
+        if options & Bitmap::CANNOT_DRAW == 0 && !buffer.shader_input() {
             return Err(Error::INVALID_ARGUMENT);
         }
         let bitmap = device
@@ -1091,7 +1090,7 @@ impl Process {
                     return Ok(0);
                 }
                 if let Some(value) = &view
-                    && !matches!(value.as_ref(),Canvas::Bitmap{bitmap,..} if bitmap.options() & TARGET != 0)
+                    && !matches!(value.as_ref(),Canvas::Bitmap{bitmap,..} if bitmap.options() & Bitmap::TARGET != 0)
                 {
                     ctx.fail(d2::Error::INVALID_TARGET);
                     return Ok(0);

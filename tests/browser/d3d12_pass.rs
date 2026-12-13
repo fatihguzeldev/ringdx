@@ -46,7 +46,9 @@ async fn render_pass_case(
         for x in 0..4 {
             let center = (1..=2).contains(&x) && (1..=2).contains(&y);
             let copied = !split && y == 0 && (matches!(x, 0 | 3) || batch && x == 1);
-            let expected = if batch && y == 3 && x == 0 {
+            let expected = if batch && y == 2 && x == 0 {
+                [255, 0, 255, 255]
+            } else if batch && y == 3 && x == 0 {
                 [0, 0, 255, 255]
             } else if copied || center != split || batch && y == 3 && x == 1 {
                 [255, 0, 0, 255]
@@ -190,6 +192,13 @@ async fn record_pass(
         call!(list, 16, &[512, 0, 0, 0, 560, 0]);
     } else {
         barrier!([0x400, 0x200, 0x1000, 0xc00, 10, 0]);
+        if batch {
+            h.host.memory[800..808].copy_from_slice(&dest.to_le_bytes());
+            h.host.words(808, &[0, one, 0, one, one, 0, 840, 0]);
+            h.host.words(840, &[0, 2, 0, 1, 3, 1]);
+            call!(list, 96, &[1, 800]);
+            barrier!([0x200, 0x200, 0x400, 0xc00, 0, 0]);
+        }
         h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());
         h.host.words(768, &[1, 1, 0, 2, 2, 1]);
         call!(list, 16, &[560, 0, 0, 0, 560, 768]);

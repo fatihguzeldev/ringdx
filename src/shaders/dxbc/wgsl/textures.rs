@@ -1015,7 +1015,7 @@ pub(super) fn emit_group(
     for shader in shaders {
         for texture in &shader.program.textures {
             let binding = texture.binding();
-            if !textures.insert(binding) {
+            if texture.feedback_only || !textures.insert(binding) {
                 continue;
             }
             let (scalar, _) = texture_type(texture.component);

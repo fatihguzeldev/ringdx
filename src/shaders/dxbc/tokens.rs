@@ -3308,8 +3308,6 @@ impl Program {
                     *binding = descriptor;
                     used_storage[index] = true;
                     samplers.reference(target.sampler, target.texture, Op::Lod, true, at)?;
-                    read_textures[target.texture as usize] = true;
-                    read_dimensions[target.texture as usize] = true;
                     feedback_uavs[target.texture as usize] |= 1u64 << descriptor.slot;
                     program.uses_texture_load = true;
                     let write = target.read(code, controls & 0x1000 != 0, |mask| {
@@ -4439,7 +4437,7 @@ impl Program {
             .enumerate()
             .filter_map(|(slot, read)| {
                 declared_textures[slot]
-                    .filter(|_| read)
+                    .filter(|_| read || feedback_uavs[slot] != 0)
                     .map(|(dimension, component, samples)| TextureUse {
                         stage,
                         slot: slot as u32,
@@ -4449,6 +4447,7 @@ impl Program {
                         dimensions: read_dimensions[slot],
                         indexed: program.indexed_textures & (1u128 << slot) != 0,
                         feedback_uavs: feedback_uavs[slot],
+                        feedback_only: !read,
                         array_samples: false,
                         addressed_cube: addressed_cubes[slot],
                         mapped_components: model != BindingModel::Registers,

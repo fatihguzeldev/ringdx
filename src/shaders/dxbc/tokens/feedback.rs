@@ -163,6 +163,10 @@ mod tests {
         let domain = DomainShader::parse_with_bindings(&linked!("ds"), model).unwrap();
         let geometry = GeometryShader::parse_with_bindings(&linked!("gs"), model).unwrap();
         hull.link_domain(&domain).unwrap();
+        let resources = vertex.sampled_resources();
+        assert_eq!(resources.textures.len(), 1);
+        assert!(resources.textures[0].feedback_only);
+        assert!(resources.uses_texture_load);
         for view in [
             vertex.buffer_uavs().next(),
             hull.buffer_uavs().first().copied(),

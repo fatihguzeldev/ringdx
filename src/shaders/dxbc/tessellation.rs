@@ -611,6 +611,8 @@ impl HullShader {
                 let previous = textures.entry(texture.slot).or_insert(texture);
                 let comparable = super::TextureUse {
                     dimensions: previous.dimensions,
+                    feedback_only: previous.feedback_only,
+                    feedback_uavs: previous.feedback_uavs,
                     ..texture
                 };
                 if *previous != comparable {
@@ -620,6 +622,8 @@ impl HullShader {
                     ));
                 }
                 previous.dimensions |= texture.dimensions;
+                previous.feedback_only &= texture.feedback_only;
+                previous.feedback_uavs |= texture.feedback_uavs;
             }
             for &buffer in &phase.shader.program.storage {
                 if storage

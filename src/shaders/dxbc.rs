@@ -950,6 +950,8 @@ pub struct TextureUse {
     pub(crate) addressed_cube: bool,
     pub(crate) mapped_components: bool,
     pub(crate) feedback_uavs: u64,
+    /// Feedback can consume view metadata without reading the sampled image.
+    pub(crate) feedback_only: bool,
 }
 
 impl TextureUse {

@@ -196,7 +196,9 @@ impl Mode {
     ) -> Self {
         let mut sparse = false;
         let mut backed = false;
-        for &binding in declarations {
+        let mut physical = 0u32;
+        for &binding in declarations.iter().filter(|t| !t.feedback_only) {
+            physical += 1;
             let Some(texture) = view(binding) else {
                 continue;
             };
@@ -207,7 +209,7 @@ impl Mode {
             || backed
             || force_virtual
             || if combined {
-                declarations.len() as u32 > limits.max_sampled_textures_per_shader_stage
+                physical > limits.max_sampled_textures_per_shader_stage
             } else {
                 super::needs_atlas(declarations, limits)
             };
@@ -222,6 +224,7 @@ impl Mode {
         let mut weight = 0u64;
         let sources = declarations
             .iter()
+            .filter(|t| !t.feedback_only)
             .filter_map(|&binding| {
                 let view = view(binding)?;
                 // Only rank candidates that can actually be bound natively.
@@ -1255,6 +1258,7 @@ impl Renderer {
             addressed_cube: false,
             mapped_components: false,
             feedback_uavs: 0,
+            feedback_only: false,
         };
         let (levels, depth_or_array_layers): (Rc<[Image]>, u32) = if let Some(adjacent) = adjacent {
             (Rc::from([source.clone(), adjacent.clone()]), 2)

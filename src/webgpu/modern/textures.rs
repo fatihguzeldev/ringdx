@@ -39,7 +39,7 @@ pub(in crate::webgpu) fn needs_atlas(textures: &[TextureUse], limits: &wgpu::Lim
         return false;
     }
     let mut sampled = [0usize; 2];
-    textures.iter().any(|texture| {
+    textures.iter().filter(|t| !t.feedback_only).any(|texture| {
         let count = &mut sampled[stage_index(texture.stage)];
         *count += 1;
         *count > limit
@@ -662,6 +662,7 @@ impl SoftwareSampledBindings {
         let live = resources
             .textures
             .iter()
+            .filter(|t| !t.feedback_only)
             .map(|texture| texture.binding())
             .filter(|&binding| atlas.retains(binding))
             .chain(resources.native_samplers().map(SamplerUse::binding));
@@ -801,14 +802,17 @@ pub(super) fn validate(
     program.atlas = atlas;
     let mut texture_counts = [atlas.binding_count(); 2];
     for &binding in textures {
-        if native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group {
+        if !binding.feedback_only
+            && native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group
+        {
             return Err(RenderError::Unsupported);
         }
         let multisampled = binding.dimension.is_multisampled();
         if multisampled && !matches!(binding.samples, 0 | 2 | 4 | 8 | 16) {
             return Err(RenderError::Unsupported);
         }
-        texture_counts[stage_index(binding.stage)] += u32::from(atlas.retains(binding.binding()));
+        texture_counts[stage_index(binding.stage)] +=
+            u32::from(!binding.feedback_only && atlas.retains(binding.binding()));
         if let Some(view) = view(draw, binding.stage, binding.slot) {
             validate_view(binding, view, program.needs_filtering(binding), features)?;
             if program.compares(binding) && !supports_comparison(view) {
@@ -1097,11 +1101,18 @@ pub(in crate::webgpu) fn validate_stage_layout_atlas(
         > limits.max_uniform_buffers_per_shader_stage
         || resources.uses_texture_metadata() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
         || atlas && atlas::METADATA >= limits.max_bindings_per_bind_group
-        || !atlas && resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
+        || !atlas
+            && resources
+                .textures
+                .iter()
+                .filter(|t| !t.feedback_only)
+                .count() as u32
+                > limits.max_sampled_textures_per_shader_stage
         || resources.samplers.iter().filter(|s| s.native).count() as u32
             > limits.max_samplers_per_shader_stage
         || resources.textures.iter().any(|texture| {
-            native_sampled_binding(texture.binding()) >= limits.max_bindings_per_bind_group
+            !texture.feedback_only
+                && native_sampled_binding(texture.binding()) >= limits.max_bindings_per_bind_group
         })
         || resources.samplers.iter().any(|sampler| {
             sampler.native
@@ -1152,7 +1163,7 @@ fn resource_entries(
     entries.extend(
         textures
             .iter()
-            .filter(|texture| program.atlas.retains(texture.binding()))
+            .filter(|texture| !texture.feedback_only && program.atlas.retains(texture.binding()))
             .map(|&texture| wgpu::BindGroupLayoutEntry {
                 binding: physical(texture.binding()),
                 visibility: visibility(texture.stage),
@@ -1765,7 +1776,9 @@ impl Renderer {
         {
             return Ok(bound.clone());
         }
-        let virtualized = |binding: TextureUse| !program.atlas.retains(binding.binding());
+        let direct = |binding: TextureUse| {
+            !binding.feedback_only && program.atlas.retains(binding.binding())
+        };
         let realized_atlas = program
             .atlas
             .enabled()
@@ -1775,7 +1788,7 @@ impl Renderer {
                         .textures
                         .iter()
                         .copied()
-                        .filter(|&binding| virtualized(binding)),
+                        .filter(|&binding| !binding.feedback_only && !direct(binding)),
                     &view,
                     program.atlas,
                 )
@@ -1847,7 +1860,7 @@ impl Renderer {
                 {
                     load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);
                 }
-                if virtualized(binding) {
+                if !direct(binding) {
                     continue;
                 }
                 if view.aspect != TextureAspect::Color {
@@ -1894,7 +1907,7 @@ impl Renderer {
                     )?
                 }
             } else {
-                if virtualized(binding) {
+                if !direct(binding) {
                     continue;
                 }
                 let dimension = sampling_dimension(binding);
@@ -1966,7 +1979,7 @@ impl Renderer {
             program
                 .textures
                 .iter()
-                .filter(|&&binding| !virtualized(binding))
+                .filter(|&&binding| direct(binding))
                 .zip(&textures)
                 .map(|(&binding, view)| wgpu::BindGroupEntry {
                     binding: physical(binding.binding()),

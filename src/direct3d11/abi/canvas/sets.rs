@@ -41,7 +41,8 @@ fn properties(host: &impl Host, address: u64, count: u32) -> Result<Vec<dw::Font
 #[derive(Default)]
 pub(in super::super) struct Queue {
     token: Cell<u32>,
-    generation: Cell<u64>,
+    generation: Rc<Cell<u64>>,
+    downloads: dw::FontDownloads,
     listeners: RefCell<Vec<(u32, Rc<dyn DwriteObject>)>>,
 }
 impl Queue {
@@ -81,10 +82,8 @@ impl Queue {
                 drop(retired);
                 Ok(0)
             }
-            5 => Ok(1),
+            5 => Ok(self.downloads.is_empty().into()),
             6 => {
-                // Local files never create remote requests. The SDK completes
-                // an empty batch immediately, including the optional listener.
                 let context = (a[0] != 0)
                     .then(|| host.dwrite_retain_object(a[0]))
                     .transpose()?;
@@ -93,16 +92,23 @@ impl Queue {
                     id,
                     interface: I::WriteFontDownloadQueue,
                 };
-                self.generation.set(self.generation.get().wrapping_add(1));
-                for (_, listener) in listeners {
-                    listener.download_completed(queue, a[0], 1);
-                }
-                if let Some(listener) = context {
-                    listener.download_completed(queue, a[0], 1);
-                }
-                Ok(1)
+                let generation = self.generation.clone();
+                let context_address = a[0];
+                let started = self.downloads.begin(move |result| {
+                    generation.set(generation.get().wrapping_add(1));
+                    for (_, listener) in listeners {
+                        listener.download_completed(queue, context_address, result);
+                    }
+                    if let Some(listener) = context {
+                        listener.download_completed(queue, context_address, result);
+                    }
+                })?;
+                Ok(u64::from(!started))
             }
-            7 => Ok(0),
+            7 => {
+                self.downloads.cancel();
+                Ok(0)
+            }
             8 => Ok(self.generation.get()),
             _ => Err(NOT_IMPLEMENTED),
         }
@@ -125,6 +131,7 @@ impl Process {
         interface: I,
     ) -> Result<dw::FontFace> {
         match self.canvas_value(host, address, interface)?.as_ref() {
+            Canvas::RemoteReference(r) => r.face(),
             Canvas::Face(f) | Canvas::Reference(f) => Ok(f.clone()),
             Canvas::Font { font, .. } => Ok(font.face.clone()),
             _ => Err(Error::INVALID_ARGUMENT),
@@ -135,11 +142,34 @@ impl Process {
         &mut self,
         host: &mut impl Host,
         factory: &dw::Factory,
+        queue: &Canvas,
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
             33 | 34 => {
+                if slot == 33
+                    && let Canvas::RemoteFile(loader, record) =
+                        self.canvas_value(host, a[0], I::WriteFontFile)?.as_ref()
+                {
+                    let Canvas::Downloads(queue) = queue else {
+                        unreachable!()
+                    };
+                    if a.u32(2) != 0 {
+                        return Err(if a.u32(2) > 3 {
+                            Error::INVALID_ARGUMENT
+                        } else {
+                            NOT_IMPLEMENTED
+                        });
+                    }
+                    let r = remote::Reference {
+                        loader: loader.clone(),
+                        record: record.clone(),
+                        index: a.u32(1),
+                        queue: queue.downloads.clone(),
+                    };
+                    return self.canvas_output(host, a[3], Canvas::RemoteReference(r));
+                }
                 let (file, i) = if slot == 33 {
                     (self.font_file(host, a[0])?, 1)
                 } else {

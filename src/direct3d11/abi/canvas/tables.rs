@@ -7,7 +7,7 @@ use std::collections::HashMap;
 enum Key {
     Table(u32),
     Image(dw::GlyphImageId),
-    Fragment(u64, u64),
+    Fragment(u64, u64, u64),
     Reference,
 }
 
@@ -146,7 +146,7 @@ impl Tables {
         &mut self,
         host: &mut impl Host,
         id: u64,
-        file: &dw::FontFile,
+        key: &[u8],
         a: Arguments<'_>,
     ) -> Result<u64> {
         let p = memory::pointer_bytes(host);
@@ -154,7 +154,7 @@ impl Tables {
             host,
             id,
             Key::Reference,
-            || Ok(Some(file.reference_key())),
+            || Ok(Some(key)),
             |host, view, _| {
                 let v = view.unwrap();
                 analysis::publish(
@@ -172,15 +172,16 @@ impl Tables {
         &mut self,
         host: &mut impl Host,
         id: u64,
-        file: &dw::FontFile,
+        revision: u64,
+        read: impl FnOnce() -> dw::Result<dw::FontFragment>,
         a: Arguments<'_>,
     ) -> Result<u64> {
         let p = memory::pointer_bytes(host);
         self.map(
             host,
             id,
-            Key::Fragment(a[1], a[2]),
-            || Ok(Some(file.fragment(a[1], a[2])?)),
+            Key::Fragment(revision, a[1], a[2]),
+            || Ok(Some(read()?)),
             |host, view, cookie| {
                 let v = view.unwrap();
                 analysis::publish(

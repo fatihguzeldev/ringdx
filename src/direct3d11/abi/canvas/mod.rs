@@ -18,6 +18,7 @@ mod geometry;
 mod gradient;
 mod layout;
 mod owned;
+mod remote;
 mod sets;
 mod stroke;
 mod tables;
@@ -126,6 +127,11 @@ pub(super) enum Canvas {
     Strings(dw::LocalizedStrings),
     File(dw::FontFile),
     Memory(Rc<owned::Loader>),
+    Http(Rc<remote::Loader>),
+    RemoteFile(Rc<remote::Loader>, Rc<remote::Record>),
+    RemoteStream(Rc<remote::Record>),
+    RemoteReference(remote::Reference),
+    Async(Rc<remote::Download>),
     Loader(dw::FontFile),
     Stream(dw::FontFile),
     Face(dw::FontFace),
@@ -137,6 +143,8 @@ impl Canvas {
             Self::Fallback(f) => f.weak_native(),
             Self::Set(set) => set.weak_native(),
             Self::Collection(c) => c.weak_native(),
+            Self::Http(loader) => super::weak_native(loader),
+            Self::RemoteFile(_, record) | Self::RemoteStream(record) => super::weak_native(record),
             Self::Memory(loader) => super::weak_native(loader),
             Self::File(f) | Self::Loader(f) => f.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
@@ -193,6 +201,11 @@ impl Canvas {
             Self::List { .. } => I::WriteFontList1,
             Self::Font { .. } => I::WriteFont3,
             Self::Strings(_) => I::WriteLocalizedStrings,
+            Self::Http(_) => I::WriteRemoteFontFileLoader,
+            Self::RemoteFile(..) => I::WriteFontFile,
+            Self::RemoteStream(_) => I::WriteRemoteFontFileStream,
+            Self::RemoteReference(_) => I::WriteFontFaceReference,
+            Self::Async(_) => I::WriteAsyncResult,
             Self::Memory(_) => I::WriteInMemoryFontFileLoader,
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
@@ -369,10 +382,11 @@ impl Process {
             Canvas::Writing(factory, queue) => match slot {
                 31 => self.run_analysis(host, slot, args),
                 32 => self.rendering_params(host, slot, args),
-                43 => self.create_set(host, factory, 36, args),
+                43 => self.create_set(host, factory, queue, 36, args),
                 44 => self.canvas_output(host, args[0], Canvas::Memory(Rc::default())),
+                45 => self.http_loader(host, args),
                 46 | 47 => self.container_call(host, slot, args),
-                33..=37 => self.create_set(host, factory, slot, args),
+                33..=37 => self.create_set(host, factory, queue, slot, args),
                 39 => self.canvas_reference(host, args[0], queue),
                 3 | 38 => {
                     let out = usize::from(slot == 38);
@@ -403,6 +417,13 @@ impl Process {
             },
             Canvas::Fallback(f) => self.map_characters(host, f, args),
             Canvas::Builder(b) => self.builder_call(host, b, slot, args),
+            Canvas::Http(loader) => self.http_call(host, loader, slot, args),
+            Canvas::RemoteFile(loader, record) => {
+                self.remote_file(host, id, loader, record, slot, args)
+            }
+            Canvas::RemoteStream(record) => self.remote_stream(host, id, record, slot, args),
+            Canvas::RemoteReference(r) => self.remote_reference(host, r, slot, args),
+            Canvas::Async(download) => download.call(host, slot),
             Canvas::Memory(loader) => self.memory_call(host, loader, slot, args),
             Canvas::File(_) | Canvas::Loader(_) | Canvas::Stream(_) => {
                 self.file_call(host, id, value.as_ref(), slot, args)

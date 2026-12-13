@@ -161,7 +161,28 @@ pub trait DwriteObject {
     }
 }
 
+/// A manual-reset event owned by a DirectWrite asynchronous result.
+pub trait DwriteEvent {
+    fn handle(&self) -> u64;
+    fn signal(&self);
+}
+
 pub trait Host {
+    /// Resolve an explicit URL under the host's origin and header policy.
+    /// Return the same source for aliases authorized to share cached data.
+    fn dwrite_remote_font(
+        &mut self,
+        _base: Option<&str>,
+        _url: &str,
+        _referrer: Option<&str>,
+        _headers: Option<&str>,
+    ) -> Result<Rc<crate::directwrite::RemoteFont>> {
+        Err(crate::directwrite::Error::FILE_NOT_FOUND.into())
+    }
+    fn dwrite_download_event(&mut self) -> Result<Rc<dyn DwriteEvent>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Open a local font through the virtual filesystem. The host owns path
     /// canonicalization, access and optional FILETIME validation.
     fn dwrite_local_file(
@@ -1036,11 +1057,9 @@ impl Process {
                     discarded.extend(objects.borrow().references())
                 }
                 canvas::Canvas::Layers(layers) => discarded.extend(layers.face.get()),
-                canvas::Canvas::Face(_) | canvas::Canvas::File(_) | canvas::Canvas::Stream(_) => {
-                    self.canvas.tables.detach(reference.id)
-                }
                 _ => {}
             }
+            self.canvas.tables.detach(reference.id);
         }
         self.entries.remove(&reference.id);
         if identity.interface.derives(Interface::Resource12) {

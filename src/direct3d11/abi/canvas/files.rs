@@ -13,7 +13,7 @@ pub(super) fn face_type(face: &dw::FontFace) -> u32 {
     }
 }
 
-fn analyze(host: &mut impl Host, file: &dw::FontFile, a: Arguments<'_>) -> Result<u64> {
+pub(super) fn analyze(host: &mut impl Host, file: &dw::FontFile, a: Arguments<'_>) -> Result<u64> {
     let (kind, count) = match file.face_count() {
         Ok(count) if count != 0 => (face_type(&file.face(0)?), count),
         _ => (6, 0),
@@ -60,10 +60,11 @@ impl Process {
 
     pub(super) fn font_file(&self, host: &impl Host, address: u64) -> Result<dw::FontFile> {
         let value = self.canvas_value(host, address, I::WriteFontFile)?;
-        let Canvas::File(file) = value.as_ref() else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
-        Ok(file.clone())
+        match value.as_ref() {
+            Canvas::File(file) => Ok(file.clone()),
+            Canvas::RemoteFile(loader, record) => record.local(loader),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 
     pub(super) fn local_file(host: &mut impl Host, path: u64, time: u64) -> Result<dw::FontFile> {
@@ -112,6 +113,15 @@ impl Process {
                 let key = memory::read_vec(host, a[0], a.u32(1) as usize)?;
                 let file = match self.canvas_value(host, a[2], I::WriteFontFileLoader) {
                     Ok(value) => match value.as_ref() {
+                        Canvas::Http(loader) => {
+                            factory
+                                .check_file_loader(&(loader.clone() as Rc<dyn dw::FileLoader>))?;
+                            return self.canvas_output(
+                                host,
+                                a[3],
+                                Canvas::RemoteFile(loader.clone(), loader.record(&key)?),
+                            );
+                        }
                         Canvas::Memory(loader) => {
                             factory
                                 .check_file_loader(&(loader.clone() as Rc<dyn dw::FileLoader>))?;
@@ -150,6 +160,7 @@ impl Process {
                 let loader: Rc<dyn dw::FileLoader> =
                     match self.canvas_value(host, a[0], I::WriteFontFileLoader) {
                         Ok(value) => match value.as_ref() {
+                            Canvas::Http(loader) => loader.clone(),
                             Canvas::Memory(loader) => loader.clone(),
                             _ => return Err(Error::INVALID_ARGUMENT),
                         },
@@ -210,12 +221,19 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         match (object, slot) {
-            (Canvas::File(f), 3) => self.canvas.tables.reference_key(host, id, f, a),
+            (Canvas::File(f), 3) => {
+                self.canvas
+                    .tables
+                    .reference_key(host, id, f.reference_key(), a)
+            }
             (Canvas::File(f), 4) => {
                 if let Some(loader) = f.loader() {
                     memory::validate_output(host, a[0], memory::pointer_bytes(host))?;
                     if let Some(loader) = owned::Loader::from_loader(loader) {
                         return self.canvas_output(host, a[0], Canvas::Memory(loader));
+                    }
+                    if let Some(loader) = remote::Loader::from_loader(loader) {
+                        return self.canvas_output(host, a[0], Canvas::Http(loader));
                     }
                     host.dwrite_publish_file_loader(loader, a[0])?;
                     Ok(0)
@@ -232,7 +250,11 @@ impl Process {
                 }
                 self.canvas_output(host, a[2], Canvas::Stream(f.clone()))
             }
-            (Canvas::Stream(f), 3) => self.canvas.tables.fragment(host, id, f, a),
+            (Canvas::Stream(f), 3) => {
+                self.canvas
+                    .tables
+                    .fragment(host, id, f.revision(), || f.fragment(a[1], a[2]), a)
+            }
             (Canvas::Stream(_), 4) => {
                 self.canvas.tables.release(host, id, a[0], false);
                 Ok(0)

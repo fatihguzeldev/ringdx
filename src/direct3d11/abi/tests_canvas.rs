@@ -2352,3 +2352,6 @@ fn factory5_memory_loader_retains_owner_across_file_stream_and_registration_life
         assert!(!h.mapped);
     }
 }
+
+#[path = "tests_canvas_downloads.rs"]
+pub(super) mod downloads;

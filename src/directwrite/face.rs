@@ -47,6 +47,10 @@ impl FontFile {
         }))
     }
 
+    pub(crate) fn with_loader(&self, loader: Rc<dyn super::FileLoader>, key: Vec<u8>) -> Self {
+        Self::custom(self.0.bytes.clone(), self.revision(), loader, key)
+    }
+
     pub(crate) fn downgrade(&self) -> WeakFontFile {
         WeakFontFile(Rc::downgrade(&self.0))
     }

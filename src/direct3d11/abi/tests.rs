@@ -153,6 +153,7 @@ struct Guest {
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
     font_loader: Rc<canvas::Loader>,
+    remote: Rc<canvas::downloads::Source>,
     d2d_commands: Vec<&'static str>,
     text_runs: Vec<(u64, Vec<u16>)>,
     text_inline: Vec<(u64, Option<u64>)>,
@@ -168,6 +169,7 @@ impl Guest {
             guest_thread: 0,
             core_events: Default::default(),
             font_loader: Rc::new(canvas::Loader),
+            remote: Rc::default(),
             d2d_commands: Vec::new(),
             text_runs: Vec::new(),
             text_inline: Vec::new(),
@@ -277,6 +279,25 @@ impl Host for Guest {
             text: "HH ".encode_utf16().collect(),
             locale: "en-US".into(),
         })
+    }
+    fn dwrite_remote_font(
+        &mut self,
+        base: Option<&str>,
+        url: &str,
+        referrer: Option<&str>,
+        headers: Option<&str>,
+    ) -> Result<Rc<crate::directwrite::RemoteFont>> {
+        if base != Some("https://example.invalid/")
+            || url != "permitted.ttf"
+            || referrer.is_some()
+            || headers.is_some()
+        {
+            return Err(crate::directwrite::Error::FILE_NOT_FOUND.into());
+        }
+        Ok(crate::directwrite::RemoteFont::new(self.remote.clone())?)
+    }
+    fn dwrite_download_event(&mut self) -> Result<Rc<dyn DwriteEvent>> {
+        Ok(self.remote.clone())
     }
     fn dwrite_local_file(
         &mut self,

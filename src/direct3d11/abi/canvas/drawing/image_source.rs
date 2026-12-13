@@ -127,3 +127,35 @@ pub(super) fn properties(host: &mut impl Host, view: &d2::ImageView, out: u64) -
         .as_flattened(),
     )
 }
+
+impl Process {
+    pub(super) fn dxgi_image_source(
+        &mut self,
+        host: &mut impl Host,
+        target: &Target,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        memory::validate_output(host, a[4], memory::pointer_bytes(host))?;
+        if a.u32(1) != 1 || a.u32(3) > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let properties = d2::DxgiImageProperties {
+            color_space: a.u32(2),
+            low_quality_primary_conversion: a.u32(3) != 0,
+        };
+        let ptr = memory::pointer(host, a[0])?;
+        let view = self.surface_bitmap(host, ptr, &target.device, [0; 4], Some((0, None)))?;
+        let source = target
+            .context
+            .device()
+            .create_image_source_from_dxgi(std::slice::from_ref(view.bitmap()?), properties)?;
+        self.canvas_output(
+            host,
+            a[4],
+            Canvas::ImageSource {
+                factory: target.device.factory()?.clone(),
+                source,
+            },
+        )
+    }
+}

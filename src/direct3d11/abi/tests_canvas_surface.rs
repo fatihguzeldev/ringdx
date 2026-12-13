@@ -162,3 +162,90 @@ fn d2d_overlay_and_on12_checkout_exclude_each_other_before_and_after_import() {
         call!(bitmap, 10, &[0, data, 8]).unwrap();
     }
 }
+
+#[test]
+fn dxgi_image_views_share_live_producer_leases_and_reject_the_active_target() {
+    use crate::direct2d as d2;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(bitmap, 13, &[out]).unwrap();
+        let surface = memory::pointer(&h, out).unwrap();
+        let array = h.store(256, &surface.to_le_bytes()[..memory::pointer_bytes(&h)]);
+        macro_rules! create {
+            ($count:expr,$space:expr,$flags:expr) => {
+                super::modern::drawing(
+                    &mut h,
+                    &mut p,
+                    &mut gpu,
+                    ctx,
+                    100,
+                    &[array, $count, $space, $flags, out],
+                )
+            };
+        }
+        assert_eq!(create!(0, 0, 0), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(create!(1, 0, 2), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(
+            create!(1, 5, 0),
+            Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into())
+        );
+        create!(1, 0, 1).unwrap();
+        let image = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(image).unwrap().interface(),
+            Interface::D2dImageSource
+        );
+        call!(surface, 2, &[]).unwrap();
+        call!(image, 4, &[]).unwrap();
+        call!(image, 5, &[out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), [0; 4]);
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 0, 0]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[0, 0]),
+            Err(d2::Error::BITMAP_BOUND_AS_TARGET.into())
+        );
+        let props = h.store(
+            288,
+            [87u32, 1, 0, 0, 1, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 57, &[8 | 8u64 << 32, 0, 0, props, out]).unwrap();
+        let target = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        let Object::Canvas(value) = p.object(h.interface(bitmap).unwrap()).unwrap() else {
+            panic!()
+        };
+        let super::super::super::canvas::Canvas::Bitmap {
+            bitmap: original, ..
+        } = value.as_ref()
+        else {
+            panic!()
+        };
+        let retained = original.clone();
+        let pixels = [25u8; 16 * 12 * 4];
+        retained
+            .copy_from_memory([0, 0, 16, 12], &pixels, 64)
+            .unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 0, 0]).unwrap();
+        call!(image, 2, &[]).unwrap();
+        assert_eq!(
+            retained.copy_from_memory([0, 0, 16, 12], &pixels, 64),
+            Err(d2::Error::WRONG_STATE)
+        );
+        call!(ctx, 49, &[0, 0]).unwrap();
+        retained
+            .copy_from_memory([0, 0, 16, 12], &pixels, 64)
+            .unwrap();
+        assert_eq!(gpu.0[0].bounds, [0., 0., 8., 8.]);
+    }
+}

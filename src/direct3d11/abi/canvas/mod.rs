@@ -221,6 +221,9 @@ impl Canvas {
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
             Self::TransformedImageSource { .. } => I::D2dTransformedImageSource,
+            Self::ImageSource { source, .. } if source.dxgi_properties().is_some() => {
+                I::D2dImageSource
+            }
             Self::ImageSource { .. } => I::D2dImageSourceFromWic,
             Self::LookupTable3D { .. } => I::D2dLookupTable3D,
             Self::GradientMesh { .. } => I::D2dGradientMesh,

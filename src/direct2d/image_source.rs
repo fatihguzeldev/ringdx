@@ -23,10 +23,24 @@ pub struct ImageSource(Rc<Storage>);
 struct Storage {
     device: Device,
     info: WicDescription,
-    alpha_override: Option<AlphaMode>,
-    source: Option<Rc<dyn WicSource>>,
-    loading: ImageLoading,
+    origin: Origin,
     cache: RefCell<Cache>,
+}
+
+enum Origin {
+    Wic {
+        decoder: Rc<dyn WicSource>,
+        alpha_override: Option<AlphaMode>,
+        lazy: bool,
+    },
+    Released,
+    Dxgi(DxgiImageProperties),
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DxgiImageProperties {
+    pub color_space: u32,
+    pub low_quality_primary_conversion: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +70,42 @@ fn subtract([l, t, r, b]: Area, [x, y, u, v]: Area) -> impl Iterator<Item = Area
 }
 
 impl Device {
+    /// A DXGI view follows the original surface through producer updates.
+    /// The reader lease is acquired at draw time along with the other inputs.
+    pub fn create_image_source_from_dxgi(
+        &self,
+        surfaces: &[Bitmap],
+        properties: DxgiImageProperties,
+    ) -> Result<ImageSource> {
+        let [bitmap] = surfaces else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        self.validate(bitmap.device())?;
+        if bitmap.options() & Bitmap::CANNOT_DRAW != 0 || bitmap.surface().is_none() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if properties.color_space != 0 {
+            return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
+        }
+        let info = WicDescription {
+            size: bitmap.pixel_size(),
+            format: bitmap.pixel_format(),
+            alpha: bitmap.alpha_mode(),
+        };
+        Ok(ImageSource(Rc::new(Storage {
+            device: self.clone(),
+            info,
+            origin: Origin::Dxgi(properties),
+            cache: RefCell::new(Cache {
+                tiles: vec![Tile {
+                    area: info.bounds(),
+                    bitmap: bitmap.clone(),
+                }],
+                ..Default::default()
+            }),
+        })))
+    }
+
     pub fn create_image_source_from_wic(
         &self,
         source: Rc<dyn WicSource>,
@@ -75,9 +125,11 @@ impl Device {
         let mut storage = Storage {
             device: self.clone(),
             info,
-            alpha_override: alpha,
-            source: Some(source),
-            loading,
+            origin: Origin::Wic {
+                decoder: source,
+                alpha_override: alpha,
+                lazy: loading == ImageLoading::OnDemand,
+            },
             cache: RefCell::new(Cache {
                 generation,
                 ..Default::default()
@@ -87,7 +139,7 @@ impl Device {
             storage.populate(info.bounds())?;
         }
         if loading == ImageLoading::ReleaseSource {
-            storage.source = None;
+            storage.origin = Origin::Released;
         }
         Ok(ImageSource(Rc::new(storage)))
     }
@@ -135,14 +187,19 @@ impl Storage {
     }
     fn populate(&self, area: Area) -> Result<()> {
         let mut cache = self.active()?;
-        let Some(source) = &self.source else {
+        let Origin::Wic {
+            decoder: source,
+            alpha_override,
+            ..
+        } = &self.origin
+        else {
             return Ok(());
         };
         let generation = source.generation();
         let current = generation == cache.generation;
         if !current {
             let mut info = source.description()?;
-            info.alpha = self.alpha_override.unwrap_or(info.alpha);
+            info.alpha = alpha_override.unwrap_or(info.alpha);
             if info != self.info {
                 return Err(Error::WRONG_STATE);
             }
@@ -217,7 +274,16 @@ impl Storage {
 
 impl ImageSource {
     pub fn wic_source(&self) -> Option<&Rc<dyn WicSource>> {
-        self.0.source.as_ref()
+        match &self.0.origin {
+            Origin::Wic { decoder, .. } => Some(decoder),
+            _ => None,
+        }
+    }
+    pub fn dxgi_properties(&self) -> Option<DxgiImageProperties> {
+        match self.0.origin {
+            Origin::Dxgi(properties) => Some(properties),
+            _ => None,
+        }
     }
     pub fn device(&self) -> &Device {
         &self.0.device
@@ -227,7 +293,7 @@ impl ImageSource {
     }
 
     fn region(&self, area: Area) -> Result<Option<Area>> {
-        if self.0.loading != ImageLoading::OnDemand {
+        if !matches!(self.0.origin, Origin::Wic { lazy: true, .. }) {
             return Err(Error::UNSUPPORTED);
         }
         if area[0] > area[2] || area[1] > area[3] {
@@ -270,7 +336,7 @@ impl ImageSource {
         let mut cache = self.0.active()?;
         // Only discard reconstructible content. Released sources keep their
         // resident tiles and report that their pixels survived the offer.
-        let discard = self.0.source.is_some() && !cache.tiles.is_empty();
+        let discard = self.wic_source().is_some() && !cache.tiles.is_empty();
         if discard {
             cache.filtered = None;
             cache.tiles.clear();

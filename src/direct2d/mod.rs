@@ -80,7 +80,7 @@ impl Factory {
 }
 
 mod image_source;
-pub use image_source::{ImageLoading, ImageSource, ImageTransform, ImageView};
+pub use image_source::{DxgiImageProperties, ImageLoading, ImageSource, ImageTransform, ImageView};
 mod wic;
 pub use wic::{WicDescription, WicSource};
 mod resources;

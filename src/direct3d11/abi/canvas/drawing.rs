@@ -1106,6 +1106,7 @@ impl Process {
                 );
             }
             107 => return self.draw_sprites(host, ctx, a),
+            100 => return self.dxgi_image_source(host, target, a),
             105 => return self.transformed_image_source(host, target, a),
             98 => return self.context_image_source(host, target, a),
             97 | 101 | 103 => return self.context_gradient_mesh(host, target, slot, a),

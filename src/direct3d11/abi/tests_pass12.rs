@@ -185,6 +185,51 @@ fn render_pass_captures_descriptors_and_clears_each_selected_aspect() {
 }
 
 #[test]
+fn local_depth_and_stencil_accept_a_matching_read_only_raster_view() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for plane in 0..=1 {
+            let mut f = Fixture::new(width);
+            let texture = f.texture(45, 1, 2, 0x10);
+            let view = f.descriptor(texture, 3);
+            let list = f.list();
+            let pass = f.ptr(320, view);
+            let begin = 320 + f.width;
+            let end = begin + 48;
+            let stride = if f.width == 4 { 32 } else { 56 };
+            for i in 0..2 {
+                f.words(begin + i * 24, &[2, 45, 0.25f32.to_bits(), 11, 0, 0]);
+                f.words(end + i * stride, &[if i == plane { 5 } else { 1 }]);
+            }
+            f.call(list, 68, &[0, 0, pass, 0]).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            // Transition one plane to DEPTH_READ | PIXEL_SHADER_RESOURCE.
+            // The sibling remains writable through the new DSV.
+            let barrier = f.words(600, &[0, 0]);
+            f.ptr(608, texture);
+            f.words(608 + f.width, &[plane as u32, 0x10, 0xa0]);
+            f.call(list, 26, &[1, barrier]).unwrap();
+            let desc = f.words(704, &[45, 3, 1 << plane, 0, 0, 0]);
+            f.call(f.device, 21, &[texture, desc, view]).unwrap();
+            f.words(begin + plane * 24, &[5, 0, 0]);
+            f.words(end + plane * stride, &[1]);
+            f.call(list, 68, &[0, 0, pass, 8 << plane]).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            f.submit(list).unwrap();
+            assert_eq!(f.gpu.depth.len(), 3);
+            assert_eq!(f.gpu.depth[2], f.gpu.depth[1 - plane]);
+
+            for flags in [0, 8 << (1 - plane)] {
+                let invalid = f.list();
+                f.words(begin + plane * 24, &[1]);
+                f.call(invalid, 68, &[0, 0, pass, flags]).unwrap();
+                f.call(invalid, 69, &[]).unwrap();
+                assert_eq!(f.call(invalid, 9, &[]), Err(Error::INVALID_ARGUMENT));
+            }
+        }
+    }
+}
+
+#[test]
 fn closed_list_cannot_carry_a_render_pass_into_its_next_recording() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut f = Fixture::new(width);
@@ -405,11 +450,11 @@ fn suspended_render_pass_preserves_all_access_operations_across_lists() {
                 f.call(list, 51, &[source, 0]).unwrap();
             }
             f.call(list, 68, &[1, desc, 0, flags]).unwrap();
-            // The suspended pass must retain the original attachment and
-            // nested resolve parameters after both guest locations change.
+            // Begin captures the attachment. The nested resolve array may
+            // be reused once EndRenderPass returns.
             f.call(f.device, 20, &[output, 0, view]).unwrap();
-            f.words(512, &[0; 8]);
             f.call(list, 69, &[]).unwrap();
+            f.words(512, &[0; 8]);
             if flags == 2 && work {
                 f.call(list, 51, &[source, 0]).unwrap();
             }

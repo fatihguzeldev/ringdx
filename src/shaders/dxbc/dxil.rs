@@ -151,6 +151,7 @@ mod tests {
             (11, 1, 99),
             (11, 1, 1),
             (16, 2, 0),
+            (16, 1, 2), // take the other arm's result as the first edge input
             (16, 1, u64::MAX),
             (16, 4, 1),
         ] {
@@ -162,6 +163,21 @@ mod tests {
             op.args[index] = value;
             assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
         }
+    }
+
+    #[test]
+    fn loop_phi_cannot_use_a_result_from_the_exit_block() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("loop.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let op = records
+            .iter_mut()
+            .find(|r| r.block == 12 && r.code == 16)
+            .unwrap();
+        // Seven value IDs after the first loop phi is the exit phi.
+        op.args[1] = 15;
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
     }
 
     fn validate(source: &str) {

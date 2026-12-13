@@ -392,10 +392,15 @@ impl Body {
         Ok(Some(result))
     }
 
-    fn eval(&mut self, r: &Record, values: &Values) -> Result<Option<Value>> {
+    fn eval(
+        &mut self,
+        r: &Record,
+        values: &Values,
+        visible: impl Fn(usize) -> bool,
+    ) -> Result<Option<Value>> {
         let at = r.offset;
         self.at = at;
-        let get = |i| values.relative(i, at);
+        let get = |i| values.relative(i, at, &visible);
         match (r.code, r.args.as_slice()) {
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
@@ -558,7 +563,7 @@ pub(super) fn program(
             return Err(invalid(at));
         }
         for r in ops {
-            if let Some(value) = body.eval(r, &values)? {
+            if let Some(value) = body.eval(r, &values, |_| true)? {
                 values.values.push(value)
             }
         }

@@ -10,7 +10,17 @@ enum Exit {
     Branch(Value, usize, usize),
 }
 
+const MAX_BLOCKS: usize = 1024;
+type Dominators = [u64; MAX_BLOCKS / 64];
+
+fn visible(blocks: &[Block], scope: &Dominators, index: usize) -> bool {
+    let def = blocks.partition_point(|block| block.value_end <= index);
+    scope[def / 64] & (1 << (def % 64)) != 0
+}
+
 struct Block {
+    value_end: usize,
+    scope: Dominators,
     code: Vec<u32>,
     exit: Exit,
     join: usize,
@@ -35,11 +45,15 @@ impl Graph {
         ops: impl Iterator<Item = &'a Record>,
         count: usize,
     ) -> Result<Self> {
-        if !(2..=1024).contains(&count) {
+        if !(2..=MAX_BLOCKS).contains(&count) {
             return Err(ShaderError::unsupported(body.at, "DXIL block count"));
         }
         let mut blocks = Vec::with_capacity(count);
         let mut phis: Vec<Vec<Phi>> = (0..count).map(|_| Vec::new()).collect();
+        // All non-loop edges go forward. Intersect predecessor scopes once,
+        // so a definition in a sibling branch cannot escape without a phi.
+        let mut scopes = vec![[u64::MAX; MAX_BLOCKS / 64]; count];
+        scopes[0].fill(0);
         let mut prefix = true;
         for r in ops {
             let at = r.offset;
@@ -54,11 +68,13 @@ impl Graph {
             if id == count {
                 return Err(bad());
             }
+            scopes[id][id / 64] |= 1 << (id % 64);
+            let allowed = |index| visible(&blocks, &scopes[id], index);
             let exit = match (r.code, r.args.as_slice()) {
                 (10, []) if id + 1 == count => Exit::Return,
                 (11, &[dest]) => Exit::Jump(target(dest)?),
                 (11, &[yes, no, c]) if yes != no => {
-                    let test = values.relative(c, at)?;
+                    let test = values.relative(c, at, allowed)?;
                     if test.float(at)? {
                         return Err(bad());
                     }
@@ -82,11 +98,7 @@ impl Graph {
                         }
                         .ok_or_else(bad)?;
                         let from = target(pair[1])?;
-                        if delta == 0
-                            || from > id
-                            || (index >= base && from != id)
-                            || input.insert(from, index).is_some()
-                        {
+                        if pair[0] == 1 || from > id || input.insert(from, index).is_some() {
                             return Err(bad());
                         }
                     }
@@ -101,13 +113,31 @@ impl Graph {
                 }
                 _ => {
                     prefix = false;
-                    if let Some(value) = body.eval(r, values)? {
+                    if let Some(value) = body.eval(r, values, allowed)? {
                         values.values.push(value);
                     }
                     continue;
                 }
             };
+            let scope = scopes[id];
+            let mut share = |next: usize| {
+                if next > id {
+                    for (set, parent) in scopes[next].iter_mut().zip(scope) {
+                        *set &= parent;
+                    }
+                }
+            };
+            match exit {
+                Exit::Return => {}
+                Exit::Jump(to) => share(to),
+                Exit::Branch(_, yes, no) => {
+                    share(yes);
+                    share(no);
+                }
+            }
             blocks.push(Block {
+                value_end: values.values.len(),
+                scope,
                 code: std::mem::take(&mut body.code),
                 exit,
                 join: count,
@@ -159,6 +189,10 @@ impl Graph {
             let src = phi
                 .input
                 .remove(&from)
+                .filter(|&i| {
+                    i < self.blocks[from].value_end
+                        && visible(&self.blocks, &self.blocks[from].scope, i)
+                })
                 .and_then(|i| values.values.get(i))
                 .copied()
                 .ok_or_else(|| invalid(body.at))?;

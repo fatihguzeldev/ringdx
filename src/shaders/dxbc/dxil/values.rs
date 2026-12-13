@@ -166,10 +166,16 @@ impl Values {
         }
     }
 
-    pub fn relative(&self, delta: u64, at: usize) -> Result<Value> {
+    pub fn relative(
+        &self,
+        delta: u64,
+        at: usize,
+        visible: impl FnOnce(usize) -> bool,
+    ) -> Result<Value> {
         usize::try_from(delta)
             .ok()
             .and_then(|d| self.values.len().checked_sub(d))
+            .filter(|&i| visible(i))
             .and_then(|i| self.values.get(i))
             .copied()
             .ok_or_else(|| invalid(at))

@@ -1,6 +1,8 @@
 use super::*;
+mod ellipsis;
 mod selection;
 use dw::{Alignment, TextFormat, Wrapping};
+pub(in super::super) use ellipsis::Ellipsis;
 use fonts::{attrs, name, string};
 use std::ops::Range;
 
@@ -198,6 +200,16 @@ impl Process {
                 self.canvas_output(host, a[7], Canvas::Format(RefCell::new(format)))
             }
             16 => self.canvas_output(host, a[0], Canvas::Typography(Default::default())),
+            20 => {
+                let format = self
+                    .canvas_value(host, a[0], I::WriteTextFormat)?
+                    .format()?;
+                self.canvas_output(
+                    host,
+                    a[1],
+                    Canvas::Ellipsis(Box::new(Ellipsis::new(factory, format)?)),
+                )
+            }
             18 | 19 => {
                 let text = utf16(host, a[0], a.u32(1))?;
                 let mut format = self

@@ -92,6 +92,7 @@ interfaces! {
     WriteFontFallback = ("IDWriteFontFallback", 0xefa008f9_f7a1_48bf_b05c_f224713cc0ff, 4, Unknown),
     WriteFontFallbackBuilder = ("IDWriteFontFallbackBuilder", 0xfd882d06_8aba_4fb8_b849_8be8b73e14de, 6, Unknown),
     WriteFontCollection = ("IDWriteFontCollection", 0xa84cee02_3eea_4eee_a827_87c1a02a0fcc, 7, Unknown),
+    WriteInlineObject = ("IDWriteInlineObject", 0x8339fde3_106f_47ab_8373_1c6295eb10b3, 7, Unknown),
     WriteFontList = ("IDWriteFontList", 0x1a0d8438_1d97_4ec1_aef9_a2fb86ed6acb, 6, Unknown),
     WriteFontFamily = ("IDWriteFontFamily", 0xda20d8ef_812a_4c43_9802_62ec4abd7add, 9, WriteFontList),
     WriteLocalizedStrings = ("IDWriteLocalizedStrings", 0x08256209_099a_4b34_b86d_c22b110e7771, 9, Unknown),

@@ -77,6 +77,7 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         brush: d2::Brush,
     },
+    Ellipsis(Box<layout::Ellipsis>),
     Format(RefCell<dw::TextFormat>),
     Layout(RefCell<Rc<dw::TextLayout>>),
     Typography(RefCell<dw::Typography>),
@@ -118,6 +119,7 @@ impl Canvas {
             Self::Analyzer(_) => I::WriteTextAnalyzer2,
             Self::Params(_) => I::WriteRenderingParams2,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
+            Self::Ellipsis(_) => I::WriteInlineObject,
             Self::Format(_) => I::WriteTextFormat1,
             Self::Layout(_) => I::WriteTextLayout2,
             Self::Typography(_) => I::WriteTypography,
@@ -323,7 +325,7 @@ impl Process {
                     let collection = host.dwrite_eudc_fonts(args.u32(1) != 0)?;
                     self.canvas_output(host, args[0], Canvas::Collection(collection))
                 }
-                15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
+                15 | 16 | 18..=20 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Fallback(f) => self.map_characters(host, f, args),
@@ -364,6 +366,7 @@ impl Process {
             Canvas::Analysis(analysis, texture, _) => {
                 analysis::alpha_texture(host, analysis, *texture, slot, args)
             }
+            Canvas::Ellipsis(sign) => sign.call(host, slot, args),
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
             }

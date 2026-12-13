@@ -312,6 +312,9 @@ impl Interface {
             Self::WriteFontFallback => const { &[h(12)] },
             Self::WriteFontFallbackBuilder => const { &[h(9), h(2), h(2)] },
             Self::WriteFontCollection => const { &[u(1), h(3), h(4), h(3)] },
+            Self::WriteInlineObject => {
+                const { &[with_float(with_float(h(8), 3), 4), h(2), h(2), h(3)] }
+            }
             Self::WriteFontList => const { &[h(2), u(1), h(3)] },
             Self::WriteFontFamily => const { &[h(2), h(5), h(5)] },
             Self::WriteLocalizedStrings => {

@@ -1601,3 +1601,39 @@ fn localized_font_records_survive_refresh_and_report_missing_names_atomically() 
         assert_eq!(u32::from_le_bytes(memory::read(&h, out + 8).unwrap()), 0);
     }
 }
+
+#[test]
+fn ellipsis_is_an_independent_inline_object_with_validated_draw_callback() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(
+            f,
+            15,
+            &[name, 0, 400, 0, 5, 16f32.to_bits().into(), locale, out]
+        )
+        .unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(f, 20, &[format, out]).unwrap();
+        let sign = memory::pointer(&h, out).unwrap();
+        call!(format, 2, &[]).unwrap();
+        p.refresh_system_fonts(Default::default());
+        call!(sign, 4, &[out]).unwrap();
+        let metrics = memory::read::<16>(&h, out).unwrap();
+        let [w, height, baseline] = [0, 4, 8].map(|i| f32::from_bits(memory::at_u32(&metrics, i)));
+        assert!(w > 0. && baseline > 0. && height >= baseline);
+        call!(sign, 5, &[out]).unwrap();
+        call!(sign, 6, &[out, out + 4]).unwrap();
+        assert_eq!(memory::read::<8>(&h, out).unwrap(), [0; 8]);
+        assert_eq!(call!(sign, 3, &[0, 0, 0, 0, 0, 0, 0]), Err(POINTER));
+        call!(sign, 3, &[19, 53, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(h.text_runs, [(19, vec![0x2026])]);
+    }
+}

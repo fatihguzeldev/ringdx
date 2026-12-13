@@ -11,7 +11,11 @@ use crate::{
         tiled::TileBindings,
     },
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 /// Sparse draws can outlive the wrapper and a subsequent remap. Pin each
 /// distinct set of physical heaps once per submission, including old mappings.
@@ -232,7 +236,19 @@ impl Resource {
     /// Validate the whole incoming set before publishing its first lease.
     pub(crate) fn validate_aliases<'a>(resources: impl Iterator<Item = &'a Self>) -> Result<()> {
         let mut ranges = super::state::alias::AliasChanges::default();
+        let mut planes = HashSet::new();
         for resource in resources {
+            // A stand-alone mip and the whole texture can have different
+            // wrapper keys but still transfer the same ownership tracker.
+            if let Self::Texture(texture) = resource {
+                let images = texture.planes();
+                planes
+                    .try_reserve(images.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                if images.iter().any(|image| !planes.insert(Rc::as_ptr(image))) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+            }
             if let Some(placement) = &resource.tracking().placement {
                 ranges.access(placement)?;
             }

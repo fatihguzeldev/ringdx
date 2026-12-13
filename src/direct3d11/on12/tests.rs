@@ -745,6 +745,21 @@ fn array_wrappers_transfer_all_planes_and_target_the_selected_native_image() {
         check(S::COMMON);
         context.flush(&mut backend).unwrap();
         check(S::COPY_SOURCE);
+        let single = wrap(&last).unwrap();
+        wrapper.release_wrapped_resources(None).unwrap();
+        context.flush(&mut backend).unwrap();
+        let mut batch = [
+            TextureResource::Texture2D(view.clone()),
+            TextureResource::Texture2D(single),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                wrapper.acquire_wrapped_resources(&batch),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            check(S::COPY_SOURCE);
+            batch.reverse();
+        }
         wrapper
             .acquire_wrapped_resources(&[TextureResource::Texture2D(view.clone())])
             .unwrap();

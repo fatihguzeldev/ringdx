@@ -146,7 +146,9 @@ async fn record_sampler_feedback(
                     ),
                     (
                         7,
-                        include_bytes!("../support/dxil/write_feedback.hs.dxil").as_slice(),
+                        // The control points sample t0 with s0. Patch constants
+                        // reuse both registers to write the third feedback cell.
+                        include_bytes!("../support/dxil/feedback_patch.hs.dxil").as_slice(),
                     ),
                     (
                         9,

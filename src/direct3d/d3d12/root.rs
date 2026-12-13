@@ -158,6 +158,7 @@ struct Input {
     offset: u32,
     size: u32,
     projection: Option<u32>,
+    array: Option<dxbc::BufferArray>,
 }
 
 enum Program {
@@ -189,7 +190,17 @@ impl Pipeline {
             inputs.push(link.constant(c.slot, c.registers)?);
         }
         for b in shader.storage_buffers() {
-            inputs.push(link.buffer(b)?);
+            let array = if b.access == StorageAccess::ReadOnly {
+                registers.buffer_array(b.slot)
+            } else {
+                None
+            };
+            // One heap walk populates both synthetic bindings.
+            if array.is_none_or(|a| a.slot == b.slot) {
+                let mut input = link.buffer(b)?;
+                input.array = array;
+                inputs.push(input);
+            }
         }
         for t in shader.storage_textures() {
             inputs.push(link.input(File::Uav, t.slot, 0)?);
@@ -345,6 +356,7 @@ impl Link<'_> {
             offset,
             size,
             projection: self.registers.projection(file, slot),
+            array: None,
         })
     }
     fn constant(&self, slot: u32, registers: u32) -> Result<Input> {
@@ -468,6 +480,7 @@ impl Arguments {
                     slot,
                     offset: input.offset,
                     projection: input.projection,
+                    array: input.array,
                 });
             }
             (Kind::Constants(_), Value::Constants(bytes)) => {

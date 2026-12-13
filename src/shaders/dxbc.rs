@@ -26,7 +26,7 @@ pub use tessellation::{
     TessellationOutput, TessellationPartitioning,
 };
 pub(crate) use tokens::sm51::{
-    BindingRange, File as BindingFile, RegisterLink, Registers, registers,
+    BindingRange, BufferArray, File as BindingFile, RegisterLink, Registers, registers,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

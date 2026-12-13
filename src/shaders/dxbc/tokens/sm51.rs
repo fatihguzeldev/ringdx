@@ -1,5 +1,7 @@
 //! SM5.1 IDs name a range, not a register. Allocate compact backend slots
 //! independently per stage/file and retain the native location for PSO linking.
+mod arrays;
+pub(crate) use arrays::BufferArray;
 mod legacy;
 mod projections;
 use super::{
@@ -42,7 +44,7 @@ impl File {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers([Vec<Register>; 4]);
+pub(crate) struct Registers([Vec<Register>; 4], Vec<BufferArray>);
 
 #[derive(Default, Clone, Copy)]
 struct Register {
@@ -51,6 +53,13 @@ struct Register {
 }
 
 impl Registers {
+    pub(crate) fn buffer_array(&self, slot: u32) -> Option<BufferArray> {
+        self.1
+            .iter()
+            .copied()
+            .find(|a| slot == a.slot || slot == a.slot + 1)
+    }
+
     fn set(&mut self, file: File, slot: u32, index: u32, space: u32) {
         let slots = &mut self.0[file as usize];
         if slot as usize >= slots.len() {
@@ -125,6 +134,7 @@ struct Range<'a> {
     declaration: &'a [u32],
     insert: usize,
     used: BTreeMap<u32, u32>,
+    array: Option<BufferArray>,
 }
 
 impl Range<'_> {
@@ -351,7 +361,8 @@ fn lower_linked(
     let mut ids = BTreeMap::new();
     let mut body = vec![words[0] - 1, 0];
     let mut cursor = 2;
-    while cursor < words.len() {
+    let mut temps = None;
+    'packets: while cursor < words.len() {
         let at = offset + 4 * cursor;
         let invalid = || ShaderError::invalid(at, "malformed SM5.1 descriptor operand");
         let length = instruction_length(words, cursor).ok_or_else(invalid)?;
@@ -401,6 +412,7 @@ fn lower_linked(
                 declaration: packet,
                 insert: body.len(),
                 used: BTreeMap::new(),
+                array: None,
             };
             if dynamic.ids.contains(&(file, id)) {
                 let binding = (link.lookup)(file, space, low);
@@ -409,6 +421,33 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
+                if words[0] >> 16 == 5
+                    && matches!(opcode, 161 | 162)
+                    && matches!(binding, BindingRange::Root { .. })
+                    && high <= end
+                    && high >= low
+                    && (projected || high - low >= file.limit() as u32)
+                {
+                    let slot = registers.0[File::Srv as usize].len() as u32;
+                    let stride = if opcode == 161 { 0 } else { packet[5] };
+                    if slot as usize + 2 > file.limit()
+                        || opcode == 162
+                            && (!(4..=2048).contains(&stride) || !stride.is_multiple_of(4))
+                    {
+                        return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer layout"));
+                    }
+                    let array = BufferArray {
+                        slot,
+                        count: if projected { u32::MAX } else { high - low + 1 },
+                        stride,
+                    };
+                    registers.set(file, slot, low, space);
+                    registers.set(file, slot + 1, low, space);
+                    registers.1.push(array);
+                    range.array = Some(array);
+                    ranges.push(range);
+                    continue;
+                }
                 if projected {
                     let width = dynamic.widths[file as usize];
                     if width == 0 || matches!(binding, BindingRange::Unlinked) {
@@ -443,6 +482,16 @@ fn lower_linked(
             ranges.push(range);
             continue;
         }
+        if opcode == 104 && !registers.1.is_empty() {
+            if packet.len() != 2 || packet[1] > 4093 || temps.replace(packet[1]).is_some() {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "SM5.1 array scratch registers",
+                ));
+            }
+            body.extend([packet[0], packet[1] + 3]);
+            continue;
+        }
         if matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206) {
             body.extend_from_slice(packet);
             continue;
@@ -452,7 +501,12 @@ fn lower_linked(
         let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
         body.extend_from_slice(&packet[..pos]);
         while pos < length {
-            let end = operand_end(packet, pos).ok_or_else(invalid)?;
+            let end = if let Some(limit) = temps {
+                super::raw::operand_end_with_temp_limit(packet, pos, limit)
+            } else {
+                operand_end(packet, pos)
+            }
+            .ok_or_else(invalid)?;
             let token = packet[pos];
             if let Some(file) = File::operand(token) {
                 let dim = if file == File::Cbv { 3 } else { 2 };
@@ -465,6 +519,20 @@ fn lower_linked(
                 let first = extended_end(packet, pos).ok_or_else(invalid)?;
                 let id = *packet.get(first).ok_or_else(invalid)?;
                 let range = &mut ranges[*ids.get(&(file, id)).ok_or_else(invalid)?];
+                if let Some(array) = range.array {
+                    if end != length || !selectors.is_empty() {
+                        return Err(invalid());
+                    }
+                    arrays::Load {
+                        array,
+                        low: range.low,
+                        resource: &packet[pos..end],
+                        temps: temps.ok_or_else(invalid)?,
+                        at,
+                    }
+                    .emit(&mut body, start)?;
+                    continue 'packets;
+                }
                 let mode = (token >> 25) & 7;
                 let mut operand = (token & 0x000f_ffff)
                     | (dim - 1) << 20
@@ -524,7 +592,13 @@ fn lower_linked(
     }
     let declarations: usize = ranges
         .iter()
-        .map(|r| r.used.len().max(1) * (r.declaration.len() - 3))
+        .map(|r| {
+            if r.array.is_some() {
+                8
+            } else {
+                r.used.len().max(1) * (r.declaration.len() - 3)
+            }
+        })
         .sum();
     if body.len() + declarations > MAX_INSTRUCTIONS * 16 {
         return Err(ShaderError::unsupported(offset, "SM5.1 program size"));
@@ -532,15 +606,19 @@ fn lower_linked(
     let mut result = Vec::with_capacity(body.len() + declarations);
     let mut pos = 0;
     for range in &mut ranges {
+        result.extend_from_slice(&body[pos..range.insert]);
+        pos = range.insert;
+        if let Some(array) = range.array {
+            array.declare(&mut result);
+            continue;
+        }
         // A dense declaration is only required for dynamically selected arrays.
         if range.used.is_empty() {
             range.index(&mut registers, link, range.low, offset)?;
         }
-        result.extend_from_slice(&body[pos..range.insert]);
         for &slot in range.used.values() {
             range.emit(slot, &mut result);
         }
-        pos = range.insert;
     }
     result.extend_from_slice(&body[pos..]);
     result[1] = result.len() as u32;

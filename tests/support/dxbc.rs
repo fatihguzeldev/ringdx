@@ -3412,6 +3412,46 @@ pub fn compute_nonuniform_uavs() -> Vec<u8> {
     shader(0x0005_0051, &[], &[], &code)
 }
 
+// One dispatch crosses the legacy 128-slot boundary and reads both ends of a
+// million-entry heap. Lanes two and five intentionally select the same view.
+#[allow(dead_code)]
+pub fn compute_large_srv_array(raw: bool, count: u32) -> Vec<u8> {
+    let high = if count == u32::MAX { count } else { 16 + count };
+    let mut code = if raw {
+        vec![0x0600_00a1, 0x0030_7000, 7, 17, high, 5]
+    } else {
+        vec![0x0700_00a2, 0x0030_7000, 7, 17, high, 8, 5]
+    };
+    #[rustfmt::skip]
+    code.extend([
+        0x0700_009e,0x0031_e000,4,0,0,16,0,
+        0x0200_005f,0x0002_0012,
+        0x0200_0068,2,
+        0x0400_009b,6,1,1,
+        0x0000_1835,26,
+    ]);
+    for selector in [0, 127, 128, 999_998, 999_999, 128] {
+        code.extend([selector, 0, 0, 0]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0400_0036,0x0010_0012,0,0x0002_000a,
+        0x0600_0036,0x0010_0012,0,0x0090_900a,0x0010_000a,0,
+    ]);
+    if raw {
+        code.extend([0x0b00_00a5, 0x0010_00f2, 1, 0x4001, 0]);
+    } else {
+        code.extend([0x0d00_00a7, 0x0010_00f2, 1, 0x4001, 0, 0x4001, 0]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x8620_7e46,0x20001,7,17,0x0010_000a,0,
+        0x0900_00a8,0x0021_e0f2,4,0,0x0002_000a,0x4001,0,0x0010_0e46,1,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0051, &[], &[], &code)
+}
+
 fn shader(
     version: u32,
     inputs: &[(&str, u32, u32)],

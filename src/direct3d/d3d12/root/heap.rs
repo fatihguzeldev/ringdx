@@ -1,5 +1,6 @@
 //! D3D12 descriptors do not own the referenced resource. A recorded table
 //! identifies a heap generation. Submission retains only its consumed views.
+mod arrays;
 mod clear;
 use super::super::{
     Buffer, Error, HeapType, Result, ShaderTable, Texture,
@@ -432,6 +433,7 @@ pub(in crate::direct3d::d3d12) struct Link {
     pub(super) file: File,
     pub(super) slot: u32,
     pub(super) projection: Option<u32>,
+    pub(super) array: Option<crate::shaders::dxbc::BufferArray>,
 }
 
 impl Link {
@@ -442,7 +444,9 @@ impl Link {
             .checked_add(self.offset)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let heap = &self.table.heap;
-        if let Some(remaining) = self.projection {
+        if let Some(array) = self.array {
+            heap.bind_array(table, index, array)?;
+        } else if let Some(remaining) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live
             // descriptor when a volatile table grows after command recording.
@@ -524,6 +528,7 @@ mod tests {
             file: File::Uav,
             slot: 0,
             projection: None,
+            array: None,
         });
         let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
         let mut list = device.create_command_list(0, &allocator).unwrap();

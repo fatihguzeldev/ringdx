@@ -383,6 +383,26 @@ impl ShaderTable {
         Ok(())
     }
 
+    pub(super) fn bind_synthetic_srv(&self, slot: u32, memory: BufferMemory) -> Result<()> {
+        let charge = self
+            .0
+            .device
+            .adapter()
+            .charge(self.0.device.process(), u64::from(memory.size()))?;
+        memory.set_charge(Some(charge));
+        let view = StorageView {
+            offset: 0,
+            size: memory.size(),
+            buffer: memory,
+            counter: None,
+            components: ComponentMapping::default(),
+            typed_format: None,
+        };
+        self.update(Register::Resource, slot, None, |views| {
+            set(&mut views.reads, slot, Some(view))
+        })
+    }
+
     pub(super) fn bind_buffer_descriptor(
         &self,
         slot: u32,

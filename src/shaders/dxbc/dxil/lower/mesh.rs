@@ -29,6 +29,7 @@ pub(crate) struct Layout {
 #[derive(Clone, Copy)]
 pub(in crate::shaders::dxbc::dxil) struct Outputs {
     layout: Layout,
+    workgroup: [u32; 3],
     counts: Option<[Value; 2]>,
     group: Option<Value>,
 }
@@ -117,14 +118,15 @@ impl MeshShader {
         {
             return Err(bad());
         }
-        let (threads, mut words) = prologue(&md, dims, 1 + payload_bytes.div_ceil(16), 3, at)?;
+        let (workgroup, mut words) = prologue(&md, dims, 1 + payload_bytes.div_ceil(16), 3, at)?;
         let sig = Signatures {
             stage: 13,
             payload_bytes,
             output,
-            threads,
+            threads: workgroup.into_iter().product(),
             mesh: Some(Outputs {
                 layout,
+                workgroup,
                 counts: None,
                 group: None,
             }),
@@ -174,14 +176,13 @@ fn prologue(
     constants: u32,
     outputs: u32,
     at: usize,
-) -> Result<(u32, Vec<u32>)> {
+) -> Result<([u32; 3], Vec<u32>)> {
     let bad = || invalid(at);
     let [x, y, z] = *md.node(dims)? else {
         return Err(bad());
     };
     let size = [md.number(x)?, md.number(y)?, md.number(z)?];
-    let threads = size
-        .into_iter()
+    size.into_iter()
         .try_fold(1u32, u32::checked_mul)
         .filter(|n| (1..=128).contains(n))
         .ok_or_else(bad)?;
@@ -191,7 +192,7 @@ fn prologue(
     for slot in 0..outputs {
         words.extend([0x0300_009d, 0x0011_e000, slot]);
     }
-    Ok((threads, words))
+    Ok((size, words))
 }
 fn compile(mut words: Vec<u32>, at: usize) -> Result<ComputeShader> {
     words[1] = words.len() as u32;
@@ -210,23 +211,58 @@ fn compile(mut words: Vec<u32>, at: usize) -> Result<ComputeShader> {
     Ok(compute)
 }
 
+fn group(lane: u32) -> Value {
+    Value::Scalar {
+        file: 33,
+        index: 0,
+        lane,
+        float: false,
+    }
+}
+
+fn dim(lane: u32) -> Value {
+    Value::Vertex {
+        file: 8,
+        vertex: 0,
+        index: 0,
+        lane,
+        float: false,
+    }
+}
+
 impl Body {
+    // Payload-free dispatches run in bounded, flat windows. Scratch addresses
+    // stay window-local, but HLSL observes the original three-dimensional IDs.
+    pub(super) fn window_id(&mut self, lane: u32, thread: bool) -> Result<Value> {
+        self.thread_mask[1] |= 16;
+        let mut id = self.binary(0, [group(0), dim(2)])?;
+        for axis in 0..lane {
+            id = self.binary(3, [id, dim(axis)])?;
+        }
+        if lane < 2 {
+            id = self.binary(5, [id, dim(lane)])?;
+        }
+        if thread {
+            let size = self.sig.mesh.ok_or_else(|| invalid(self.at))?.workgroup[lane as usize];
+            self.thread_mask[2] |= 16 << lane;
+            let local = Value::Scalar {
+                file: 34,
+                index: 0,
+                lane,
+                float: false,
+            };
+            id = self.scalar(35, &[id, uint(size), local], false)?;
+        }
+        Ok(id)
+    }
+
     fn group_linear(&mut self) -> Result<Value> {
-        self.thread_mask[1] |= 0x70;
         self.thread_mask[3] |= 16;
-        let group = |lane| Value::Scalar {
-            file: 33,
-            index: 0,
-            lane,
-            float: false,
-        };
-        let dim = |lane| Value::Vertex {
-            file: 8,
-            vertex: 0,
-            index: 0,
-            lane,
-            float: false,
-        };
+        if self.sig.stage == 13 && self.sig.payload_bytes == 0 {
+            self.thread_mask[1] |= 16;
+            return Ok(group(0));
+        }
+        self.thread_mask[1] |= 0x70;
         let yz = self.scalar(35, &[group(2), dim(1), group(1)], false)?;
         let linear = self.scalar(35, &[yz, dim(0), group(0)], false)?;
         Ok(linear)
@@ -250,9 +286,9 @@ impl Body {
                 let vertices = self.scalar(84, &[vertices, uint(l.vertices)], false)?;
                 let primitives = self.scalar(84, &[primitives, uint(l.primitives)], false)?;
                 self.sig.mesh = Some(Outputs {
-                    layout: l,
                     counts: Some([vertices, primitives]),
                     group: Some(linear),
+                    ..mesh
                 });
                 let lane = Value::Scalar {
                     file: 36,

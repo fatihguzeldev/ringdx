@@ -652,6 +652,9 @@ impl Body {
                 if lane > 2 {
                     return Err(bad());
                 }
+                if self.sig.stage == 13 && self.sig.payload_bytes == 0 && op != 95 {
+                    return self.window_id(lane, op == 93).map(Some);
+                }
                 self.thread_mask[(op - 93) as usize] |= 16 << lane;
                 Scalar {
                     file: 32 + op - 93,

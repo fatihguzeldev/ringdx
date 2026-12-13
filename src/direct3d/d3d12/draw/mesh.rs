@@ -17,7 +17,34 @@ pub(super) struct Output {
     stride: u32,
 }
 
+impl Producer {
+    fn capacity(&self, limit: u64) -> Result<u32> {
+        let largest = self.vertex_bytes.max(self.index_bytes).max(20);
+        let n = (limit / u64::from(largest)).min(65535) as u32;
+        (n != 0).then_some(n).ok_or(Error::UNSUPPORTED)
+    }
+}
+
 impl Output {
+    fn new(mesh: &Producer, groups: u32) -> Self {
+        Self {
+            vertices: BufferMemory::zeroed(mesh.vertex_bytes * groups),
+            indices: BufferMemory::zeroed(mesh.index_bytes * groups),
+            arguments: BufferMemory::zeroed(20 * groups),
+            stride: mesh.stride,
+        }
+    }
+
+    fn buffers(&self) -> [&BufferMemory; 3] {
+        [&self.vertices, &self.indices, &self.arguments]
+    }
+
+    fn reset(&self, renderer: &mut impl Renderer) -> Result<()> {
+        // A group which skips SetMeshOutputCounts must retire no draw.
+        renderer.clear_modern_buffer(&self.arguments, 0..self.arguments.size(), 0, None)?;
+        Ok(())
+    }
+
     pub(super) fn streams(&self) -> ([Option<VertexStream>; 32], Option<IndexBuffer>) {
         let mut streams = [const { None }; 32];
         streams[0] = Some(VertexStream {
@@ -68,7 +95,7 @@ impl<'a> Graphics<'a> {
             }
             parent.capacity(groups).ok_or(Error::UNSUPPORTED)?
         } else {
-            n
+            mesh.capacity(limit)?.min(n)
         };
         let largest = mesh.vertex_bytes.max(mesh.index_bytes).max(20);
         if u64::from(largest) * u64::from(children) > limit {
@@ -87,70 +114,70 @@ impl<'a> Graphics<'a> {
         if n == 0 {
             return Ok(());
         }
-        let mesh = self
-            .pipeline
-            .and_then(|s| s.mesh.as_ref())
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        let dims = [groups[0], groups[1], groups[2], n];
-        let constants = BufferMemory::new(dims.into_iter().flat_map(u32::to_le_bytes).collect());
-        let (children, records) = if let Some(parent) = &mesh.parent {
-            let payload = BufferMemory::zeroed(parent.stride * n);
-            dispatch(
-                renderer,
-                &parent.compute,
-                &constants,
-                modern::DispatchGroups::Direct(groups),
-                [&payload],
-                queries,
-            )?;
-            (
-                parent.capacity(groups).ok_or(Error::UNSUPPORTED)?,
-                Some((payload, parent.stride)),
-            )
-        } else {
-            (n, None)
+        let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        let constants = |dims: [u32; 4]| {
+            BufferMemory::new(dims.into_iter().flat_map(u32::to_le_bytes).collect())
         };
-        if children == 0 {
-            return Ok(());
-        }
-        // The scratch is reused only after the preceding parent's indexed
-        // draws have consumed it. No amplification group is replayed.
-        let output = Output {
-            vertices: BufferMemory::zeroed(mesh.vertex_bytes * children),
-            indices: BufferMemory::zeroed(mesh.index_bytes * children),
-            arguments: BufferMemory::zeroed(20 * children),
-            stride: mesh.stride,
-        };
-        let buffers = [&output.vertices, &output.indices, &output.arguments];
-        if let Some((payload, stride)) = records {
-            let params = BufferMemory::zeroed(stride);
-            for parent in 0..n {
-                renderer.copy_modern_buffer(&payload, parent * stride, &params, 0, stride)?;
+        let Some(parent) = &mesh.parent else {
+            let capacity = mesh
+                .capacity(pipeline.device.buffer_limit().min(128 << 20))?
+                .min(n);
+            let output = Output::new(mesh, capacity);
+            for first in (0..n).step_by(capacity as usize) {
+                let live = capacity.min(n - first);
+                let params = constants([groups[0], groups[1], first, live]);
+                if first != 0 {
+                    output.reset(renderer)?;
+                }
                 dispatch(
                     renderer,
                     &mesh.shader,
                     &params,
-                    modern::DispatchGroups::Indirect {
-                        buffer: &params,
-                        offset: 0,
-                    },
-                    buffers,
+                    modern::DispatchGroups::Direct([live, 1, 1]),
+                    output.buffers(),
                     queries,
                 )?;
-                self.retire(renderer, queries, &output, &params, children)?;
+                self.retire(renderer, queries, &output, &params, live)?;
             }
-            Ok(())
-        } else {
+            return Ok(());
+        };
+        let dims = constants([groups[0], groups[1], groups[2], n]);
+        let payload = BufferMemory::zeroed(parent.stride * n);
+        dispatch(
+            renderer,
+            &parent.compute,
+            &dims,
+            modern::DispatchGroups::Direct(groups),
+            [&payload],
+            queries,
+        )?;
+        let children = parent.capacity(groups).ok_or(Error::UNSUPPORTED)?;
+        if children == 0 {
+            return Ok(());
+        }
+        // Reuse scratch only after each parent's indexed draws consume it.
+        let output = Output::new(mesh, children);
+        let params = BufferMemory::zeroed(parent.stride);
+        for i in 0..n {
+            if i != 0 {
+                output.reset(renderer)?;
+            }
+            renderer.copy_modern_buffer(&payload, i * parent.stride, &params, 0, parent.stride)?;
             dispatch(
                 renderer,
                 &mesh.shader,
-                &constants,
-                modern::DispatchGroups::Direct(groups),
-                buffers,
+                &params,
+                modern::DispatchGroups::Indirect {
+                    buffer: &params,
+                    offset: 0,
+                },
+                output.buffers(),
                 queries,
             )?;
-            self.retire(renderer, queries, &output, &constants, n)
+            self.retire(renderer, queries, &output, &params, children)?;
         }
+        Ok(())
     }
 
     fn retire(

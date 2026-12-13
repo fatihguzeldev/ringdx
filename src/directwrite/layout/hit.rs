@@ -58,9 +58,16 @@ impl TextLayout {
             return Err(Error::INVALID_ARGUMENT);
         }
         let [x, y] = self.logical([x, y]);
+        let upward = self.format.vertical_flow.is_none() && self.format.bottom_to_top;
         let index = self
             .lines
-            .partition_point(|l| l.metrics.top + l.metrics.height <= y)
+            .partition_point(|l| {
+                if upward {
+                    l.metrics.top > y
+                } else {
+                    l.metrics.top + l.metrics.height <= y
+                }
+            })
             .min(self.lines.len() - 1);
         let line = &self.lines[index];
         let local = x - line.metrics.left;

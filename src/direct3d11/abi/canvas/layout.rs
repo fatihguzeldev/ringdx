@@ -59,22 +59,32 @@ fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
         }
         6 if value <= 1 => {
             format.rtl = value != 0;
-            format.vertical_flow = None;
+            if format.vertical_flow.take().is_some() {
+                format.bottom_to_top = false;
+            }
         }
-        6 if value == 2 => {
+        6 if matches!(value, 2 | 3) => {
             format.rtl = false;
+            format.bottom_to_top = value == 3;
             format
                 .vertical_flow
                 .get_or_insert(dw::VerticalFlow::RightToLeft);
         }
         7 if matches!(value, 2 | 3) => {
+            if format.vertical_flow.is_none() {
+                format.bottom_to_top = false;
+                format.rtl = false;
+            }
             format.vertical_flow = Some(if value == 2 {
                 dw::VerticalFlow::LeftToRight
             } else {
                 dw::VerticalFlow::RightToLeft
             })
         }
-        7 if value == 0 => format.vertical_flow = None,
+        7 if value <= 1 => {
+            format.vertical_flow = None;
+            format.bottom_to_top = value == 1;
+        }
         8 => {
             let x = f32::from_bits(value);
             if !x.is_finite() || x <= 0. {
@@ -82,7 +92,6 @@ fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
             }
             format.tab_stop = x;
         }
-        6 | 7 => return Err(NOT_IMPLEMENTED),
         _ => return Err(Error::INVALID_ARGUMENT),
     }
     Ok(())
@@ -258,12 +267,12 @@ impl Process {
             12 => Ok(f.paragraph_alignment as u64),
             13 => Ok(wrapping(f.wrapping)),
             14 => Ok(if f.vertical_flow.is_some() {
-                2
+                2 + u64::from(f.bottom_to_top)
             } else {
                 f.rtl.into()
             }),
             15 => Ok(match f.vertical_flow {
-                None => 0,
+                None => f.bottom_to_top.into(),
                 Some(dw::VerticalFlow::LeftToRight) => 2,
                 Some(dw::VerticalFlow::RightToLeft) => 3,
             }),
@@ -459,7 +468,7 @@ impl Process {
                     .map(|l| l.left)
                     .reduce(f32::min)
                     .unwrap_or(0.);
-                let top = layout.lines().next().map_or(0., |l| l.top);
+                let top = layout.lines().map(|l| l.top).reduce(f32::min).unwrap_or(0.);
                 let mut trailing = m.height;
                 let (left, top) = match layout.format().vertical_flow {
                     None => (left, top),

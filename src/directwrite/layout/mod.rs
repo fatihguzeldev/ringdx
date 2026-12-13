@@ -74,6 +74,8 @@ pub struct TextFormat {
     pub attributes: FontAttributes,
     pub rtl: bool,
     pub vertical_flow: Option<VerticalFlow>,
+    /// Vertical reading direction for columns, or line flow for horizontal rows.
+    pub bottom_to_top: bool,
     pub stacked: bool,
     pub alignment: Alignment,
     pub paragraph_alignment: Alignment,
@@ -119,6 +121,7 @@ impl TextFormat {
             attributes: Default::default(),
             rtl: false,
             vertical_flow: None,
+            bottom_to_top: false,
             stacked: false,
             alignment: Default::default(),
             paragraph_alignment: Default::default(),
@@ -410,18 +413,14 @@ impl TextLayout {
                         style.effect,
                     )?;
                 } else if let Some(run) = &span.run {
+                    let counter_clockwise = vertical && self.format.bottom_to_top && !run.sideways;
+                    let reverse = (run.bidi_level & 1 != 0) ^ counter_clockwise;
                     renderer.draw_glyph_run(
-                        map(
-                            if run.bidi_level & 1 == 0 {
-                                x
-                            } else {
-                                x + span.width
-                            },
-                            y,
-                        ),
+                        map(if reverse { x + span.width } else { x }, y),
                         run,
                         &RunDescription {
                             vertical,
+                            counter_clockwise,
                             text: &self.text[span.range.clone()],
                             text_position: span.range.start,
                             cluster_map: &span.map,

@@ -2,6 +2,8 @@ use super::{GlyphRun, MeasuringMode, Result};
 
 pub struct RunDescription<'a> {
     pub vertical: bool,
+    /// Rotated Latin runs read upward. Upright runs remain oriented normally.
+    pub counter_clockwise: bool,
     pub text: &'a [u16],
     pub text_position: usize,
     pub cluster_map: &'a [u32],

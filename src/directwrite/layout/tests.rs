@@ -377,3 +377,52 @@ fn vertical_layout_maps_mixed_clusters_to_columns_and_preserves_hits_on_reflow()
             .all(|h| h.vertical)
     );
 }
+
+#[test]
+fn bottom_to_top_rotates_latin_upward_and_advances_upright_cells_from_the_bottom() {
+    #[derive(Default)]
+    struct Runs(Vec<(bool, bool, u8, f32)>);
+    impl TextRenderer for Runs {
+        fn draw_glyph_run(
+            &mut self,
+            origin: [f32; 2],
+            run: &GlyphRun,
+            desc: &RunDescription<'_>,
+        ) -> Result<()> {
+            self.0.push((
+                desc.counter_clockwise,
+                run.sideways,
+                run.bidi_level,
+                origin[1],
+            ));
+            Ok(())
+        }
+    }
+    let (factory, mut format) = setup();
+    format.bottom_to_top = true;
+    format.wrapping = Wrapping::NoWrap;
+    format.vertical_flow = Some(VerticalFlow::RightToLeft);
+    let text: Vec<_> = "AB日\nA".encode_utf16().collect();
+    let mut layout = factory.text_layout(&text, &format, 180., 200.).unwrap();
+    let mut runs = Runs::default();
+    layout.draw([0.; 2], &mut runs).unwrap();
+    assert_eq!(runs.0.len(), 3);
+    assert!(matches!(runs.0[1],(true,false,0,y) if (y-200.).abs()<0.0001));
+    assert!(matches!(runs.0[0],(false,true,1,y) if y<200.));
+    for i in [0, 1, 2, 4] {
+        let (lead, hit) = layout.hit_test_position(i, false).unwrap();
+        assert!(lead[1] > hit.point(true)[1]);
+        let p = [hit.left + hit.width * 0.5, hit.top + hit.height * 0.1];
+        assert_eq!(layout.hit_test_point(p).unwrap(), (hit, true, true));
+    }
+    assert!(layout.overhang_metrics().unwrap().bottom.is_finite());
+    format.vertical_flow = None;
+    layout.reflow(&format, [180., 200.]).unwrap();
+    let (_, first) = layout.hit_test_position(0, false).unwrap();
+    let (_, last) = layout.hit_test_position(4, false).unwrap();
+    assert!(first.top > last.top);
+    for h in [first, last] {
+        let p = [h.left + h.width * 0.75, h.top + h.height * 0.5];
+        assert_eq!(layout.hit_test_point(p).unwrap(), (h, true, true));
+    }
+}

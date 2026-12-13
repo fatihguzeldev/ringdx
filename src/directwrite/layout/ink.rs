@@ -50,7 +50,12 @@ impl TextRenderer for Ink {
                     if run.sideways {
                         (x, y) = (y, -x);
                     }
-                    if desc.vertical {
+                    if desc.counter_clockwise {
+                        [
+                            origin[0] + (v + y - origin[1]),
+                            origin[1] - (u + x - origin[0]),
+                        ]
+                    } else if desc.vertical {
                         [
                             origin[0] - (v + y - origin[1]),
                             origin[1] + u + x - origin[0],

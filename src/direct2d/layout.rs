@@ -66,8 +66,18 @@ impl<T: TextEffects> TextRenderer for Painter<'_, T> {
         let transform = self.target.state.transform;
         if desc.vertical {
             let [x, y] = origin;
-            self.target
-                .set_transform(Matrix([0., 1., -1., 0., x + y, y - x]).then(transform));
+            let direction = if desc.counter_clockwise { -1. } else { 1. };
+            self.target.set_transform(
+                Matrix([
+                    0.,
+                    direction,
+                    -direction,
+                    0.,
+                    x + direction * y,
+                    y - direction * x,
+                ])
+                .then(transform),
+            );
         }
         if let Some(palette) = self.effects.palette() {
             self.target

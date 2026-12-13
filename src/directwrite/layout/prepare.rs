@@ -308,6 +308,12 @@ impl TextLayout {
             (Alignment::Leading, true) | (Alignment::Trailing, false) => remaining,
             _ => 0.,
         } - if self.format.rtl { total - width } else { 0. };
+        let upward = self.format.vertical_flow.is_some() && self.format.bottom_to_top;
+        let left = if upward {
+            self.width - left - total
+        } else {
+            left
+        };
         let metrics = LineMetrics {
             range,
             newline_length,
@@ -324,7 +330,10 @@ impl TextLayout {
             .iter()
             .map(|p| Level::new(p.level).unwrap())
             .collect::<Vec<_>>();
-        let visual = BidiInfo::reorder_visual(&levels);
+        let mut visual = BidiInfo::reorder_visual(&levels);
+        if upward {
+            visual.reverse();
+        }
         let mut hits = Vec::with_capacity(pieces.len());
         let mut logical = vec![0; pieces.len()];
         let mut spans = Vec::new();
@@ -338,7 +347,7 @@ impl TextLayout {
                 top: 0.,
                 width: piece.width,
                 height,
-                bidi_level: piece.level,
+                bidi_level: piece.level ^ u8::from(upward),
                 inline: piece.inline.is_some(),
                 trimmed: piece.trimmed,
             });
@@ -377,11 +386,20 @@ impl TextLayout {
                             piece.range.len(),
                         ));
                     }
+                    // Upright outlines keep their orientation when the pen moves
+                    // upward. The offset from the top of each cell stays fixed.
+                    let bidi_level = first.level ^ u8::from(upward && shaped.run.sideways);
+                    let mut glyphs = shaped.run.glyphs[glyphs].to_vec();
+                    if shaped.run.sideways && bidi_level & 1 != 0 {
+                        for glyph in &mut glyphs {
+                            glyph.offset.advance_offset *= -1.;
+                        }
+                    }
                     GlyphRun {
                         face: shaped.run.face.clone(),
-                        glyphs: shaped.run.glyphs[glyphs].to_vec(),
+                        glyphs,
                         em_size: shaped.run.em_size,
-                        bidi_level: first.level,
+                        bidi_level,
                         sideways: shaped.run.sideways,
                     }
                 });
@@ -450,6 +468,9 @@ impl TextLayout {
         };
         for placed in &mut lines {
             placed.metrics.top += shift;
+            if self.format.vertical_flow.is_none() && self.format.bottom_to_top {
+                placed.metrics.top = self.height - placed.metrics.top - placed.metrics.height;
+            }
             metrics.width = metrics.width.max(placed.metrics.width);
             metrics.width_including_trailing_whitespace = metrics
                 .width_including_trailing_whitespace

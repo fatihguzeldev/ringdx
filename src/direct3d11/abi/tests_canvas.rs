@@ -674,3 +674,36 @@ fn color_enumerator_holds_face_and_borrows_each_run_only_until_move_or_release()
         assert!(call!(face, 30, &[]).is_err());
     }
 }
+
+#[test]
+fn text_direction_and_flow_round_trip_in_both_layout_axes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 192, "Hfi");
+        let bits = |x: f32| u64::from(x.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(16.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(format, 6, &[3]).unwrap();
+        call!(format, 7, &[2]).unwrap();
+        call!(f, 18, &[text, 3, format, bits(100.), bits(80.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(layout, 14, &[]), Ok(3));
+        assert_eq!(call!(layout, 15, &[]), Ok(2));
+        call!(layout, 65, &[0, 0, out, out + 4, out + 8]).unwrap();
+        let y = f32::from_le_bytes(memory::read(&h, out + 4).unwrap());
+        assert!((y - 80.).abs() < 0.0001);
+        call!(layout, 7, &[1]).unwrap();
+        assert_eq!(call!(layout, 6, &[4]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(call!(layout, 14, &[]), Ok(0));
+        assert_eq!(call!(layout, 15, &[]), Ok(1));
+        assert_eq!(call!(format, 14, &[]), Ok(3));
+    }
+}

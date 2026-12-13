@@ -408,7 +408,12 @@ impl Graph {
         let Some(latch) = self.blocks[header].latch.take() else {
             return Ok(None);
         };
-        if latch >= stop || self.blocks[latch].join > stop {
+        if latch >= stop
+            || self.blocks[latch].join > stop
+            || self.blocks[header..=latch]
+                .iter()
+                .any(|block| block.scope[header / 64] & (1 << (header % 64)) == 0)
+        {
             return Err(invalid(at));
         }
         let early = self.blocks[header..latch].iter().any(|b| b.join > latch);
@@ -569,6 +574,14 @@ mod tests {
         validate(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/dxil/nested_exit.cs.dxil"
+        )));
+    }
+
+    #[test]
+    fn nested_wave_loops_rejoin_lanes_after_the_inner_break() {
+        validate(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/nested_wave.cs.dxil"
         )));
     }
 

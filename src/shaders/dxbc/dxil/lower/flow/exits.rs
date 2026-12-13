@@ -1,7 +1,7 @@
 //! Loops with exits before the back edge. A lane's next
 //! block identifies both its path through this iteration and its exit edge.
 //! All lanes reach the loop vote before any post-loop exchanges execute.
-use super::{Body, Exit, Graph, Loop, Result, Value, Values, invalid};
+use super::{Body, Exit, Graph, Loop, Result, ShaderError, Value, Values, invalid};
 use std::ops::Range;
 
 fn label(id: usize) -> Value {
@@ -23,15 +23,11 @@ impl Graph {
             join,
             ..
         } = plan;
-        let exchange = self.blocks[header..=latch]
-            .iter()
-            .any(|b| !b.waves.is_empty());
         // A guarded block can read any earlier definition on its path.
         // Initialize scratch once outside the loop, retaining header phis.
-        let crosses_arms = exchange
-            || self.blocks[latch + 1..join]
-                .iter()
-                .any(|b| !b.waves.is_empty());
+        let crosses_arms = self.blocks[header..join]
+            .iter()
+            .any(|b| !b.waves.is_empty());
         if crosses_arms {
             body.close_arms(outer);
         }
@@ -47,6 +43,26 @@ impl Graph {
                 body.instruction(54, &[0x0010_00f2, temp], &[label(0)])?;
             }
         }
+        self.routed_loop(body, values, header..latch + 1, next, outer, depth)?;
+        self.routed_region(body, values, latch + 1..join, next, outer, depth)
+    }
+
+    fn routed_loop(
+        &mut self,
+        body: &mut Body,
+        values: &Values,
+        range: Range<usize>,
+        next: u32,
+        outer: &mut Vec<(Value, bool)>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 {
+            return Err(ShaderError::unsupported(body.at, "DXIL loop depth"));
+        }
+        let header = range.start;
+        let exchange = self.blocks[range.clone()]
+            .iter()
+            .any(|b| !b.waves.is_empty());
         let mut masked = Vec::new();
         let live = if exchange {
             let live = body.begin_wave_loop(outer)?;
@@ -57,7 +73,7 @@ impl Graph {
             None
         };
         let arms = if exchange { &mut masked } else { &mut *outer };
-        self.routed_region(body, values, header..latch + 1, next, arms, depth)?;
+        self.routed_region(body, values, range, next, arms, depth)?;
         let repeat = body.compare(32, [Body::result(next, false), label(header)])?;
         if let Some(live) = live {
             body.instruction(31 | 1 << 18, &[], &[repeat])?;
@@ -66,7 +82,7 @@ impl Graph {
             body.instruction(3, &[], &[repeat])?;
             body.code.push(0x0100_0016);
         }
-        self.routed_region(body, values, latch + 1..join, next, outer, depth)
+        Ok(())
     }
 
     fn routed_region(
@@ -81,7 +97,9 @@ impl Graph {
         let mut id = range.start;
         while id < range.end {
             let nested = self.take_loop(id, range.end, body.at)?;
-            let end = nested.as_ref().map_or(id + 1, |inner| inner.join);
+            // An outside branch may enter a tail between the inner latch
+            // and its join. Only the loop itself belongs under this guard.
+            let end = nested.as_ref().map_or(id + 1, |inner| inner.latch + 1);
             // Compute the guard outside divergent control so all lanes can
             // evaluate the participation mask when an exchange closes the arms.
             let wave = self.blocks[id..end].iter().any(|b| !b.waves.is_empty());
@@ -94,9 +112,10 @@ impl Graph {
             }
             body.instruction(31 | 1 << 18, &[], &[active])?;
             arms.push((active, true));
-            if let Some(inner) = nested {
-                self.emit_loop(body, values, inner, arms, depth + 1)?;
-                body.instruction(54, &[0x0010_0012, next], &[label(end)])?;
+            if nested.is_some() {
+                // Reuse the outer cursor. Each lane leaves it pointing at
+                // its own exit and later blocks remain reachable by bypasses.
+                self.routed_loop(body, values, id..end, next, arms, depth + 1)?;
             } else {
                 let exit = self.emit_block(body, values, id, arms)?;
                 self.route(body, values, id, next, exit)?;

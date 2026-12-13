@@ -259,6 +259,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wave_branch_loop.cs.dxil"),
     include_bytes!("../support/dxil/sentinel.cs.dxil"),
     include_bytes!("../support/dxil/nested_exit.cs.dxil"),
+    include_bytes!("../support/dxil/nested_wave.cs.dxil"),
     include_bytes!("../support/dxil/break.cs.dxil"),
     include_bytes!("../support/dxil/break_wave.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
@@ -313,6 +314,46 @@ const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_BUFFER_TESTS as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
+
+fn nested_wave_sums(input: [u32; 8]) -> [u32; 8] {
+    let mut sums = [0; 8];
+    let mut outer = [true; 8];
+    for i in 0..3 {
+        let mut values = input;
+        values.rotate_left(i);
+        for lane in 0..8 {
+            outer[lane] &= values[lane] != 9;
+        }
+        let mut inner = outer;
+        for j in 0..3 {
+            let mut total = 0;
+            for lane in 0..8 {
+                let v = input[(lane + j) & 7];
+                inner[lane] &= j < (values[lane] & 3) as usize && v != 11;
+                if inner[lane] {
+                    total += v;
+                }
+            }
+            for lane in 0..8 {
+                if inner[lane] {
+                    sums[lane] += total;
+                }
+            }
+        }
+        // A zero-trip or retired inner lane rejoins the outer exchange.
+        let total: u32 = values
+            .into_iter()
+            .zip(outer)
+            .filter_map(|(v, active)| active.then_some(v))
+            .sum();
+        for lane in 0..8 {
+            if outer[lane] {
+                sums[lane] += total;
+            }
+        }
+    }
+    sums
+}
 
 async fn verify_dxil_control_flow(
     renderer: &mut Renderer,
@@ -424,6 +465,7 @@ async fn verify_dxil_control_flow(
         }
         expected.push(sum);
     }
+    expected.extend(nested_wave_sums(input));
     // A lane seeing 11 leaves before the exchange. A lane seeing 9
     // contributes once more, then retires before the loop increment.
     let limits = input.map(|x| x & 7);

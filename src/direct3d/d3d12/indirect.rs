@@ -108,12 +108,15 @@ impl CommandList {
             // D3D12 has no indirect-argument creation flag. Opt in only
             // allocations actually used as dense mesh argument streams.
             #[cfg(any(test, target_arch = "wasm32"))]
-            if signature.operation == IndirectOperation::DispatchMesh
-                && max != 0
-                && args.heap_type() == HeapType::Default
-                && args.memory().tiled_resource().is_none()
-            {
-                args.memory().track_indirect_words();
+            if signature.operation == IndirectOperation::DispatchMesh && max != 0 {
+                for buffer in std::iter::once(args).chain(count.as_ref().map(|(buffer, _)| buffer))
+                {
+                    if buffer.heap_type() == HeapType::Default
+                        && buffer.memory().tiled_resource().is_none()
+                    {
+                        buffer.memory().track_indirect_words();
+                    }
+                }
             }
             Ok(Command::Indirect(Indirect {
                 operation: signature.operation,
@@ -156,6 +159,13 @@ impl Indirect {
             return Some(self.max);
         };
         if count.heap_type() != HeapType::Upload {
+            #[cfg(any(test, target_arch = "wasm32"))]
+            if count.memory().tiled_resource().is_none() {
+                let mut value = [0];
+                if count.memory().read_known_words(*offset, &mut value) {
+                    return Some(value[0].min(self.max));
+                }
+            }
             return None;
         }
         if count.memory().is_initial_zero() {

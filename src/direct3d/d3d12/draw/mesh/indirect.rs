@@ -57,7 +57,10 @@ impl<'a> Graphics<'a> {
             return Ok(());
         }
         let mut grids = cmd.uploaded_mesh();
-        if count.is_some()
+        // A proven device count limits the schedule, but the GPU still
+        // checks that count at the original record ordinal.
+        if cmd.mesh_uploads().1
+            && count.is_some()
             && let Some(grids) = grids.as_mut()
         {
             // Match the GPU normalizer: out-of-contract grids do no work.

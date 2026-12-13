@@ -310,7 +310,7 @@ fn indirect_extents_fail_before_the_group_or_backend_observe_any_records() {
 }
 
 #[test]
-fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
+fn mesh_scheduling_follows_live_strides_and_forgets_unproved_writes() {
     let (_, device, allocator) = setup();
     let signature = device
         .create_command_signature(IndirectOperation::DispatchMesh, 16, 1)
@@ -321,8 +321,13 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
     let gpu = device
         .create_buffer(HeapType::Default, 36, S::COMMON)
         .unwrap();
+    let counter = device
+        .create_buffer(HeapType::Default, 8, S::COMMON)
+        .unwrap();
+    assert!(!gpu.memory().tracks_indirect_words());
+    assert!(!counter.memory().tracks_indirect_words());
     let mut list = device.create_command_list(0, &allocator).unwrap();
-    for (args, count) in [(&upload, &upload), (&gpu, &upload), (&upload, &gpu)] {
+    for (args, count) in [(&upload, &upload), (&gpu, &upload), (&upload, &counter)] {
         list.execute_indirect(&signature, 2, args, 4, Some((count, 0)));
     }
     list.close().unwrap();
@@ -351,17 +356,27 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
     assert_eq!(cpu.mesh_record_count(), Some(1));
     // Untouched dense storage is all zero, regardless of the count word.
     assert_eq!(args.mesh_record_count(), Some(0));
-    assert_eq!(count.mesh_record_count(), None);
+    assert_eq!(count.mesh_record_count(), Some(0));
     assert!(args.uploaded_mesh().is_none());
     assert!(gpu.memory().tracks_indirect_words());
+    assert!(counter.memory().tracks_indirect_words());
+    assert!(!upload.memory().tracks_indirect_words());
     gpu.memory().mark_gpu_word_copy(upload.memory(), 0, 0, 36);
+    counter
+        .memory()
+        .mark_gpu_word_copy(upload.memory(), 0, 0, 4);
     assert_eq!(args.mesh_record_count(), Some(1));
+    assert_eq!(count.mesh_record_count(), Some(1));
+    assert!(count.uploaded_mesh().unwrap().eq([[2, 3, 4]]));
+    counter.memory().mark_gpu_word_writes([(0, u32::MAX)]);
+    assert_eq!(count.mesh_record_count(), Some(2));
     assert_eq!(args.known_mesh_grid(0), Some([2, 3, 4]));
     assert_eq!(args.known_mesh_grid(1), Some([5, 6, 7]));
     assert_eq!(args.known_mesh_grid(2), None);
     gpu.memory().mark_gpu_word_writes([(24, 10)]);
     assert_eq!(args.known_mesh_grid(1), Some([5, 10, 7]));
     gpu.memory().mark_gpu_write();
+    counter.memory().mark_gpu_write();
     assert_eq!(args.known_mesh_grid(1), None);
     gpu.memory().mark_gpu_word_copy(upload.memory(), 4, 20, 8);
     assert_eq!(args.known_mesh_grid(1), None);

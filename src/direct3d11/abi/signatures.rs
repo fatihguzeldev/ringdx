@@ -452,6 +452,8 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteRenderingParams1 => const { &[f(1)] },
+            Self::WriteRenderingParams2 => const { &[u(1)] },
             Self::WriteRenderingParams => const { &[f(1), f(1), f(1), u(1), u(1)] },
             Self::WriteGlyphRunAnalysis => const { &[h(3), h(5), h(5)] },
             Self::WriteFactory1 => {

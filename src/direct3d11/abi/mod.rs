@@ -111,6 +111,19 @@ pub trait Host {
     ) -> Result<Box<dyn crate::directwrite::TextRenderer + '_>> {
         Err(NOT_IMPLEMENTED)
     }
+    /// The host resolves virtual monitor handles, never physical displays.
+    fn dwrite_rendering_params(
+        &self,
+        monitor: Option<u64>,
+    ) -> Result<crate::directwrite::RenderingParams> {
+        if monitor.is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Default::default())
+    }
+    fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
+        Ok(Default::default())
+    }
     fn d2d_desktop_dpi(&self) -> Result<[f32; 2]> {
         Ok([96.; 2])
     }

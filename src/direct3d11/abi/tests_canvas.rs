@@ -608,6 +608,37 @@ fn analyzer_placements_and_glyph_masks_share_one_validated_guest_run() {
                 .unwrap()
                 .contains(&255)
         );
+        let bits = |v: f32| u64::from(v.to_bits());
+        let mut args = [bits(2.), bits(0.75), bits(1.5), bits(0.25), 1, 4, 2, out];
+        call!(factory, 29, &args).unwrap();
+        let params = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(params, 8, &[]), Ok(bits(1.5)));
+        assert_eq!(call!(params, 9, &[]), Ok(2));
+        args[6] = 3;
+        assert_eq!(call!(factory, 29, &args), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(memory::pointer(&h, out).unwrap(), params);
+        assert_eq!(
+            call!(factory, 30, &[run, 0, 4, 0, 0, 1, 0, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(factory, 30, &[run, 0, 4, 0, 1, 1, 0, 0, out]).unwrap();
+        let gray = memory::pointer(&h, out).unwrap();
+        call!(gray, 5, &[params, out, out + 4, out + 8]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            [2f32, 1.5, 0.].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(gray, 3, &[0, bounds]).unwrap();
+        call!(gray, 4, &[0, bounds, data, count]).unwrap();
+        assert!(
+            memory::read_vec(&h, data, count as usize)
+                .unwrap()
+                .iter()
+                .any(|&c| c > 0 && c < 255)
+        );
+        call!(factory, 24, &[out, 0]).unwrap();
+        let eudc = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(eudc, 3, &[]), Ok(0));
     }
 }
 

@@ -36,7 +36,8 @@ pub(super) enum Canvas {
     Drawing(d2::Factory),
     Layers(color::Layers),
     Analyzer(dw::TextAnalyzer),
-    Analysis(dw::GlyphRunAnalysis, dw::TextureType),
+    Params(dw::RenderingParams),
+    Analysis(dw::GlyphRunAnalysis, dw::TextureType, bool),
     Geometry {
         factory: Rc<Canvas>,
         geometry: d2::geometry::Geometry,
@@ -106,6 +107,7 @@ impl Canvas {
     pub(super) fn primary(&self) -> I {
         match self {
             Self::Analyzer(_) => I::WriteTextAnalyzer,
+            Self::Params(_) => I::WriteRenderingParams2,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Format(_) => I::WriteTextFormat1,
             Self::Layout(_) => I::WriteTextLayout2,
@@ -302,13 +304,44 @@ impl Process {
                 }
                 28 => self.translate_color(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
-                23 => self.run_analysis(host, args),
+                23 | 30 => self.run_analysis(host, slot, args),
+                10..=12 | 25 | 29 => self.rendering_params(host, slot, args),
+                24 => {
+                    let collection = host.dwrite_eudc_fonts(args.u32(1) != 0)?;
+                    self.canvas_output(host, args[0], Canvas::Collection(collection))
+                }
                 15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Layers(layers) => self.layer_call(host, id, layers, slot, args[0]),
             Canvas::Analyzer(analyzer) => self.shape_call(host, analyzer, slot, args),
-            Canvas::Analysis(analysis, texture) => {
+            Canvas::Params(p) => Ok(match slot {
+                3 => p.gamma.to_bits(),
+                4 => p.enhanced_contrast.to_bits(),
+                5 => p.clear_type_level.to_bits(),
+                6 => p.pixel_geometry,
+                7 => p.rendering_mode,
+                8 => p.grayscale_contrast.to_bits(),
+                9 => p.grid_fit,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+            .into()),
+            Canvas::Analysis(_, texture, gdi) if slot == 5 => {
+                let value = self.canvas_value(host, args[0], I::WriteRenderingParams)?;
+                let Canvas::Params(p) = value.as_ref() else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let values = p.blend_params(*texture, *gdi).map(f32::to_le_bytes);
+                analysis::publish(
+                    host,
+                    [
+                        (args[1], &values[0]),
+                        (args[2], &values[1]),
+                        (args[3], &values[2]),
+                    ],
+                )
+            }
+            Canvas::Analysis(analysis, texture, _) => {
                 analysis::alpha_texture(host, analysis, *texture, slot, args)
             }
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {

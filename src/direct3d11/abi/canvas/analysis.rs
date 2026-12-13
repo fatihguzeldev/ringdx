@@ -324,29 +324,94 @@ impl Process {
             reference,
         ))
     }
-    pub(super) fn run_analysis(&mut self, host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+    pub(super) fn rendering_params(
+        &mut self,
+        host: &mut impl Host,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let (p, out) = match slot {
+            10 => (host.dwrite_rendering_params(None)?, a[0]),
+            11 => (host.dwrite_rendering_params(Some(a[0]))?, a[1]),
+            _ => {
+                let level = if slot == 12 { 2 } else { 3 };
+                let mut p = dw::RenderingParams::new(
+                    f32::from_bits(a.u32(0)),
+                    f32::from_bits(a.u32(1)),
+                    f32::from_bits(a.u32(level)),
+                )?;
+                if slot != 12 {
+                    p.grayscale_contrast = f32::from_bits(a.u32(2));
+                }
+                p.pixel_geometry = a.u32(level + 1);
+                p.rendering_mode = a.u32(level + 2);
+                if slot == 29 {
+                    p.grid_fit = a.u32(6);
+                }
+                (p, a[if slot == 29 { 7 } else { level + 3 }])
+            }
+        };
+        p.validate()?;
+        self.canvas_output(host, out, Canvas::Params(p))
+    }
+
+    pub(super) fn run_analysis(
+        &mut self,
+        host: &mut impl Host,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
         let (run, _) = self.glyph_run(host, a[0])?;
-        let transform = if a[2] == 0 {
+        let (dpi, transform_addr, mode, measuring, hinted, gray, base) = if slot == 30 {
+            if !matches!(a.u32(4), 1 | 2) || a.u32(5) > 1 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            (
+                1.,
+                a[1],
+                a.u32(2),
+                a.u32(3),
+                a.u32(4) == 2,
+                a.u32(5) == 1,
+                6,
+            )
+        } else {
+            (
+                f32::from_bits(a.u32(1)),
+                a[2],
+                a.u32(3),
+                a.u32(4),
+                matches!(a.u32(3), 2 | 3),
+                false,
+                5,
+            )
+        };
+        let transform = if transform_addr == 0 {
             d2::Matrix::IDENTITY.0
         } else {
-            floats(host, a[2])?
+            floats(host, transform_addr)?
         };
-        let texture = match a.u32(3) {
+        let texture = match mode {
             1 => dw::TextureType::Aliased,
+            2..=5 if gray => dw::TextureType::Grayscale,
             2..=5 => dw::TextureType::ClearType,
             _ => return Err(Error::INVALID_ARGUMENT),
         };
-        if a.u32(4) > 2 {
+        if measuring > 2 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let settings = dw::RasterSettings {
-            pixels_per_dip: f32::from_bits(a.u32(1)),
+            pixels_per_dip: dpi,
             transform,
             texture,
-            hinted: matches!(a.u32(3), 2 | 3),
+            hinted,
         };
-        let analysis = run.analyze([a.u32(5), a.u32(6)].map(f32::from_bits), settings)?;
-        self.canvas_output(host, a[7], Canvas::Analysis(analysis, texture))
+        let analysis = run.analyze([a.u32(base), a.u32(base + 1)].map(f32::from_bits), settings)?;
+        self.canvas_output(
+            host,
+            a[base + 2],
+            Canvas::Analysis(analysis, texture, matches!(mode, 2 | 3)),
+        )
     }
 }
 
@@ -361,6 +426,7 @@ pub(super) fn alpha_texture(
         return Err(NOT_IMPLEMENTED);
     }
     let kind = match a.u32(0) {
+        0 if texture == dw::TextureType::Grayscale => dw::TextureType::Grayscale,
         0 => dw::TextureType::Aliased,
         1 => dw::TextureType::ClearType,
         _ => return Err(Error::INVALID_ARGUMENT),

@@ -38,6 +38,23 @@ pub struct RenderingParams {
     pub gamma: f32,
     pub enhanced_contrast: f32,
     pub clear_type_level: f32,
+    pub grayscale_contrast: f32,
+    pub pixel_geometry: u32,
+    pub rendering_mode: u32,
+    pub grid_fit: u32,
+}
+impl Default for RenderingParams {
+    fn default() -> Self {
+        Self {
+            gamma: 2.2,
+            enhanced_contrast: 1.,
+            clear_type_level: 1.,
+            grayscale_contrast: 1.,
+            pixel_geometry: 1,
+            rendering_mode: 0,
+            grid_fit: 0,
+        }
+    }
 }
 impl RenderingParams {
     pub fn new(gamma: f32, enhanced_contrast: f32, clear_type_level: f32) -> Result<Self> {
@@ -53,7 +70,31 @@ impl RenderingParams {
             gamma,
             enhanced_contrast,
             clear_type_level,
+            grayscale_contrast: enhanced_contrast,
+            ..Self::default()
         })
+    }
+    pub fn validate(&self) -> Result<()> {
+        Self::new(self.gamma, self.enhanced_contrast, self.clear_type_level)?;
+        if !self.grayscale_contrast.is_finite()
+            || self.grayscale_contrast < 0.
+            || self.pixel_geometry > 2
+            || self.rendering_mode > 6
+            || self.grid_fit > 2
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+    pub fn blend_params(&self, texture: TextureType, gdi_compatible: bool) -> [f32; 3] {
+        if gdi_compatible {
+            return [1., 0., 1.];
+        }
+        if texture == TextureType::Grayscale {
+            [self.gamma, self.grayscale_contrast, 0.]
+        } else {
+            [self.gamma, self.enhanced_contrast, self.clear_type_level]
+        }
     }
 }
 

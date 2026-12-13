@@ -78,7 +78,7 @@ pub(super) enum Canvas {
         brush: d2::Brush,
     },
     Ellipsis(Box<layout::Ellipsis>),
-    Format(RefCell<dw::TextFormat>, RefCell<layout::Objects>),
+    Format(Box<RefCell<dw::TextFormat>>, RefCell<layout::Objects>),
     Layout(RefCell<Rc<dw::TextLayout>>, RefCell<layout::Objects>),
     Typography(RefCell<dw::Typography>),
     Writing(dw::Factory),

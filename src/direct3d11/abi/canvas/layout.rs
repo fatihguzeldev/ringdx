@@ -214,7 +214,7 @@ impl Process {
                 self.canvas_output(
                     host,
                     a[7],
-                    Canvas::Format(RefCell::new(format), Default::default()),
+                    Canvas::Format(Box::new(RefCell::new(format)), Default::default()),
                 )
             }
             16 => self.canvas_output(host, a[0], Canvas::Typography(Default::default())),

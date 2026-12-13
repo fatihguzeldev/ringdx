@@ -154,6 +154,8 @@ struct Guest {
     core_events: Rc<RefCell<Vec<u32>>>,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
+    metafile: Option<Rc<dyn crate::direct2d::metafile::Source>>,
+    metafile_records: Vec<u32>,
     wic: Option<Rc<dyn crate::direct2d::WicSource>>,
     d2d_commands: Vec<&'static str>,
     outlines: Vec<Vec<crate::directwrite::OutlineSegment>>,
@@ -172,6 +174,8 @@ impl Guest {
             core_events: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
+            metafile: None,
+            metafile_records: Vec::new(),
             wic: None,
             d2d_commands: Vec::new(),
             outlines: Vec::new(),
@@ -398,6 +402,28 @@ impl Host for Guest {
             &43u64.to_le_bytes()[..memory::pointer_bytes(self)],
         )?;
         Ok(())
+    }
+
+    fn d2d_gdi_metafile(
+        &mut self,
+        stream: u64,
+    ) -> Result<Rc<dyn crate::direct2d::metafile::Source>> {
+        if stream != 67 {
+            return Err(POINTER);
+        }
+        self.metafile.clone().ok_or(NOT_IMPLEMENTED)
+    }
+    fn d2d_metafile_sink(
+        &mut self,
+        sink: u64,
+    ) -> Result<Box<dyn crate::direct2d::metafile::Sink + '_>> {
+        if !matches!(sink, 71 | 72) {
+            return Err(POINTER);
+        }
+        Ok(Box::new(canvas::metafile::Sink(
+            &mut self.metafile_records,
+            sink == 72,
+        )))
     }
 
     fn d2d_command_sink(

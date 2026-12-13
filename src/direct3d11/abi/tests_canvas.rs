@@ -3430,6 +3430,9 @@ mod paint;
 #[path = "tests_canvas_face.rs"]
 mod face;
 
+#[path = "tests_canvas_metafile.rs"]
+pub(super) mod metafile;
+
 #[path = "tests_canvas_modern.rs"]
 mod modern;
 #[path = "tests_canvas_wic.rs"]

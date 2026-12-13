@@ -90,6 +90,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         table: d2::LookupTable3D,
     },
+    Metafile {
+        factory: Rc<Canvas>,
+        file: d2::metafile::Metafile,
+    },
     GradientMesh {
         factory: Rc<Canvas>,
         mesh: d2::gradient_mesh::GradientMesh,
@@ -226,6 +230,7 @@ impl Canvas {
             }
             Self::ImageSource { .. } => I::D2dImageSourceFromWic,
             Self::LookupTable3D { .. } => I::D2dLookupTable3D,
+            Self::Metafile { .. } => I::D2dGdiMetafile1,
             Self::GradientMesh { .. } => I::D2dGradientMesh,
             Self::Sprites { .. } => I::D2dSpriteBatch,
             Self::Ink { .. } => I::D2dInk,
@@ -473,6 +478,21 @@ impl Process {
                         args[2],
                     )
                 }
+                21 => {
+                    memory::validate_output(host, args[1], memory::pointer_bytes(host))?;
+                    if args[0] == 0 {
+                        return Err(POINTER);
+                    }
+                    let file = factory.create_gdi_metafile(host.d2d_gdi_metafile(args[0])?)?;
+                    self.canvas_output(
+                        host,
+                        args[1],
+                        Canvas::Metafile {
+                            factory: value.clone(),
+                            file,
+                        },
+                    )
+                }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
                 17 | 27..=29 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
@@ -611,6 +631,7 @@ impl Process {
             | Canvas::TransformedImageSource { .. }
             | Canvas::ImageSource { .. }
             | Canvas::LookupTable3D { .. }
+            | Canvas::Metafile { .. }
             | Canvas::GradientMesh { .. }
             | Canvas::Sprites { .. }
             | Canvas::Ink { .. }

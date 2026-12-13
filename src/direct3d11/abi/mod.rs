@@ -303,6 +303,24 @@ pub trait Host {
         Err(NOT_IMPLEMENTED)
     }
 
+    /// Read a bounded IStream through the host's GDI/GDI+ parser. The returned
+    /// object retains any data needed for future playback and streaming.
+    fn d2d_gdi_metafile(
+        &mut self,
+        _stream: u64,
+    ) -> Result<Rc<dyn crate::direct2d::metafile::Source>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
+    /// Resolve the guest sink for one synchronous stream, including flags
+    /// when the guest implements ID2D1GdiMetafileSink1.
+    fn d2d_metafile_sink(
+        &mut self,
+        _sink: u64,
+    ) -> Result<Box<dyn crate::direct2d::metafile::Sink + '_>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Retain the guest sink only for this synchronous CommandList::Stream call.
     fn d2d_command_sink(
         &mut self,

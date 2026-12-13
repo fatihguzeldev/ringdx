@@ -136,6 +136,7 @@ impl Canvas {
             | Self::TransformedImageSource { factory, .. }
             | Self::ImageSource { factory, .. }
             | Self::LookupTable3D { factory, .. }
+            | Self::Metafile { factory, .. }
             | Self::GradientMesh { factory, .. }
             | Self::Sprites { factory, .. }
             | Self::Ink { factory, .. }
@@ -333,6 +334,28 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::ImageSource { source, .. } => image_source::call(host, source, slot, a),
+            Canvas::Metafile { file, .. } => match slot {
+                4 => {
+                    if a[0] == 0 {
+                        return Err(POINTER);
+                    }
+                    let mut sink = host.d2d_metafile_sink(a[0])?;
+                    file.stream(&mut *sink)?;
+                    Ok(0)
+                }
+                5 | 7 => {
+                    let desc = file.description();
+                    let bounds = if slot == 5 {
+                        desc.bounds
+                    } else {
+                        desc.source_bounds
+                    };
+                    memory::bytes(host, a[0], bounds.map(f32::to_le_bytes).as_flattened())?;
+                    Ok(0)
+                }
+                6 => pair(host, a[0], a[1], file.description().dpi.map(f32::to_bits)),
+                _ => Err(NOT_IMPLEMENTED),
+            },
             Canvas::GradientMesh { mesh, .. } => gradient_mesh::call(host, mesh, slot, a),
             Canvas::Sprites { batch, .. } => sprites::call(host, batch, slot, a),
             Canvas::Ink { ink, .. } => self.ink_call(host, ink, slot, a),
@@ -1081,6 +1104,22 @@ impl Process {
                     .transpose()?;
                 let view = self.surface_bitmap(host, a[0], &target.device, properties, options)?;
                 return self.canvas_reference(host, a[2], &view);
+            }
+            84 | 104 => {
+                use d2::metafile::Placement;
+                let obj = self.canvas_value(host, a[0], I::D2dGdiMetafile)?;
+                let Canvas::Metafile { file, .. } = obj.as_ref() else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let placement = if slot == 84 {
+                    Placement::Offset((a[1] != 0).then(|| floats(host, a[1])).transpose()?)
+                } else {
+                    Placement::Rectangles {
+                        destination: (a[1] != 0).then(|| floats(host, a[1])).transpose()?,
+                        source: (a[2] != 0).then(|| floats(host, a[2])).transpose()?,
+                    }
+                };
+                ctx.draw_gdi_metafile(file, placement);
             }
             59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 => {
                 return self.context_effect_call(host, target, slot, a);

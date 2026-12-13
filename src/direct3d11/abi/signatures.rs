@@ -208,6 +208,8 @@ impl Interface {
             Self::D2dTransformedImageSource => const { &[v(2), v(2)] },
             Self::D2dImageSource => const { &[h(1), h(2)] },
             Self::D2dImageSourceFromWic => const { &[h(2), h(2), v(2)] },
+            Self::D2dGdiMetafile => const { &[h(2), h(2)] },
+            Self::D2dGdiMetafile1 => const { &[h(3), h(2)] },
             Self::D2dGradientMesh => const { &[u(1), h(4)] },
             Self::D2dInkStyle => const { &[v(2), v(2), v(2), u(1)] },
             Self::D2dInk => {

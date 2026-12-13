@@ -605,6 +605,20 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
     }
     let target = host.pointer(56).map_err(js)?;
     let staging = host.pointer(64).map_err(js)?;
+    // Both native bitmap allocations must survive a DXGI round trip. A
+    // second view sees the same writes and reuses the same mapped revision.
+    let mut views = [0; 2];
+    for (bitmap, view) in [target, staging].into_iter().zip(&mut views) {
+        call!(bitmap, 13, &[112]);
+        let surface = host.pointer(112).map_err(js)?;
+        call!(ctx, 62, &[surface, 0, 120]);
+        *view = host.pointer(120).map_err(js)?;
+        if call!(*view, 12, &[]) != call!(bitmap, 12, &[]) {
+            return Err(js("DXGI bitmap options changed on import"));
+        }
+        call!(surface, 2, &[]);
+    }
+    let [target_view, staging_view] = views;
     call!(ctx, 74, &[target]);
     for color in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
         let reads = renderer.statistics().readbacks;
@@ -613,7 +627,7 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(ctx, 47, &[360]);
         call!(staging, 9, &[0, ctx, 0]);
         call!(ctx, 49, &[0, 0]);
-        for _ in 0..2 {
+        for staging in [staging, staging_view] {
             call!(staging, 14, &[1, 72]);
             let address = host.pointer(80).map_err(js)?;
             let span = host.span(address, 24).map_err(js)?;
@@ -654,7 +668,7 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
             call!(stops, 2, &[]);
         }
         call!(ctx, 49, &[0, 0]);
-        call!(staging, 8, &[0, target, 0]);
+        call!(staging, 8, &[0, target_view, 0]);
         call!(staging, 14, &[1, 72]);
         let address = host.pointer(80).map_err(js)?;
         let span = host.span(address, 24).map_err(js)?;

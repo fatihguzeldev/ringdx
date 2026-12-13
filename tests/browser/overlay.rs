@@ -172,6 +172,79 @@ impl Probe {
         drop(target);
         chain.resize_buffers(renderer, resize).await.map_err(js)?;
 
+        // The checkerboard patch needs interior subdivision. Its neighbor
+        // traverses the shared edge in reverse at pixel centers. A missing
+        // triangle or double coverage changes alpha along either diagonal.
+        {
+            use d2::gradient_mesh::{Edge, Patch};
+            let red = [1., 0., 0., 0.5];
+            let blue = [0., 0., 1., 0.5];
+            let mesh = device
+                .create_gradient_mesh(&[
+                    Patch {
+                        points: std::array::from_fn(|y| {
+                            std::array::from_fn(|x| [0.5 + 4. * x as f32, 0.5 + 4. * y as f32])
+                        }),
+                        colors: [red, blue, blue, red],
+                        edges: [
+                            Edge::Antialiased,
+                            Edge::Aliased,
+                            Edge::Aliased,
+                            Edge::Aliased,
+                        ],
+                    },
+                    Patch {
+                        points: std::array::from_fn(|y| {
+                            std::array::from_fn(|x| [12.5 + 4.25 * x as f32, 12.5 - 4. * y as f32])
+                        }),
+                        colors: [[0., 1., 0., 0.5]; 4],
+                        edges: [
+                            Edge::Aliased,
+                            Edge::Aliased,
+                            Edge::Aliased,
+                            Edge::AliasedInflated,
+                        ],
+                    },
+                ])
+                .map_err(js)?;
+            let image = device
+                .create_bitmap(
+                    [32, 16],
+                    PixelFormat::Abgr8888,
+                    d2::AlphaMode::Premultiplied,
+                    [96.; 2],
+                    None,
+                )
+                .map_err(js)?;
+            let mut context = device.create_render_target(&image).map_err(js)?;
+            context.begin_draw();
+            context.clear([0.; 4]);
+            context.draw_gradient_mesh(&mesh);
+            context.end_draw(renderer).map_err(js)?;
+            let bytes = image.read_pixels(renderer).await.map_err(js)?;
+            let pixel = |x: usize, y: usize| &bytes[4 * (32 * y + x)..][..4];
+            for y in 1..12 {
+                for x in 0..=25 {
+                    let c = pixel(x, y);
+                    if !(126..=129).contains(&c[3]) || x >= 12 && c[1] != c[3] {
+                        return Err(js(format!("mesh seam ({x},{y}) {c:?}")));
+                    }
+                }
+            }
+            let center = pixel(6, 6);
+            if !(62..=66).contains(&center[0])
+                || !(62..=66).contains(&center[2])
+                || !(62..=66).contains(&pixel(6, 0)[3])
+                || pixel(26, 6)[3] != 0
+            {
+                return Err(js(format!(
+                    "mesh center {center:?} AA {:?} outside {:?}",
+                    pixel(6, 0),
+                    pixel(26, 6)
+                )));
+            }
+        }
+
         let mut samples = Vec::new();
         for (kind, n) in [(0, 10_000), (1, 1000), (2, 500), (3, 1)] {
             let size = if kind == 3 { [3840, 2160] } else { [512, 512] };

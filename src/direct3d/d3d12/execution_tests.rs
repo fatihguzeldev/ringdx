@@ -586,11 +586,23 @@ fn overlapping_placements_transfer_atomically_and_preserve_disjoint_uses() {
             .execute(gpu)
     };
     run(&mut gpu, false, &first).unwrap();
-    assert_eq!(run(&mut gpu, false, &alias), Err(Error::INVALID_ARGUMENT));
+    // ExecuteCommandLists is itself an ordering boundary between aliases.
+    run(&mut gpu, false, &alias).unwrap();
     assert_eq!(run(&mut gpu, true, &first), Err(Error::INVALID_ARGUMENT));
-    assert_eq!(gpu.copies.len(), 2);
+    assert_eq!(gpu.copies.len(), 4);
     run(&mut gpu, true, &alias).unwrap();
-    assert_eq!(run(&mut gpu, false, &first), Err(Error::INVALID_ARGUMENT));
+    run(&mut gpu, false, &first).unwrap();
+    let mut list = device.create_command_list(1, &allocator).unwrap();
+    list.copy_buffer_region(&dst, 0, &first, 0, 8);
+    list.copy_buffer_region(&dst, 8, &alias, 0, 8);
+    list.close().unwrap();
+    assert_eq!(
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(gpu.copies.len(), 8);
     assert_eq!(gpu.copies[0], gpu.copies[2]);
     assert_eq!(gpu.copies[1], gpu.copies[3]);
 }

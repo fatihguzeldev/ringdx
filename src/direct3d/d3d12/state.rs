@@ -1,7 +1,6 @@
-use super::{
-    Buffer, Error, QueueType, Result,
-    resources::{AliasChanges, Uploads},
-};
+pub(super) mod alias;
+use super::{Buffer, Error, QueueType, Result, resources::Uploads};
+use alias::AliasChanges;
 use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
 
 /// The legacy state bits are kept intact so a read transition can combine uses.
@@ -176,6 +175,7 @@ impl BackBufferState {
 #[derive(Clone)]
 pub(super) struct Tracking {
     class: Class,
+    pub(super) placement: Option<Rc<alias::Placement>>,
     usage: Rc<Cell<Usage>>,
 }
 
@@ -186,6 +186,7 @@ impl Tracking {
         }
         Ok(Self {
             class,
+            placement: None,
             usage: Rc::new(Cell::new(Usage {
                 state,
                 ..Default::default()
@@ -200,6 +201,7 @@ impl Tracking {
                 multisampled: false,
             },
             usage: state.0.clone(),
+            placement: None,
         }
     }
 
@@ -223,13 +225,18 @@ impl Tracking {
     }
 
     pub(super) fn can_transfer(&self, state: ResourceState) -> bool {
-        self.usage.get().target.is_none() && self.allows(state)
+        self.usage.get().target.is_none()
+            && self.allows(state)
+            && self.placement.as_ref().is_none_or(|p| p.can_acquire())
     }
 
     // Abandoning a checkout must not overwrite the producer's state or a split barrier.
     pub(super) fn cancel_checkout(&self) {
         let mut usage = self.usage.get();
         if usage.ownership.checkout.is_some() {
+            if let Some(p) = &self.placement {
+                p.hold(false);
+            }
             usage.ownership = Ownership::default();
             self.usage.set(usage);
         }
@@ -238,6 +245,12 @@ impl Tracking {
     // Call only after preflighting the entire operation, including every alias.
     pub(super) fn transfer(&self, ownership: Ownership, state: ResourceState) {
         debug_assert!(self.can_transfer(state));
+        if let Some(p) = &self.placement {
+            let held = |o: Ownership| o.acquired.is_some() || o.checkout.is_some();
+            if held(ownership) != held(self.ownership()) {
+                p.hold(held(ownership));
+            }
+        }
         self.usage.set(Usage {
             ownership,
             state,
@@ -250,7 +263,7 @@ impl Tracking {
 #[derive(Default)]
 pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
-    pub(super) aliases: AliasChanges<'a>,
+    aliases: AliasChanges<'a>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
 
@@ -278,23 +291,31 @@ impl<'a> GroupStates<'a> {
         required: ResourceState,
         range: std::ops::Range<u32>,
     ) -> Result<()> {
-        self.aliases.activate(buffer, None)?;
         self.access(buffer.tracking(), required)?;
         self.uploads.use_range(buffer, range)
     }
 
-    pub(super) fn transfer(&mut self, before: &'a Buffer, after: &'a Buffer) -> Result<()> {
-        if self.usage(before.tracking()).target.is_some()
-            || self.usage(after.tracking()).target.is_some()
-            || before.tracking().ownership().exclusive()
-            || after.tracking().ownership().exclusive()
-        {
-            return Err(Error::INVALID_ARGUMENT);
+    pub(super) fn transfer(
+        &mut self,
+        before: Option<&'a Tracking>,
+        after: Option<&'a Tracking>,
+    ) -> Result<()> {
+        for resource in [before, after].into_iter().flatten() {
+            let usage = self.usage(resource);
+            if usage.target.is_some() || usage.ownership.exclusive() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
         }
-        self.aliases.activate(after, Some(before))
+        self.aliases.barrier(
+            before.and_then(|r| r.placement.as_deref()),
+            after.and_then(|r| r.placement.as_deref()),
+        )
     }
 
     pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
+        if let Some(placement) = &resource.placement {
+            self.aliases.access(placement)?;
+        }
         let usage = self.usage(resource);
         if usage.target.is_some() || usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
@@ -324,6 +345,9 @@ impl<'a> GroupStates<'a> {
         transition: Transition,
         lane: u64,
     ) -> Result<()> {
+        if let Some(placement) = &resource.placement {
+            self.aliases.access(placement)?;
+        }
         let usage = self.usage(resource);
         if usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
@@ -347,6 +371,11 @@ impl<'a> GroupStates<'a> {
         if transition != Transition::Begin {
             usage.state = after;
             usage.promoted = false;
+        }
+        if transition != Transition::Full
+            && let Some(p) = &resource.placement
+        {
+            self.aliases.split(p, transition == Transition::Begin)?;
         }
         Ok(())
     }
@@ -376,6 +405,55 @@ impl<'a> GroupStates<'a> {
 #[cfg(test)]
 mod tests {
     use super::{ResourceState as S, *};
+
+    #[test]
+    fn overlapping_ranges_stay_pinned_across_splits_and_interop() {
+        let heap = Rc::new(alias::Heap::default());
+        let placed = |start| {
+            let mut resource = Tracking::new(Class::Buffer, S::COMMON).unwrap();
+            resource.placement = Some(heap.place(start, 64));
+            resource
+        };
+        let first = placed(0);
+        let overlap = placed(32);
+        let adjacent = placed(64);
+        let mut group = GroupStates::default();
+        group
+            .transition(&first, S::COMMON, S::COPY_DEST, Transition::Begin, 1)
+            .unwrap();
+        group.publish(QueueType::Direct);
+
+        let mut group = GroupStates::default();
+        group.access(&adjacent, S::COPY_DEST).unwrap();
+        assert!(group.access(&overlap, S::COPY_SOURCE).is_err());
+        assert!(group.transfer(None, Some(&overlap)).is_err());
+        assert!(!overlap.can_transfer(S::COMMON));
+        let mut group = GroupStates::default();
+        group
+            .transition(&first, S::COMMON, S::COPY_DEST, Transition::End, 1)
+            .unwrap();
+        group.transfer(None, Some(&overlap)).unwrap();
+        group.access(&overlap, S::COPY_SOURCE).unwrap();
+        assert!(!overlap.can_transfer(S::COMMON));
+        group.publish(QueueType::Direct);
+        assert!(overlap.can_transfer(S::COMMON));
+
+        let mut owner = Ownership {
+            acquired: Some(7),
+            checkout: None,
+        };
+        first.transfer(owner, S::COMMON);
+        assert!(!overlap.can_transfer(S::COMMON));
+        owner.checkout = Some(1);
+        first.transfer(owner, S::COMMON);
+        assert!(
+            GroupStates::default()
+                .access(&overlap, S::COPY_SOURCE)
+                .is_err()
+        );
+        first.cancel_checkout();
+        assert!(overlap.can_transfer(S::COMMON));
+    }
 
     #[test]
     fn split_follows_the_physical_buffer_across_imports_and_rejection() {

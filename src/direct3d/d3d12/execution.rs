@@ -1,6 +1,6 @@
 use super::{
     CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
-    commands::{Command, Resource, Stream},
+    commands::{Command, Stream},
     compute::ComputeBindings,
     draw::{Binding, Graphics, IndirectDraw, TableSnapshot},
     state::GroupStates,
@@ -209,11 +209,10 @@ impl Command {
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
-            Self::Alias(before, after) => states.transfer(before, after),
+            Self::Alias(before, after) => {
+                states.transfer(Some(before.tracking()), Some(after.tracking()))
+            }
             Self::Barrier(resource, before, after, transition) => {
-                if let Resource::Buffer(buffer) = resource {
-                    states.aliases.activate(buffer, None)?;
-                }
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
             Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),

@@ -43,7 +43,7 @@ struct Allocation {
     largest_view: Cell<u32>,
     memory: BufferMemory,
     address: u64,
-    active: Option<Box<RefCell<Active>>>,
+    placements: Option<Rc<super::state::alias::Heap>>,
     mappings: OnceCell<Box<mapping::Mappings>>,
 }
 
@@ -74,12 +74,18 @@ impl BufferHeap {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let mut tracking = Tracking::new(self.kind().class(), initial)?;
+        tracking.placement = self
+            .0
+            .placements
+            .as_ref()
+            .map(|heap| heap.place(offset.into(), size.into()));
         let view = Rc::new(View {
             heap: self.clone(),
             allow_uav,
             offset,
             size,
-            tracking: Tracking::new(self.kind().class(), initial)?,
+            tracking,
         });
         self.0.largest_view.set(size.max(self.0.largest_view.get()));
         let key = (
@@ -145,7 +151,7 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let delta = address - start;
-        if heap.active.is_none() {
+        if heap.placements.is_none() {
             return Ok((Buffer(nearest), delta as u32));
         }
         let mut found =
@@ -201,7 +207,7 @@ impl Device {
             largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
-            active: placed.then(Box::default),
+            placements: placed.then(Rc::default),
             mappings: OnceCell::new(),
         })))
     }
@@ -220,7 +226,7 @@ impl Device {
             largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
-            active: None,
+            placements: None,
             mappings: OnceCell::new(),
         }))
         .place(0, size, ResourceState::COMMON, true)
@@ -354,7 +360,7 @@ impl Buffer {
     }
 
     pub(super) fn is_placed(&self) -> bool {
-        self.0.heap.0.active.is_some()
+        self.0.heap.0.placements.is_some()
     }
 
     pub(super) fn memory(&self) -> &BufferMemory {
@@ -410,64 +416,6 @@ impl Buffer {
         } else {
             Rc::from(&bytes[start..start + size as usize])
         })
-    }
-}
-
-// Live intervals are disjoint. Weak identities keep a heap from owning its own views.
-type Active = BTreeMap<u32, Weak<View>>;
-
-#[derive(Default)]
-pub(super) struct AliasChanges<'a>(BTreeMap<u64, (&'a RefCell<Active>, Active)>);
-
-impl<'a> AliasChanges<'a> {
-    pub(super) fn activate(&mut self, buffer: &'a Buffer, before: Option<&Buffer>) -> Result<()> {
-        let Some(active) = buffer.0.heap.0.active.as_deref() else {
-            return Ok(());
-        };
-        let id = buffer.memory().id();
-        let start = buffer.0.offset;
-        let matches = |view: &Weak<View>| view.as_ptr() == Rc::as_ptr(&buffer.0);
-        // A steady-state placement needs no copy of the interval map.
-        if before.is_none()
-            && !self.0.contains_key(&id)
-            && active.borrow().get(&start).is_some_and(matches)
-        {
-            return Ok(());
-        }
-        let (_, intervals) = self
-            .0
-            .entry(id)
-            .or_insert_with(|| (active, active.borrow().clone()));
-        if let Some(before) = before {
-            if intervals
-                .get(&before.0.offset)
-                .is_none_or(|v| v.as_ptr() != Rc::as_ptr(&before.0))
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            intervals.remove(&before.0.offset);
-        }
-        let end = start + buffer.size();
-        if let Some(other) = intervals
-            .range(..end)
-            .rev()
-            .find_map(|(_, view)| view.upgrade())
-        {
-            if Rc::ptr_eq(&buffer.0, &other) {
-                return Ok(());
-            }
-            if start < other.offset + other.size {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-        }
-        intervals.insert(start, Rc::downgrade(&buffer.0));
-        Ok(())
-    }
-
-    pub(super) fn publish(self) {
-        for (active, intervals) in self.0.into_values() {
-            active.replace(intervals);
-        }
     }
 }
 

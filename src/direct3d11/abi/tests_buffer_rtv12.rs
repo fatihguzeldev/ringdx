@@ -98,7 +98,9 @@ fn buffer_rtv_copy_keeps_layout_weak_and_recorded_clear_keeps_storage() {
         call!(rtvs, 9, &[out]).unwrap();
         let base = memory::pointer(&h, out).unwrap();
         let copy = base + call!(device, 15, &[2]).unwrap();
+        h.resource12_lookups.set(0);
         call!(device, 20, &[buffer, view, base]).unwrap();
+        assert_eq!(h.resource12_lookups.get(), 1);
         call!(device, 24, &[1, copy, base, 2]).unwrap();
         for invalid in [1u64 << 32, 5, u32::MAX.into()] {
             h.store(328, &invalid.to_le_bytes());

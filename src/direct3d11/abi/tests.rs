@@ -134,6 +134,7 @@ struct Guest {
     base: u64,
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
+    resource12_lookups: std::cell::Cell<u32>,
     legacy: HashMap<u64, crate::direct3d::programmed::com::ObjectId>,
     annotation_context: Option<u64>,
     mapped: bool,
@@ -176,6 +177,7 @@ impl Guest {
             },
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
+            resource12_lookups: Default::default(),
             legacy: HashMap::new(),
             annotation_context: None,
             mapped: false,
@@ -403,7 +405,12 @@ impl Host for Guest {
         Ok(())
     }
     fn interface(&self, address: u64) -> Result<InterfaceRef> {
-        self.interfaces.get(&address).copied().ok_or(POINTER)
+        let reference = self.interfaces.get(&address).copied().ok_or(POINTER)?;
+        if reference.interface == Interface::Resource12 {
+            self.resource12_lookups
+                .set(self.resource12_lookups.get() + 1);
+        }
+        Ok(reference)
     }
     fn dxcore_notification(
         &mut self,

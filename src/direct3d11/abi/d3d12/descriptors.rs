@@ -130,19 +130,25 @@ impl Process {
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                let range = match self.explicit_object(h, a[0], Interface::Resource12)? {
-                    Object::Texture(t)
+                // Capture the identity once: the host can recycle a guest pointer
+                // between lookups, but this layout is valid only for this resource.
+                let (resource, reference) =
+                    self.get_with_reference(h, a[0], Interface::Resource12)?;
+                let range = match resource {
+                    Public::D3d12(Object::Texture(t))
                         if t.dxgi_device().same_device(d.dxgi_device())
                             && t.flags() & (if depth { 2 } else { 1 }) != 0 =>
                     {
                         attachment::View::Texture(attachment::range(h, &t, a[1], depth)?)
                     }
-                    Object::Buffer(b) if !depth => attachment::buffer_view(h, &d, &b, a[1])?,
+                    Public::D3d12(Object::Buffer(b)) if !depth => {
+                        attachment::buffer_view(h, &d, &b, a[1])?
+                    }
                     _ => return Err(Error::INVALID_ARGUMENT),
                 };
                 let mut views = heap.value.views.borrow_mut();
                 views.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-                views.insert(index, (h.interface(a[0])?, range));
+                views.insert(index, (reference, range));
                 Ok(0)
             }
             _ => Err(Error::UNSUPPORTED),

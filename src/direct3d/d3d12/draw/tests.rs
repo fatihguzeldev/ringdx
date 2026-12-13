@@ -915,3 +915,87 @@ fn sample_positions_are_copied_inherited_by_bundles_and_checked_before_gpu_work(
         .unwrap();
     assert_eq!(gpu.events, ["custom", "custom"]);
 }
+
+#[test]
+fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
+    let (mut gpu, d, mut list) = setup();
+    let new_list = || {
+        d.create_command_list(0, &d.create_command_allocator(QueueType::Direct).unwrap())
+            .unwrap()
+    };
+    let depth = |state| {
+        d.create_texture_2d([4, 4], PixelFormat::Z24S8, 4, 2, state)
+            .unwrap()
+    };
+    let src = depth(S::DEPTH_WRITE);
+    let dst = depth(S::COPY_DEST);
+    let pattern = [[-8, 7], [7, -8], [0, 0], [-1, -1]];
+    let submit = |mut list: CommandList, gpu: &mut Gpu| {
+        list.close().unwrap();
+        Group::accept(&d, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(gpu)
+    };
+    let clear = |list: &mut CommandList| {
+        list.set_sample_positions(4, 1, &pattern);
+        list.clear_depth_stencil(&src, Some(0.75), Some(7));
+    };
+    clear(&mut list);
+    list.set_sample_positions(0, 0, &[]);
+    list.transition_texture(&src, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
+    assert_eq!(submit(list, &mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert!(gpu.events.is_empty());
+    assert_eq!(src.state(), S::DEPTH_WRITE);
+    assert_eq!(src.color.depth_positions.as_ref().unwrap().get(), None);
+
+    let mut copy = new_list();
+    clear(&mut copy);
+    copy.transition_texture(&src, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
+    copy.copy_texture_region(&dst, [0, 0], &src, src.color.image.bounds());
+    submit(copy, &mut gpu).unwrap();
+    assert_eq!(gpu.events, ["depth", "copy"]);
+    let mut wrong = new_list();
+    wrong.set_sample_positions(4, 1, &[[1, 1]; 4]);
+    wrong.transition_texture(&dst, S::COPY_DEST, S::DEPTH_WRITE, Transition::Full);
+    assert_eq!(submit(wrong, &mut gpu), Err(Error::INVALID_ARGUMENT));
+    let mut next = new_list();
+    next.set_sample_positions(4, 1, &pattern);
+    next.transition_texture(&dst, S::COPY_DEST, S::DEPTH_WRITE, Transition::Full);
+    next.set_sample_positions(0, 0, &[]);
+    next.clear_depth_stencil(&dst, Some(0.75), Some(7));
+    next.transition_texture(&dst, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
+    submit(next, &mut gpu).unwrap();
+    assert_eq!(gpu.events, ["depth", "copy", "depth"]);
+}
+
+#[test]
+fn identical_depth_aliases_share_history_but_not_state() {
+    use crate::direct3d::d3d12::TextureHeap;
+    let (_, device, _) = setup();
+    let heap = TextureHeap::new(&device, 65536, 65536, 0x84).unwrap();
+    let create = |state| {
+        heap.place_2d(&device, 0, [8, 8], PixelFormat::Z24S8, 2, state)
+            .unwrap()
+    };
+    let first = create(S::DEPTH_WRITE);
+    let second = create(S::DEPTH_READ);
+    let mut states = GroupStates::default();
+    let pattern = modern::SamplePositions::new(1, 1, &[[2, -3]]).unwrap();
+    assert_eq!(
+        states.set_depth(&first.color, Some(&pattern), true),
+        Err(Error::UNSUPPORTED)
+    );
+    states
+        .set_depth(&first.color, Some(&pattern), false)
+        .unwrap();
+    assert_eq!(
+        states.check_depth(&second.color, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    states.publish(QueueType::Direct);
+    drop(first);
+    assert_eq!(second.state(), S::DEPTH_READ);
+    GroupStates::default()
+        .check_depth(&second.color, Some(&pattern))
+        .unwrap();
+}

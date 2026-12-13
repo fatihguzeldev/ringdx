@@ -180,7 +180,9 @@ impl<'a> Scene<'a> {
                     self.visit(glyph, m, style, None)?;
                 } else {
                     for &child in &el.children {
-                        self.visit(child, m, style, None)?
+                        if self.doc.elements[child].name != "symbol" {
+                            self.visit(child, m, style, None)?;
+                        }
                     }
                 }
             }
@@ -270,6 +272,21 @@ fn inherited_styles_clips_and_use_capture_values_before_document_mutation() {
     assert_eq!(quads[3].color, [0.5; 4]);
     assert_eq!(quads[5].color, [0., 0., 1., 1.]);
     assert!(gpu.frames[0].spans.iter().any(|s| s.mask.is_some()));
+}
+
+#[test]
+fn symbols_render_only_at_the_use_site() {
+    let (mut gpu, d, mut target) = crate::direct2d::tests::setup();
+    let doc = d.create_svg_document(
+        br##"<svg><symbol id="s"><rect width="2" height="2"/></symbol><use href="#s" x="4"/></svg>"##,
+        [10.; 2],
+    ).unwrap();
+    target.begin_draw();
+    target.draw_svg_document(&doc);
+    target.end_draw(&mut gpu).unwrap();
+    let quads = &gpu.frames[0].quads;
+    assert_eq!(quads.len(), 1);
+    assert_eq!(quads[0].bounds, [4., 0., 6., 2.]);
 }
 
 #[test]

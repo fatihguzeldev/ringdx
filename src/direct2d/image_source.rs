@@ -3,7 +3,11 @@
 use super::*;
 use std::cell::{RefCell, RefMut};
 
+mod view;
+pub use view::{ImageTransform, ImageView};
+
 type Area = [u32; 4];
+type Samples = Vec<(Area, Tile)>;
 const MAX_TILES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +33,7 @@ struct Storage {
 struct Cache {
     generation: u64,
     tiles: Vec<Tile>,
+    filtered: Option<(Area, Samples)>,
     // None = active. Some = offered, with the actual discard result.
     offered: Option<bool>,
 }
@@ -202,6 +207,7 @@ impl Storage {
         }
         if !current {
             cache.tiles.clear();
+            cache.filtered = None;
             cache.generation = generation;
         }
         cache.tiles.extend(decoded);
@@ -255,6 +261,7 @@ impl ImageSource {
                 }
             }
         }
+        cache.filtered = None;
         cache.tiles = retained;
         Ok(())
     }
@@ -265,6 +272,7 @@ impl ImageSource {
         // resident tiles and report that their pixels survived the offer.
         let discard = self.0.source.is_some() && !cache.tiles.is_empty();
         if discard {
+            cache.filtered = None;
             cache.tiles.clear();
         }
         cache.offered = Some(discard);
@@ -396,5 +404,82 @@ mod tests {
         assert!(image.try_reclaim_resources().unwrap());
         image.ensure_cached(Some([2, 2, 4, 4])).unwrap();
         assert_eq!(source.reads.borrow().len(), 5);
+    }
+
+    #[test]
+    fn replay_decodes_only_the_rotated_clipped_view_and_reuses_the_sampled_textures() {
+        let (mut gpu, d, mut target) = setup();
+        let source = Rc::new(Decoder::default());
+        let image = d
+            .create_image_source_from_wic(source.clone(), ImageLoading::OnDemand, None)
+            .unwrap();
+        let view = d
+            .create_transformed_image_source(
+                &image,
+                ImageTransform {
+                    orientation: 8,
+                    scale: [2., 3.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let list = Rc::new(d.create_command_list());
+        let mut recorder = d.create_device_context();
+        recorder.set_command_target(&list).unwrap();
+        recorder.begin_draw();
+        recorder.draw_image_source(
+            &view,
+            [2., 3.],
+            Some([100., 30., 200., 180.]),
+            Interpolation::Nearest,
+        );
+        recorder.end_draw(&mut gpu).unwrap();
+        list.close().unwrap();
+        assert!(source.reads.borrow().is_empty());
+        target.begin_draw();
+        target.push_axis_aligned_clip([6., 9., 16., 21.], Antialias::Aliased);
+        target.draw_commands(&list, [0.; 2], None);
+        target.pop_axis_aligned_clip();
+        target.end_draw(&mut gpu).unwrap();
+        assert_eq!(&*source.reads.borrow(), &[[12, 65479, 16, 65484]]);
+        let frame = gpu.frames.last().unwrap();
+        assert_eq!(frame.quads[0].bounds, [6., 9., 16., 21.]);
+        assert_eq!(frame.quads[0].params[2], 1.);
+        let bitmap = frame.spans[0].source.as_ref().unwrap();
+        assert_eq!([bitmap.width(), bitmap.height()], [4, 5]);
+        image.trim_cache(None).unwrap();
+        assert_eq!(bitmap.try_read(|v| v[0]).unwrap(), (12 + 65479) as u8);
+    }
+
+    #[test]
+    fn adjacent_tiles_keep_single_ownership_and_reuse_linear_filter_borders() {
+        let (mut gpu, d, mut target) = setup();
+        let source = Rc::new(Decoder::default());
+        let image = d
+            .create_image_source_from_wic(source.clone(), ImageLoading::OnDemand, None)
+            .unwrap();
+        image.ensure_cached(Some([0, 0, 2, 5])).unwrap();
+        target.begin_draw();
+        for mode in [
+            Interpolation::Nearest,
+            Interpolation::Linear,
+            Interpolation::Linear,
+        ] {
+            target.draw_image_source(&image.view(), [0.; 2], Some([0., 0., 5., 5.]), mode);
+        }
+        target.end_draw(&mut gpu).unwrap();
+        assert_eq!(&*source.reads.borrow(), &[[0, 0, 2, 5], [2, 0, 5, 5]]);
+        let frame = gpu.frames.last().unwrap();
+        assert_eq!(frame.quads.len(), 4);
+        assert_eq!(frame.quads[0].color, [0., 0., 2., 5.]);
+        assert_eq!(frame.quads[1].color, [2., 0., 5., 5.]);
+        assert_eq!(frame.quads[1].params[2], 513.);
+        assert_eq!(frame.spans.len(), 3);
+        assert_eq!(frame.spans[2].instances, 2..4);
+        let joined = frame.spans[2].source.as_ref().unwrap();
+        assert_eq!(
+            joined.try_read(|v| v[..5].to_vec()).unwrap(),
+            [0, 1, 2, 3, 4]
+        );
     }
 }

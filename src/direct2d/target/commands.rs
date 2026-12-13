@@ -32,6 +32,7 @@ pub enum Command {
         f32,
         Option<geometry::StrokeStyle>,
     ),
+    ImageSource(ImageView, Point, Option<Rect>, Interpolation),
     Effect(effects::Effect, Point, Option<Rect>, Interpolation),
     ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
     Realization(GeometryRealization, Brush),
@@ -82,6 +83,7 @@ impl Command {
                     *brush = brush.snapshot();
                 }
             }
+            Self::ImageSource(image, ..) => device.validate(image.source().device())?,
             Self::Effect(e, ..) => device.validate(e.device())?,
             Self::Bitmap(b, ..) => device.validate(b.device())?,
             Self::OpacityMask(b, brush, ..) => {
@@ -421,6 +423,9 @@ impl RenderTarget {
                 }
                 Command::Stroke(g, b, width, style) => {
                     self.draw_geometry(g, b, *width, style.as_ref())
+                }
+                Command::ImageSource(image, p, r, mode) => {
+                    self.draw_image_source(image, *p, *r, *mode)
                 }
                 Command::Effect(e, p, r, mode) => self.draw_effect(e, *p, *r, *mode),
                 Command::ColorGlyphs(p, g, b, palette) => {

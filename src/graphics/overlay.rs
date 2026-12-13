@@ -22,6 +22,7 @@ pub struct Quad {
     pub offset_radii: [f32; 4],
     /// Premultiplied tint, or white multiplied by bitmap opacity. Radial
     /// paint stores normalized focus, inverse shear and opacity instead.
+    /// Split images (bit 512) store the local tile ownership rectangle.
     pub color: [f32; 4],
     /// Source bounds, linear endpoints, or radial center and inverse scales.
     pub source: [f32; 4],

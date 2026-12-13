@@ -163,6 +163,13 @@ fn shade(in: Vertex) -> vec4f {
     let mode=paint & 7u;
     let clampSource=(paint & 8u)==0u;
     var color=q.color;
+    if (paint & 512u)!=0u {
+        // Split images keep the outer antialiased edge. Interior tile
+        // boundaries are half-open so every sample is shaded exactly once.
+        if any((local<q.color.xy) & (q.color.xy>q.rect.xy)) ||
+           any((local>=q.color.zw) & (q.color.zw<q.rect.zw)) { discard; }
+        color=vec4f(1);
+    }
     if mode!=0u {
         let dim=vec2f(textureDimensions(pixels));
         var pos=mix(q.source.xy,q.source.zw,uv);

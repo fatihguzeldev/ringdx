@@ -769,7 +769,7 @@ impl Interpolation {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Projection {
     clip: Rect,
-    origin: Point,
+    pub(super) origin: Point,
     size: [u32; 2],
     antialias: Antialias,
 }

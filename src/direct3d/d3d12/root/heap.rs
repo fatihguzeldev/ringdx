@@ -307,10 +307,30 @@ impl Heap {
     }
 
     pub(crate) fn write(&self, index: u32, descriptor: Rc<Descriptor>) -> Result<()> {
+        self.writable(index..index.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?)?;
+        self.replace(index, descriptor)
+    }
+
+    // The guest owner preflights the complete scatter/gather, including all
+    // source slots. Check the static locks once per contiguous destination
+    // here, even when its input comes from many discontiguous source spans.
+    pub(crate) fn copy_range<'a>(
+        &self,
+        slots: Range<u32>,
+        sources: &mut impl Iterator<Item = (&'a Heap, u32)>,
+    ) -> Result<()> {
+        self.writable(slots.clone())?;
+        for to in slots {
+            let (source, from) = sources.next().ok_or(Error::INVALID_ARGUMENT)?;
+            self.replace(to, source.read(from)?)?;
+        }
+        Ok(())
+    }
+
+    fn replace(&self, index: u32, descriptor: Rc<Descriptor>) -> Result<()> {
         if self.sampler != (descriptor.file() == File::Sampler) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.writable(index..index.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?)?;
         let file = descriptor.file() as usize;
         let mut ends = self.ends.get();
         let previous = self.entries.borrow_mut()[index as usize].replace(descriptor);
@@ -588,6 +608,17 @@ mod tests {
         assert!(heap.write(3, view.clone()).is_err());
         assert!(heap.writable(5..7).is_err());
         assert!(heap.writable(6..8).is_ok());
+        let mut sources = std::iter::repeat_n((heap.as_ref(), 2), 2);
+        assert_eq!(
+            heap.copy_range(2..4, &mut sources),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(sources.len(), 2);
+        heap.copy_range(6..8, &mut sources).unwrap();
+        assert_eq!(sources.len(), 0);
+        assert!(Rc::ptr_eq(&heap.read(6).unwrap(), &view));
+        assert!(Rc::ptr_eq(&heap.read(7).unwrap(), &view));
+        assert_eq!(heap.extent(File::Cbv), 8);
         let second = Bound::new(heap.clone(), 0, std::iter::once(&region)).unwrap();
         let third = Bound::new(heap.clone(), 4, std::iter::once(&region)).unwrap();
         drop(pin);

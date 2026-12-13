@@ -154,11 +154,20 @@ fn sm51_guest_tables_resolve_gpu_handles_only_at_each_submission() {
             call!(d, 24, &[1, distant, src, 0]).unwrap();
             assert_eq!(call!(q, 10, &[1, lists]), Err(Error::UNSUPPORTED));
             call!(d, 17, &[0, distant]).unwrap();
+            call!(d, 24, &[1, dst, src, 0]).unwrap();
         } else {
-            // The uninitialized volatile range remains legal until execution.
+            // A missing second source must leave the first destination uninitialized.
+            let from = h.store(720, &src.to_le_bytes()[..w]);
+            h.store(720 + w, &(src + step).to_le_bytes()[..w]);
+            let to = h.store(736, &dst.to_le_bytes());
+            let count = h.store(744, &2u32.to_le_bytes());
+            let copy = [1, to, count, 2, from, 0, 0];
+            assert_eq!(call!(d, 23, &copy), Err(Error::INVALID_ARGUMENT));
             assert_eq!(call!(q, 10, &[1, lists]), Err(Error::INVALID_ARGUMENT));
+            // Repeated sources are valid, including across range boundaries.
+            h.store(720 + w, &src.to_le_bytes()[..w]);
+            call!(d, 23, &copy).unwrap();
         }
-        call!(d, 24, &[1, dst, src, 0]).unwrap();
         call!(q, 15, &[fence, 1]).unwrap();
         call!(q, 10, &[1, lists]).unwrap();
         assert!(gpu.0.is_empty());

@@ -144,10 +144,21 @@ impl Handles {
                 .iter()
                 .flat_map(|span| span.slots.clone().map(|i| (&span.heap.value, i)))
         }
-        for ((dst, to), (src, from)) in slots(&dst).zip(slots(&src)) {
-            if let Some(shader) = &src.shader {
-                dst.shader()?.write(to, shader.read(from)?)?;
-            } else {
+        if dst
+            .first()
+            .is_some_and(|span| span.heap.value.shader.is_some())
+        {
+            // Every span was resolved with the same descriptor heap kind.
+            let mut sources =
+                slots(&src).map_while(|(heap, index)| Some((heap.shader.as_deref()?, index)));
+            for span in &dst {
+                span.heap
+                    .value
+                    .shader()?
+                    .copy_range(span.slots.clone(), &mut sources)?;
+            }
+        } else {
+            for ((dst, to), (src, from)) in slots(&dst).zip(slots(&src)) {
                 let value = src.views.borrow()[&from];
                 dst.views.borrow_mut().insert(to, value);
             }

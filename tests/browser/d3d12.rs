@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 include!("nonuniform.rs");
 include!("d3d12_handles.rs");
 include!("d3d12_preraster.rs");
+include!("d3d12_ordered.rs");
 include!("d3d12_tiled.rs");
 include!("d3d12_volume.rs");
 
@@ -36,6 +37,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_preraster(renderer, &device)
         .await
         .map_err(stage("pre-raster UAVs"))?;
+    verify_ordered(renderer, &device)
+        .await
+        .map_err(stage("ordered views"))?;
     verify_tiles(renderer, &device)
         .await
         .map_err(stage("reserved resources"))?;

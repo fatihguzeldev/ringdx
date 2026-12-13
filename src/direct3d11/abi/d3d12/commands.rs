@@ -168,10 +168,13 @@ impl Process {
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
         let Recording { list, state } = &mut *recording;
-        if matches!(slot, 12..=14 | 79)
-            && let Err(error) = state.bind(list, slot != 14)
-        {
-            list.defer_error(error);
+        if matches!(slot, 12..=14 | 79) {
+            // A mesh PSO shares the graphics root but cannot consume IA draws.
+            if state.mesh_stage() != (slot == 79) {
+                list.defer_error(api::Error::INVALID_ARGUMENT);
+            } else if let Err(error) = state.bind(list, slot != 14) {
+                list.defer_error(error);
+            }
         }
         match slot {
             8 => return Ok(kind_id(list.kind()).into()),
@@ -287,7 +290,9 @@ impl Process {
                 } else {
                     Some((self.buffer12(h, a[4])?, narrow(a[5])?))
                 };
-                if let Err(error) =
+                if state.mesh_stage() {
+                    list.defer_error(api::Error::INVALID_ARGUMENT);
+                } else if let Err(error) =
                     state.bind(list, sig.value.operation() != IndirectOperation::Dispatch)
                 {
                     list.defer_error(error);

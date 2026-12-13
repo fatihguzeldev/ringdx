@@ -146,5 +146,38 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
             if width == PointerWidth::Bits32 { 16 } else { 0 }
         );
         ready(p.invoke(&mut h, &mut Backend, list, 9, &[])).unwrap();
+
+        // Buffer and signature are valid. Only the pipeline family is wrong.
+        let signature_iid = h.store(320, &Interface::CommandSignature12.iid());
+        let buffer_iid = h.store(336, &Interface::Resource12.iid());
+        let signature_desc = h.store(352, &16u32.to_le_bytes());
+        h.store(356, &1u32.to_le_bytes());
+        let w = memory::pointer_bytes(&h);
+        h.store(360, &(h.base + 384).to_le_bytes()[..w]);
+        let signature = create!(41, &[signature_desc, 0, signature_iid, out]);
+        let heap = h.store(400, &1u32.to_le_bytes());
+        let resource = h.store(
+            432,
+            &[1u32, 0, 0, 0, 16, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let buffer = create!(27, &[heap, 0, resource, 0x200, 0, buffer_iid, out]);
+        for (slot, args) in [
+            (12, &[3, 1, 0, 0][..]),
+            (13, &[3, 1, 0, 0, 0]),
+            (59, &[signature, 1, buffer, 0, 0, 0]),
+            (79, &[65536, 0, 1]),
+            (79, &[4096, 1025, 1]),
+        ] {
+            let bad = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
+            ready(p.invoke(&mut h, &mut Backend, bad, 30, &[root])).unwrap();
+            ready(p.invoke(&mut h, &mut Backend, bad, slot, args)).unwrap();
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut Backend, bad, 9, &[])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
     }
 }

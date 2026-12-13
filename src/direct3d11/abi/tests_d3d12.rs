@@ -877,6 +877,18 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
             } else {
                 create!(10, &[pso_desc, pso_iid, out])
             };
+            if kind == 1 {
+                let mesh_iid = h.store(1616, &Interface::GraphicsCommandList12_6.iid());
+                let other_alloc = create!(9, &[0, aiid, out]);
+                let bad = create!(12, &[0, 0, other_alloc, pso, mesh_iid, out]);
+                call!(bad, 30, &[root]);
+                call!(bad, 36, &[0, 4, values, 0]);
+                call!(bad, 79, &[1, 1, 1]);
+                assert_eq!(
+                    ready(process.invoke(&mut h, &mut gpu, bad, 9, &[])),
+                    Err(Error::INVALID_ARGUMENT)
+                );
+            }
             call!(list, 25, &[pso]);
             call!(list, 30, &[root]);
             if kind == 1 {

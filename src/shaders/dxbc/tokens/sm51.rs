@@ -550,18 +550,16 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn mixed_static_and_per_lane_arrays_preserve_spaces_and_reach_wgsl() {
-        use crate::shaders::dxbc::ComputeShader;
-        // Read b22 first, then dynamically choose b21..22. The sampler and
-        // resource use different selectors. u13..14 writes have no result.
+    fn per_lane_arrays([cbv, srv, sampler, uav]: [u32; 4]) -> Vec<u8> {
+        // Read b22 first, then dynamically choose a CBV. The sampler and
+        // resource use different selectors. UAV writes have no result.
         #[rustfmt::skip]
         let mut program = [
             0x0005_0051,0,
-            0x0700_0059,0x0030_8e46,4,21,22,1,8,
-            0x0700_1858,0x0030_7000,0,17,18,0x5555,7,
-            0x0600_005a,0x0030_6000,0,2,3,13,
-            0x0600_009d,0x0031_e000,0,13,14,4,
+            0x0700_0059,0x0030_8e46,4,21,21+cbv-1,1,8,
+            0x0700_1858,0x0030_7000,0,17,17+srv-1,0x5555,7,
+            0x0600_005a,0x0030_6000,0,2,2+sampler-1,13,
+            0x0600_009d,0x0031_e000,0,13,13+uav-1,4,
             0x0200_0068,2,
             0x0400_009b,1,1,1,
             0x0700_0036,0x0010_0032,0,0x0030_8e46,4,22,0,
@@ -574,10 +572,31 @@ mod tests {
         ];
         program[1] = program.len() as u32;
         let base = crate::test_dxbc::compute_fill_shader();
-        let bytes = Parts::parse(&base)
+        Parts::parse(&base)
             .unwrap()
             .with_specialized_program(&base, &program)
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn independent_tier_one_selectors_reach_all_texture_and_sampler_pairs() {
+        let bytes = per_lane_arrays([14, 128, 16, 64]);
+        let (normalized, slots) = registers(&bytes).unwrap();
+        let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
+        assert_eq!(shader.constant_buffers().len(), 14);
+        assert_eq!(shader.textures().len(), 128);
+        assert_eq!(shader.samplers().len(), 16);
+        assert_eq!(shader.storage_buffers().len(), 64);
+        assert_eq!(shader.sample_pairs().len(), 128 * 16);
+        assert_eq!(slots.location(File::Uav, 63), (76, 4));
+        assert_eq!(slots.location(File::Srv, 127), (144, 7));
+        assert_eq!(slots.location(File::Sampler, 15), (17, 13));
+    }
+
+    #[test]
+    fn mixed_static_and_per_lane_arrays_preserve_spaces_and_reach_wgsl() {
+        use crate::shaders::dxbc::ComputeShader;
+        let bytes = per_lane_arrays([2; 4]);
         let (normalized, slots) = registers(&bytes).unwrap();
         let shader = ComputeShader::parse(&normalized).unwrap();
         for (file, base, space) in [

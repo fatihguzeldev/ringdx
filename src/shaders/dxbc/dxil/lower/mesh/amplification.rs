@@ -1,0 +1,203 @@
+//! One parent group publishes its child grid and payload exactly once.
+//! Prove a bound on fanout before allocating GPU output slices.
+use super::super::super::values::Address;
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in crate::shaders::dxbc::dxil) struct Bound {
+    axis: Option<usize>,
+    offset: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::shaders::dxbc::dxil) struct Fanout([Bound; 3]);
+
+pub(crate) struct Amplification {
+    pub compute: std::rc::Rc<ComputeShader>,
+    pub stride: u32,
+    fanout: Fanout,
+}
+
+impl Amplification {
+    pub(crate) fn capacity(&self, groups: [u32; 3]) -> Option<u32> {
+        let mut total = 1u32;
+        for b in self.fanout.0 {
+            let last = b.axis.map_or(0, |i| groups[i].saturating_sub(1));
+            let n = last.checked_add(b.offset)?;
+            if n > 65535 {
+                return None;
+            }
+            total = total.checked_mul(n)?;
+        }
+        (total <= 1 << 22).then_some(total)
+    }
+
+    pub(crate) fn parse(bytes: &[u8], payload_bytes: u32) -> Result<Self> {
+        let parts = Parts::parse(bytes)?;
+        let (chunk, b"DXIL") = parts.program.ok_or_else(|| invalid(0))? else {
+            return Err(invalid(0));
+        };
+        let at = chunk.offset;
+        let bad = || invalid(at);
+        let (
+            Profile {
+                stage: 14,
+                minor: 5,
+            },
+            records,
+        ) = super::super::super::decode(chunk)?
+        else {
+            return Err(bad());
+        };
+        let values = Values::parse(&records, at, 0, 1)?;
+        let md = Metadata::new(&records, &values.values, at)?;
+        let [0, 0, props] = entry(&md, "as", at)? else {
+            return Err(bad());
+        };
+        let [dims, payload] = *md.property(props, 10)? else {
+            return Err(bad());
+        };
+        if md.number(payload)? != payload_bytes
+            || payload_bytes == 0
+            || payload_bytes > 16384
+            || !parts.input_signature()?.is_empty()
+            || !parts.output_signature()?.is_empty()
+        {
+            return Err(bad());
+        }
+        let (threads, mut words) = prologue(&md, dims, 1, 1, at)?;
+        let sig = Signatures {
+            stage: 14,
+            threads,
+            payload_bytes,
+            ..Default::default()
+        };
+        let sig = function(&mut words, sig, values, &records, 0, false, at)?;
+        let fanout = sig.amplification.ok_or_else(bad)?;
+        Ok(Self {
+            compute: std::rc::Rc::new(compile(words, at)?),
+            stride: 16 + payload_bytes.next_multiple_of(16),
+            fanout,
+        })
+    }
+}
+
+impl Body {
+    fn bound(&self, v: Value) -> Option<Bound> {
+        match v {
+            Value::Constant(offset, false) => Some(Bound { axis: None, offset }),
+            Value::Scalar {
+                file: 33,
+                lane: lane @ 0..=2,
+                ..
+            } => Some(Bound {
+                axis: Some(lane as usize),
+                offset: 0,
+            }),
+            Value::Scalar {
+                file: 0,
+                index,
+                lane: 0,
+                float: false,
+            } => self
+                .group_offsets
+                .iter()
+                .find(|(id, _)| *id == index)
+                .map(|(_, b)| *b),
+            _ => None,
+        }
+    }
+
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
+        &mut self,
+        args: [Value; 2],
+        result: Value,
+    ) {
+        if let Value::Scalar {
+            file: 0,
+            index,
+            lane: 0,
+            float: false,
+        } = result
+            && let [Some(a), Some(b)] = args.map(|v| self.bound(v))
+            && (a.axis.is_none() || b.axis.is_none())
+            && let Some(offset) = a.offset.checked_add(b.offset)
+        {
+            self.group_offsets.push((
+                index,
+                Bound {
+                    axis: a.axis.or(b.axis),
+                    offset,
+                },
+            ));
+        }
+    }
+
+    pub(in crate::shaders::dxbc::dxil::lower) fn amplify(
+        &mut self,
+        values: &Values,
+        dims: [Value; 3],
+        payload: Value,
+    ) -> Result<()> {
+        let at = self.at;
+        let bad = || invalid(at);
+        let Value::Shared {
+            slot,
+            address: Address::Array,
+            ..
+        } = payload
+        else {
+            return Err(bad());
+        };
+        let (ty, len) = values.shared[slot as usize - 1];
+        if len * 4 != self.sig.payload_bytes
+            || values.record_layout(ty, at)?.1 != len
+            || self.sig.amplification.is_some()
+        {
+            return Err(bad());
+        }
+        let [Some(x), Some(y), Some(z)] = dims.map(|d| self.bound(d)) else {
+            return Err(ShaderError::unsupported(
+                at,
+                "unbounded mesh dispatch dimensions",
+            ));
+        };
+        self.sig.amplification = Some(Fanout([x, y, z]));
+        let linear = self.group_linear()?;
+        let base = self.binary(
+            2,
+            [
+                linear,
+                uint(16 + self.sig.payload_bytes.next_multiple_of(16)),
+            ],
+        )?;
+        let xy = self.binary(2, [dims[0], dims[1]])?;
+        let n = self.binary(2, [xy, dims[2]])?;
+        self.code.push(0x0100_18be);
+        let lane = Value::Scalar {
+            file: 36,
+            index: 0,
+            lane: 0,
+            float: false,
+        };
+        self.instruction(31, &[], &[lane])?;
+        for (i, v) in dims.into_iter().chain([n]).enumerate() {
+            let address = self.binary(0, [base, uint(4 * i as u32)])?;
+            self.mesh_store(0, address, v)?;
+        }
+        self.code.push(0x0100_0015);
+        // Distribute copying of the payload across the parent workgroup.
+        for start in (0..len).step_by(self.sig.threads as usize) {
+            let i = self.binary(0, [uint(start), lane])?;
+            let active = self.compare(36, [i, uint(len)])?;
+            self.instruction(31 | 1 << 18, &[], &[active])?;
+            let byte = self.binary(2, [i, uint(4)])?;
+            let value = self.shared_load(slot, byte, false)?;
+            let dst = self.binary(0, [base, byte])?;
+            let dst = self.binary(0, [dst, uint(16)])?;
+            self.mesh_store(0, dst, value)?;
+            self.code.push(0x0100_0015);
+        }
+        Ok(())
+    }
+}

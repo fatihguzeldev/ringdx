@@ -30,6 +30,7 @@ struct Body {
     geometry_ids: [bool; 2],
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
+    group_offsets: Vec<(u32, mesh::Bound)>,
     at: usize,
 }
 
@@ -659,6 +660,18 @@ impl Body {
                     float: false,
                 }
             }
+            (170, _, []) if self.sig.stage == 13 && name.starts_with("getMeshPayload.") => {
+                Value::Payload {
+                    ty: values.payload_type(id, self.sig.payload_bytes, at)?,
+                    field: None,
+                }
+            }
+            (173, _, &[x, y, z, payload])
+                if self.sig.stage == 14 && name.starts_with("dispatchMesh.") =>
+            {
+                self.amplify(values, [x, y, z], payload)?;
+                return Ok(None);
+            }
             (168 | 169 | 171, _, _) if self.sig.stage == 13 => {
                 self.mesh_output(op, name, args)?;
                 return Ok(None);
@@ -691,7 +704,14 @@ impl Body {
         let get = |i| values.relative(i, at, &visible);
         match (r.code, r.args.as_slice()) {
             (20 | 38 | 43 | 44 | 46, _) => self.shared_op(r, values, get),
-            (2, &[lhs, rhs, op, ..]) => self.binary(op, [get(lhs)?, get(rhs)?]).map(Some),
+            (2, &[lhs, rhs, op, ..]) => {
+                let args = [get(lhs)?, get(rhs)?];
+                let result = self.binary(op, args)?;
+                if self.sig.stage == 14 && op == 0 {
+                    self.track_group_offset(args, result);
+                }
+                Ok(Some(result))
+            }
             (3, &[src, ty, kind]) => self.cast(values, get(src)?, ty, kind).map(Some),
             (28, &[lhs, rhs, predicate, ..]) => {
                 self.compare(predicate, [get(lhs)?, get(rhs)?]).map(Some)
@@ -804,6 +824,7 @@ fn function(
         geometry_ids: [false; 2],
         waves: None,
         wave_address: None,
+        group_offsets: Vec::new(),
         at,
     };
     let mut ops = records
@@ -827,7 +848,7 @@ fn function(
     } else {
         flow::lower(&mut body, &mut values, ops, count)?;
     }
-    if !values.shared.is_empty() && !matches!(body.sig.stage, 5 | 13) {
+    if !values.shared.is_empty() && !matches!(body.sig.stage, 5 | 13 | 14) {
         return Err(invalid(at));
     }
     for (index, &(_, len)) in values.shared.iter().enumerate() {

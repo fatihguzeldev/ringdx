@@ -19,6 +19,23 @@ impl Body {
             let &[0 | 1, ty, base, zero, i] = r.args.as_slice() else {
                 return Err(bad());
             };
+            if let Value::Payload {
+                ty: record,
+                field: None,
+            } = get(base)?
+            {
+                let field = get(i)?.number(at)?;
+                if record != ty
+                    || get(zero)?.number(at)? != 0
+                    || field >= values.record_layout(ty, at)?.1
+                {
+                    return Err(bad());
+                }
+                return Ok(Some(Value::Payload {
+                    ty,
+                    field: Some(field),
+                }));
+            }
             let Value::Shared {
                 slot,
                 address: Address::Array,
@@ -46,6 +63,25 @@ impl Body {
                 slot,
                 address,
                 float,
+            }));
+        }
+        if let Value::Payload {
+            ty,
+            field: Some(field),
+        } = get(first)?
+        {
+            let (20, &[_, element, 0..=3, 0]) = (r.code, r.args.as_slice()) else {
+                return Err(bad());
+            };
+            if element != values.record_layout(ty, at)?.0 {
+                return Err(bad());
+            }
+            return Ok(Some(Value::Vertex {
+                file: 8,
+                vertex: 0,
+                index: 1 + field / 4,
+                lane: field % 4,
+                float: values.scalar_float(element, at)?,
             }));
         }
         let Value::Shared {

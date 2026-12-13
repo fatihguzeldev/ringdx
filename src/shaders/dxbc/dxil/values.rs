@@ -32,6 +32,10 @@ pub(super) enum Value {
     },
     Undef,
     Other,
+    Payload {
+        ty: u64,
+        field: Option<u32>,
+    },
     Scalar {
         file: u32,
         index: u32,
@@ -180,6 +184,7 @@ impl Value {
 
 pub(super) struct Values {
     types: Vec<(u32, u64)>,
+    records: BTreeMap<u64, (u64, u32)>,
     // TGSM slot zero belongs to the compute wave implementation.
     pub shared: Vec<(u64, u32)>,
     pub names: BTreeMap<usize, String>,
@@ -194,6 +199,7 @@ impl Values {
         let mut types = vec![];
         let mut shared = vec![];
         let mut arrays = BTreeMap::new();
+        let mut structures = BTreeMap::new();
         let mut ty = (0, 0);
         let mut version = false;
         let mut feedback = BTreeSet::new();
@@ -258,6 +264,20 @@ impl Values {
                     arrays.insert(types.len() as u64, (element, len as u32));
                     types.push((11, element));
                 }
+                // A homogeneous, unpacked structure has the same offsets as
+                // an array of its scalar fields. Preserve the struct ID for GEP.
+                (17, 20, [0, fields @ ..])
+                    if !fields.is_empty()
+                        && fields.len() <= 4096
+                        && fields.iter().all(|&x| x == fields[0]) =>
+                {
+                    let ty = types.len() as u64;
+                    let info = (fields[0], fields.len() as u32);
+                    structures.insert(ty, info);
+                    arrays.insert(ty, info);
+                    types.push((20, fields[0]));
+                }
+                (17, 8, &[element, 0]) => types.push((0x10008, element)),
                 (17, 8, &[element, 3]) => types.push((8, element)),
                 // Type zero is a valid pointee. Never let another address
                 // space match a constant group-memory GEP through it.
@@ -367,11 +387,37 @@ impl Values {
         }
         Ok(Self {
             types,
+            records: structures,
             shared,
             names,
             values,
             feedback,
         })
+    }
+    pub fn payload_type(&self, function: usize, bytes: u32, at: usize) -> Result<u64> {
+        let Some(Value::Function { ty, .. }) = self.values.get(function) else {
+            return Err(invalid(at));
+        };
+        let lookup = |t: u64| {
+            usize::try_from(t)
+                .ok()
+                .and_then(|i| self.types.get(i))
+                .copied()
+        };
+        let Some((21, ret)) = lookup(*ty) else {
+            return Err(invalid(at));
+        };
+        let Some((0x10008, record)) = lookup(ret) else {
+            return Err(invalid(at));
+        };
+        let (_, n) = self.record_layout(record, at)?;
+        if n * 4 != bytes {
+            return Err(invalid(at));
+        }
+        Ok(record)
+    }
+    pub fn record_layout(&self, ty: u64, at: usize) -> Result<(u64, u32)> {
+        self.records.get(&ty).copied().ok_or_else(|| invalid(at))
     }
     pub fn needs_feedback(&self) -> bool {
         self.feedback.contains(&self.values.len())

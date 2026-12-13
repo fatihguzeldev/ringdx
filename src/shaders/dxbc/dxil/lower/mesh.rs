@@ -7,8 +7,13 @@ use crate::shaders::dxbc::{
     container::{Chunk, Parts},
 };
 
+mod amplification;
+pub(crate) use amplification::Amplification;
+pub(in crate::shaders::dxbc::dxil) use amplification::{Bound, Fanout};
+
 pub(crate) struct MeshShader {
     pub compute: ComputeShader,
+    pub payload_bytes: u32,
     pub vertex: Shader,
     pub layout: Layout,
 }
@@ -68,45 +73,21 @@ impl MeshShader {
         let bad = || invalid(at);
         let values = Values::parse(records, at, 0, 1)?;
         let md = Metadata::new(records, &values.values, at)?;
-        let [kind, major, minor] = *md.named("dx.shaderModel")? else {
-            return Err(bad());
-        };
-        let [v, m] = *md.named("dx.version")? else {
-            return Err(bad());
-        };
-        let [entry, _, sig, resources, props] = *md.named("dx.entryPoints")? else {
-            return Err(bad());
-        };
-        if md.text(kind)? != "ms"
-            || [
-                md.number(major)?,
-                md.number(minor)?,
-                md.number(v)?,
-                md.number(m)?,
-            ] != [6, 5, 1, 5]
-            || !matches!(md.value(entry)?, Value::Function { body: Some(0), .. })
-        {
-            return Err(bad());
-        }
+        let [sig, resources, props] = entry(&md, "ms", at)?;
         let [dims, vs, ps, shape, payload] = *md.property(props, 9)? else {
             return Err(bad());
         };
-        let [x, y, z] = *md.node(dims)? else {
+        let payload_bytes = md.number(payload)?;
+        if payload_bytes > 16384 || !payload_bytes.is_multiple_of(4) {
             return Err(bad());
-        };
-        let size = [md.number(x)?, md.number(y)?, md.number(z)?];
-        let threads = size
-            .into_iter()
-            .try_fold(1u32, u32::checked_mul)
-            .filter(|n| (1..=128).contains(n))
-            .ok_or_else(bad)?;
+        }
         let [0, outs, primitive] = *md.node(sig)? else {
             return Err(bad());
         };
-        if md.number(payload)? != 0 || resources != 0 || primitive != 0 {
+        if resources != 0 || primitive != 0 {
             return Err(ShaderError::unsupported(
                 at,
-                "mesh payload, resources or primitive attributes",
+                "mesh resources or primitive attributes",
             ));
         }
         let slots = parts.output_signature()?;
@@ -136,14 +117,10 @@ impl MeshShader {
         {
             return Err(bad());
         }
-        let mut words = vec![0x50050, 0, 0x0400_009b];
-        words.extend(size);
-        words.extend([0x0400_0059, 0x0020_8e46, 0, 1]);
-        for slot in 0..3 {
-            words.extend([0x0300_009d, 0x0011_e000, slot]);
-        }
+        let (threads, mut words) = prologue(&md, dims, 1 + payload_bytes.div_ceil(16), 3, at)?;
         let sig = Signatures {
             stage: 13,
+            payload_bytes,
             output,
             threads,
             mesh: Some(Outputs {
@@ -157,28 +134,103 @@ impl MeshShader {
         if sig.mesh.and_then(|m| m.counts).is_none() {
             return Err(bad());
         }
-        words[1] = words.len() as u32;
-        let bytes = words
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect::<Vec<_>>();
-        let compute = ComputeShader::from_program(
-            Chunk {
-                bytes: &bytes,
-                offset: at,
-            },
-            None,
-            BindingModel::Registers,
-        )?;
+        let compute = compile(words, at)?;
         Ok(Self {
             compute,
+            payload_bytes,
             vertex,
             layout,
         })
     }
 }
 
+fn entry(md: &Metadata<'_>, expected: &str, at: usize) -> Result<[u64; 3]> {
+    let bad = || invalid(at);
+    let [kind, major, minor] = *md.named("dx.shaderModel")? else {
+        return Err(bad());
+    };
+    let [v, m] = *md.named("dx.version")? else {
+        return Err(bad());
+    };
+    let [entry, _, sig, resources, props] = *md.named("dx.entryPoints")? else {
+        return Err(bad());
+    };
+    if md.text(kind)? != expected
+        || [
+            md.number(major)?,
+            md.number(minor)?,
+            md.number(v)?,
+            md.number(m)?,
+        ] != [6, 5, 1, 5]
+        || !matches!(md.value(entry)?, Value::Function { body: Some(0), .. })
+    {
+        return Err(bad());
+    }
+    Ok([sig, resources, props])
+}
+fn prologue(
+    md: &Metadata<'_>,
+    dims: u64,
+    constants: u32,
+    outputs: u32,
+    at: usize,
+) -> Result<(u32, Vec<u32>)> {
+    let bad = || invalid(at);
+    let [x, y, z] = *md.node(dims)? else {
+        return Err(bad());
+    };
+    let size = [md.number(x)?, md.number(y)?, md.number(z)?];
+    let threads = size
+        .into_iter()
+        .try_fold(1u32, u32::checked_mul)
+        .filter(|n| (1..=128).contains(n))
+        .ok_or_else(bad)?;
+    let mut words = vec![0x50050, 0, 0x0400_009b];
+    words.extend(size);
+    words.extend([0x0400_0059, 0x0020_8e46, 0, constants]);
+    for slot in 0..outputs {
+        words.extend([0x0300_009d, 0x0011_e000, slot]);
+    }
+    Ok((threads, words))
+}
+fn compile(mut words: Vec<u32>, at: usize) -> Result<ComputeShader> {
+    words[1] = words.len() as u32;
+    let bytes = words
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let compute = ComputeShader::from_program(
+        Chunk {
+            bytes: &bytes,
+            offset: at,
+        },
+        None,
+        BindingModel::Registers,
+    )?;
+    Ok(compute)
+}
+
 impl Body {
+    fn group_linear(&mut self) -> Result<Value> {
+        self.thread_mask[1] |= 0x70;
+        self.thread_mask[3] |= 16;
+        let group = |lane| Value::Scalar {
+            file: 33,
+            index: 0,
+            lane,
+            float: false,
+        };
+        let dim = |lane| Value::Vertex {
+            file: 8,
+            vertex: 0,
+            index: 0,
+            lane,
+            float: false,
+        };
+        let yz = self.scalar(35, &[group(2), dim(1), group(1)], false)?;
+        let linear = self.scalar(35, &[yz, dim(0), group(0)], false)?;
+        Ok(linear)
+    }
     fn mesh_store(&mut self, slot: u32, address: Value, v: Value) -> Result<()> {
         self.instruction(166, &[0x0011_e012, slot], &[address, v])
     }
@@ -194,23 +246,7 @@ impl Body {
                 if vertices.float(at)? || primitives.float(at)? {
                     return Err(bad());
                 }
-                self.thread_mask[1] |= 0x70;
-                self.thread_mask[3] |= 16;
-                let group = |lane| Value::Scalar {
-                    file: 33,
-                    index: 0,
-                    lane,
-                    float: false,
-                };
-                let dim = |lane| Value::Vertex {
-                    file: 8,
-                    vertex: 0,
-                    index: 0,
-                    lane,
-                    float: false,
-                };
-                let yz = self.scalar(35, &[group(2), dim(1), group(1)], false)?;
-                let linear = self.scalar(35, &[yz, dim(0), group(0)], false)?;
+                let linear = self.group_linear()?;
                 let vertices = self.scalar(84, &[vertices, uint(l.vertices)], false)?;
                 let primitives = self.scalar(84, &[primitives, uint(l.primitives)], false)?;
                 self.sig.mesh = Some(Outputs {

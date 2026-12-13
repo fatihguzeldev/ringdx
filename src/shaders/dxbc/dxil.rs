@@ -3,7 +3,7 @@ use super::{ShaderError, container::Chunk};
 mod bitcode;
 mod declarations;
 mod lower;
-pub(crate) use lower::mesh::MeshShader;
+pub(crate) use lower::mesh::{Amplification, MeshShader};
 mod metadata;
 mod signature;
 mod values;
@@ -38,7 +38,7 @@ fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     let minor = model & 15;
-    if !(model >> 16 <= 5 || model >> 16 == 13 && minor == 5)
+    if !(model >> 16 <= 5 || matches!(model >> 16, 13 | 14) && minor == 5)
         || model & 0xfff0 != 0x60
         || minor > 5
         || chunk.word(12)? != 0x100 + minor
@@ -387,6 +387,18 @@ mod tests {
             assert_eq!(shader.storage_buffers().len(), 2);
             validate(shader.source());
         }
+    }
+
+    #[test]
+    fn mesh_payload_crosses_a_single_parent_group_barrier() {
+        let ms = MeshShader::parse(fixture!("payload.ms")).unwrap();
+        let parent = Amplification::parse(fixture!("payload.as"), ms.payload_bytes).unwrap();
+        assert_eq!(ms.payload_bytes, 8);
+        assert_eq!(parent.stride, 32);
+        assert_eq!(parent.capacity([2, 1, 1]), Some(2));
+        assert!(Amplification::parse(fixture!("payload.as"), 4).is_err());
+        validate(parent.compute.source());
+        validate(ms.compute.source());
     }
 
     #[test]

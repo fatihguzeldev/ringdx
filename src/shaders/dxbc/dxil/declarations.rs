@@ -17,6 +17,8 @@ pub(super) struct Hull {
 #[derive(Default)]
 pub(super) struct Signatures {
     pub mesh: Option<super::lower::mesh::Outputs>,
+    pub payload_bytes: u32,
+    pub amplification: Option<super::lower::mesh::Fanout>,
     pub hull: Option<Hull>,
     pub stage: u32,
     pub width: Option<u32>,
@@ -377,6 +379,8 @@ pub(super) fn declarations(
     }
     Ok(Signatures {
         mesh: None,
+        payload_bytes: 0,
+        amplification: None,
         output_points,
         hull,
         stage,

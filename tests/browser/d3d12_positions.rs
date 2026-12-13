@@ -34,6 +34,9 @@ async fn verify_sample_positions(
         check_sample_pixel(&data, offset, [red, 0, 255 - red, 255])?;
         check_sample_pixel(&data, offset + 1024, [255, 0, 0, 255])?;
     }
+    // All four standard offsets average to zero. Sample three is (+2, +6)/16.
+    check_sample_pixel(&data, 4608, [128, 128, 128, 255])?;
+    check_sample_pixel(&data, 5632, [159, 223, 128, 255])?;
     if renderer.statistics().readbacks != before + 1 {
         return Err(js(
             "D3D12 programmable sample draws performed extra readbacks",
@@ -62,7 +65,7 @@ async fn draw_sample_positions(
         programmable::Assembly,
     };
     let format = PixelFormat::Abgr8888;
-    let bytes = 4100;
+    let bytes = 5636;
     let result = device.create_buffer(HeapType::Readback, bytes, S::COPY_DEST)?;
     let vertices = device.create_buffer(HeapType::Upload, 27 * 16, S::GENERIC_READ)?;
     for col in 0..4 {
@@ -180,15 +183,24 @@ async fn draw_sample_positions(
     }
     // Write only the last physical sample. The resolve checks the divisor
     // and depth/coverage mask width, the shader reads the same slot directly.
-    for (samples, offset) in [(2, 2560), (16, 3072)] {
+    // At 4x use DXIL instead, querying the standard position, count, and
+    // coverage at sample frequency. Verify both the average and a raw slot.
+    let raster = pipeline(include_bytes!("../support/dxil/raster.ps.dxil").to_vec())?;
+    for (samples, offset) in [(2, 2560), (16, 3072), (4, 4608)] {
         let ms = device.create_texture_2d([4, 4], format, samples, 1, S::RENDER_TARGET)?;
         list.clear_render_target(&ms, [0., 0., 1., 1.]);
         list.set_render_target(&ms);
-        let mut locations: [[i8; 2]; 16] = std::array::from_fn(|i| [4, i as i8 - 8]);
-        locations[samples as usize - 1] = [-4, 1];
-        list.set_sample_positions(samples, 1, &locations[..samples as usize]);
-        list.set_graphics_pipeline(&red);
-        list.draw_instanced(0..24, 0..1);
+        if samples == 4 {
+            list.set_sample_positions(0, 0, &[]);
+            list.set_graphics_pipeline(&raster);
+            list.draw_instanced(24..27, 0..1);
+        } else {
+            let mut locations: [[i8; 2]; 16] = std::array::from_fn(|i| [4, i as i8 - 8]);
+            locations[samples as usize - 1] = [-4, 1];
+            list.set_sample_positions(samples, 1, &locations[..samples as usize]);
+            list.set_graphics_pipeline(&red);
+            list.draw_instanced(0..24, 0..1);
+        }
         let resolved = device.create_render_target(4, 4, format, S::RESOLVE_DEST)?;
         list.transition_texture(&ms, S::RENDER_TARGET, S::RESOLVE_SOURCE, Transition::Full);
         list.resolve_subresource(&resolved, &ms);

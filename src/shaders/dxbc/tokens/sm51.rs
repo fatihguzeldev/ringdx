@@ -135,6 +135,19 @@ struct StageLink<'a> {
     lookup: &'a Lookup<'a>,
 }
 
+impl StageLink<'_> {
+    fn capacity_error(&mut self, file: File, space: u32, index: u32, at: usize) -> ShaderError {
+        // Defer full range analysis until independent declarations or
+        // distinct fixed references exhaust the compact stage layout.
+        if file == File::Srv
+            && matches!((self.lookup)(file, space, index), BindingRange::Root { .. })
+        {
+            self.shared.can_pack_srvs = true;
+        }
+        ShaderError::unsupported(at, "DXBC register file capacity")
+    }
+}
+
 fn standalone(_: File, _: u32, _: u32) -> BindingRange {
     BindingRange::Unlinked
 }
@@ -194,17 +207,7 @@ impl Range<'_> {
             slots.len() as u32
         };
         if slot as usize >= self.file.limit() {
-            // Fixed indices normally allocate only the referenced slots.
-            // Defer the full range analysis until this fast path overflows.
-            if self.file == File::Srv
-                && matches!(
-                    (link.lookup)(self.file, self.space, index),
-                    BindingRange::Root { .. }
-                )
-            {
-                link.shared.can_pack_srvs = true;
-            }
-            return Err(ShaderError::unsupported(at, "DXBC register file capacity"));
+            return Err(link.capacity_error(self.file, self.space, index, at));
         }
         registers.set(self.file, slot, index, self.space);
         self.used.insert(index, slot);
@@ -464,6 +467,7 @@ fn lower_linked(
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
     let mut joined = BTreeMap::new();
+    let mut independent = [0usize; 4];
     let mut body = vec![words[0] - 1, 0];
     let mut cursor = 2;
     let mut temp_count = None;
@@ -502,9 +506,6 @@ fn lower_linked(
             {
                 return Err(invalid());
             }
-            if ids.len() > 256 + SamplerUse::LINKED_SLOTS {
-                return Err(ShaderError::unsupported(at, "SM5.1 descriptor range count"));
-            }
             if file == File::Srv
                 && let Some(&bounds) = dynamic.joined_srvs.get(&id)
             {
@@ -516,6 +517,12 @@ fn lower_linked(
                     ids.insert((file, id), first);
                     continue;
                 }
+            }
+            // Each independent declaration costs at least one physical slot.
+            // Joined IDs bypass this bounded overlap scan entirely.
+            independent[file as usize] += 1;
+            if independent[file as usize] > file.limit() {
+                return Err(link.capacity_error(file, space, low, at));
             }
             if ranges.iter().any(|r| {
                 r.file == file

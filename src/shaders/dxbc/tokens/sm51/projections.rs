@@ -32,7 +32,7 @@ impl Usage {
         let Some(file) = File::operand(token) else {
             return Ok(());
         };
-        if packet.len() < 6 || self.declarations.len() >= 256 + SamplerUse::LINKED_SLOTS {
+        if packet.len() < 6 || self.declarations.len() >= MAX_INSTRUCTIONS {
             return Err(ShaderError::invalid(at, "SM5.1 descriptor declaration"));
         }
         self.declarations.insert(
@@ -74,12 +74,9 @@ impl Usage {
         if declaration.fixed <= file.limit() as u32 && self.references.insert((file, id, index)) {
             declaration.fixed += 1;
         }
-        // Each packed SRV range costs two slots. Allow every pair to
-        // reach its saturation point alongside the other register files.
-        let srvs = File::Srv.limit();
-        let budget =
-            srvs / 2 * (srvs + 1) + File::Cbv.limit() + File::Uav.limit() + File::Sampler.limit();
-        if self.references.len() > budget {
+        // Separate declarations may share a packed range. Bound the scan
+        // by the shader budget, independently of the resulting layout.
+        if self.references.len() > MAX_INSTRUCTIONS {
             return Err(ShaderError::unsupported(at, "SM5.1 descriptor references"));
         }
         Ok(())
@@ -345,14 +342,20 @@ fn scalar_srvs_keep_declared_id_bounds_root_tables_and_strides() {
 
 #[test]
 fn adjacent_fixed_spans_share_slots_without_filling_unreferenced_gaps() {
-    for (width, step) in [(2, 2), (3, 3), (2, 3)] {
+    for (count, width, step) in [
+        (65, 2, 2),
+        (65, 3, 3),
+        (65, 2, 3),
+        (2305, 1, 1),  // More declarations than the original bank budget.
+        (10383, 1, 1), // More IDs than the packed-reference budget.
+    ] {
         let mut words = vec![0x0005_0051, 0];
-        for id in 0..65 {
+        for id in 0..count {
             let low = 17 + id * step;
             words.extend([0x0600_00a1, 0x0030_7000, id, low, low + step - 1, 5]);
         }
         words.extend([0x0200_0068, 1, 0x0400_009b, 1, 1, 1]);
-        for id in 0..65 {
+        for id in 0..count {
             for r in 0..width {
                 words.extend([
                     0x0600_0079,
@@ -366,23 +369,31 @@ fn adjacent_fixed_spans_share_slots_without_filling_unreferenced_gaps() {
         }
         words.push(0x0100_003e);
         words[1] = words.len() as u32;
-        let result = lower_linked(
-            &words,
-            0,
-            &mut StageLink {
-                shared: &mut RegisterLink::layered(),
-                lookup: &|_, _, _| BindingRange::Root {
-                    visibility: 0,
-                    table_end: Some(16 + 65 * step),
+        let lower = |words: &[u32], shared: &mut RegisterLink| {
+            lower_linked(
+                words,
+                0,
+                &mut StageLink {
+                    shared,
+                    lookup: &|_, _, _| BindingRange::Root {
+                        visibility: 0,
+                        table_end: Some(16 + count * step),
+                    },
                 },
-            },
-        );
+            )
+        };
+        let mut link = RegisterLink::default();
+        assert!(lower(&words, &mut link).is_err());
+        let result = lower(&words, &mut link.wider().unwrap());
         if width < step {
             assert!(result.is_err());
         } else {
             let (_, regs) = result.unwrap();
             assert_eq!(regs.buffers.len(), 1);
-            assert_eq!(regs.buffers[0].count, width * 65);
+            assert_eq!(regs.buffers[0].count, width * count);
+            let last = words.len() - 2;
+            words[last] = 17;
+            assert!(lower(&words, &mut RegisterLink::layered()).is_err());
         }
     }
 }

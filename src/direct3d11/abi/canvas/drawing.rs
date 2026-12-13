@@ -295,7 +295,7 @@ impl Process {
             self.canvas_reference(host, out, &device)
         }
     }
-    pub(super) fn drawing_call(
+    pub(in super::super) fn drawing_call(
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
@@ -334,7 +334,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11) => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -355,7 +355,7 @@ impl Process {
                 slot,
                 a,
             ),
-            Canvas::DrawingDevice { device, .. } => match slot {
+            Canvas::DrawingDevice { device, d3d, .. } => match slot {
                 6 => {
                     device.set_maximum_texture_memory(a[0]);
                     Ok(0)
@@ -374,6 +374,43 @@ impl Process {
                         1 => d2::RenderingPriority::Low,
                         _ => return Err(Error::INVALID_ARGUMENT),
                     });
+                    Ok(0)
+                }
+                13 => {
+                    let object = self.canvas_value(host, a[0], I::D2dBitmap)?;
+                    let bitmap = object.bitmap()?;
+                    if !device.same_object(bitmap.device()) {
+                        return Err(d2::Error::WRONG_RESOURCE_DOMAIN.into());
+                    }
+                    // Object IDs follow creation order. Multiple interface views
+                    // share one entry and must not trigger duplicate submissions.
+                    let mut contexts: Vec<_> = self
+                        .entries
+                        .iter()
+                        .filter_map(|(&id, e)| {
+                            let Object::Canvas(value) = &e.object else {
+                                return None;
+                            };
+                            let (Canvas::Target(target) | Canvas::BitmapTarget(target)) =
+                                value.as_ref()
+                            else {
+                                return None;
+                            };
+                            Some((id, target))
+                        })
+                        .collect();
+                    contexts.sort_unstable_by_key(|(id, _)| *id);
+                    for (_, context) in contexts {
+                        context
+                            .try_borrow_mut()
+                            .map_err(|_| Error::INVALID_CALL)?
+                            .context
+                            .flush_bitmap(renderer, bitmap);
+                    }
+                    Ok(0)
+                }
+                14 => {
+                    self.output(host, a[0], Object::Device(d3d.clone()), I::DxgiDevice)?;
                     Ok(0)
                 }
                 _ => Err(NOT_IMPLEMENTED),

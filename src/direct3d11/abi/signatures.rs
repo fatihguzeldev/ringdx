@@ -182,7 +182,42 @@ impl Interface {
             Self::D2dGeometrySink => {
                 const { &[v(2).with_wide_argument(1), v(2), v(2), v(3), v(2)] }
             }
-            Self::D2dFactory2 => const { &[h(3)] },
+            Self::D2dFactory2 | Self::D2dFactory3 => const { &[h(3)] },
+            Self::D2dDevice2 => const { &[h(3), v(2), h(2)] },
+            Self::D2dDeviceContext2 => {
+                const {
+                    &[
+                        h(3), // 95 CreateInk
+                        h(3), // 96 CreateInkStyle
+                        h(4), // 97 CreateGradientMesh
+                        h(5), // 98 CreateImageSourceFromWic
+                        h(7), // 99 CreateLookupTable3D
+                        h(6), // 100 CreateImageSourceFromDxgi
+                        h(3), // 101 GetGradientMeshWorldBounds
+                        v(4), // 102 DrawInk
+                        v(2), // 103 DrawGradientMesh
+                        v(4), // 104 DrawGdiMetafile
+                        h(4), // 105 CreateTransformedImageSource
+                    ]
+                }
+            }
+            Self::D2dInkStyle => const { &[v(2), v(2), v(2), u(1)] },
+            Self::D2dInk => {
+                const {
+                    &[
+                        v(2),
+                        Signature::new(2, ReturnKind::Pointer),
+                        h(3),
+                        h(2),
+                        h(4),
+                        h(2),
+                        u(1),
+                        h(4),
+                        with_float(h(5), 3),
+                        h(4),
+                    ]
+                }
+            }
             Self::D2dGeometryRealization => const { &[] },
             Self::D2dDevice1 => const { &[u(1), v(2), h(3)] },
             Self::D2dDeviceContext1 => {

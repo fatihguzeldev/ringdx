@@ -426,6 +426,18 @@ impl RenderTarget {
         self.readers.clear();
         self.failure.take().map_or(Ok(()), Err)
     }
+    // Device-level flushes submit only pending users of the bitmap, retaining
+    // active writer leases and tagged errors for the caller's Flush/EndDraw.
+    pub(crate) fn flush_bitmap(&mut self, renderer: &mut impl Renderer, bitmap: &Bitmap) {
+        let id = bitmap.storage_id();
+        if self.recording
+            && self.device().same_object(bitmap.device())
+            && (self.readers.contains_key(&id) || self.writers.iter().any(|w| w.id == id))
+            && let Err(draw) = self.submit(renderer)
+        {
+            self.failure = Some(draw);
+        }
+    }
     pub(super) fn prepare_copy(&mut self, renderer: &mut impl Renderer) -> Result<()> {
         if !self.layers.is_empty() || !self.clips.is_empty() {
             return Err(Error::RENDER_TARGET_HAS_LAYER_OR_CLIPRECT);

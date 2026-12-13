@@ -420,7 +420,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 | 27 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27 | 28 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),

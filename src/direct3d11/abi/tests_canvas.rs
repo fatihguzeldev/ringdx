@@ -3429,3 +3429,6 @@ mod paint;
 
 #[path = "tests_canvas_face.rs"]
 mod face;
+
+#[path = "tests_canvas_modern.rs"]
+mod modern;

@@ -310,6 +310,57 @@ fn indirect_extents_fail_before_the_group_or_backend_observe_any_records() {
 }
 
 #[test]
+fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
+    let (_, device, allocator) = setup();
+    let signature = device
+        .create_command_signature(IndirectOperation::DispatchMesh, 16, 1)
+        .unwrap();
+    let upload = device
+        .create_buffer(HeapType::Upload, 36, S::GENERIC_READ)
+        .unwrap();
+    let gpu = device
+        .create_buffer(HeapType::Default, 36, S::COMMON)
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    for (args, count) in [(&upload, &upload), (&gpu, &upload), (&upload, &gpu)] {
+        list.execute_indirect(&signature, 2, args, 4, Some((count, 0)));
+    }
+    list.close().unwrap();
+    let stream = list
+        .stream(device.dxgi_device(), QueueType::Direct)
+        .unwrap();
+    let [
+        Command::Indirect(cpu),
+        Command::Indirect(args),
+        Command::Indirect(count),
+    ] = &stream.commands[..]
+    else {
+        panic!()
+    };
+    for cmd in [cpu, args, count] {
+        assert!(cmd.mesh_upload_zero());
+    }
+    upload
+        .write(
+            0,
+            [1u32, 2, 3, 4, 99, 5, 6, 7, 99]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        )
+        .unwrap();
+    assert!(!cpu.mesh_upload_zero());
+    assert!(!args.mesh_upload_zero());
+    assert!(!count.mesh_upload_zero());
+    assert!(args.uploaded_mesh().is_none());
+    assert!(count.uploaded_mesh().is_none());
+    assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4]]));
+    upload.write(0, &u32::MAX.to_le_bytes()).unwrap();
+    assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4], [5, 6, 7]]));
+    upload.write(0, &0u32.to_le_bytes()).unwrap();
+    assert_eq!(cpu.uploaded_mesh().unwrap().next(), None);
+}
+
+#[test]
 fn counted_indirect_kernel_validates_on_the_portable_profile() {
     for shader in [
         include_str!("../../webgpu/indirect.wgsl"),

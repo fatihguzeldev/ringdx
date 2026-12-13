@@ -70,18 +70,18 @@ impl Output {
     }
 }
 
+fn valid_grid(groups: [u32; 3]) -> bool {
+    groups.iter().all(|&v| v <= 65535)
+        && groups.into_iter().map(u64::from).product::<u64>() <= 1 << 22
+}
+
 impl CommandList {
     pub fn dispatch_mesh(&mut self, groups: [u32; 3]) {
-        self.record(
-            if self.graphics()
-                && groups.iter().all(|&v| v <= 65535)
-                && groups.into_iter().map(u64::from).product::<u64>() <= 1 << 22
-            {
-                Ok(Command::DispatchMesh(groups))
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            },
-        );
+        self.record(if self.graphics() && valid_grid(groups) {
+            Ok(Command::DispatchMesh(groups))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        });
     }
 }
 

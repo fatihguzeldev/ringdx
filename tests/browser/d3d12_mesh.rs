@@ -17,7 +17,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
-    const RESULT_BYTES: u32 = 11776 + 12;
+    const RESULT_BYTES: u32 = 12288 + 8 * 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
@@ -219,6 +219,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (11264, 1, 1),
         (1536, 2, 8),
         (4608, 2, 8),
+        (12288, 2, 8),
     ] {
         let pipeline = match offset {
             4096 => Some(writer),
@@ -229,7 +230,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             8704 => Some(cull),
             10240 | 10752 => Some(buffers),
             1536 => Some(amplified),
-            4608 => Some(parent_buffers),
+            4608 | 12288 => Some(parent_buffers),
             _ => None,
         };
         if let Some(pipeline) = pipeline {
@@ -267,6 +268,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
                 call!(list, 42, &[5, written_address]);
                 call!(list, 59, &[signature, 1, args, 16, 0, 0])
             }
+            // The same two parents, this time from the original upload.
+            12288 => call!(list, 59, &[signature, 1, upload, 16, upload, 0]),
             4608 => {
                 // Add one to the two uploaded words [1, 2].
                 call!(list, 34, &[3, 1, 0]);
@@ -461,7 +464,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let third = [96, 32, 255, 255];
     let black = [0, 0, 0, 255];
     let expected = [first, first, second, second, third, third, black, black];
-    for top in [1536, 4608] {
+    for top in [1536, 4608, 12288] {
         let bottom = top + 7 * 256;
         if h.bytes()[top..top + 32] != expected.as_flattened()[..]
             || h.bytes()[bottom..bottom + 16] != expected.as_flattened()[..16]

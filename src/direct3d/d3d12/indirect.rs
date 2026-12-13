@@ -130,6 +130,37 @@ impl Indirect {
         Ok(())
     }
 
+    // An untouched upload heap has no CPU allocation. Either all-zero
+    // argument records or an all-zero count makes the entire call empty.
+    pub(super) fn mesh_upload_zero(&self) -> bool {
+        let zero = |b: &Buffer| b.heap_type() == HeapType::Upload && b.memory().is_initial_zero();
+        zero(&self.args) || self.count.as_ref().is_some_and(|(b, _)| zero(b))
+    }
+
+    // Called during encode, after mapped uploads have been captured. A
+    // default heap can have an older CPU copy while earlier GPU work runs.
+    pub(super) fn uploaded_mesh(&self) -> Option<impl Iterator<Item = [u32; 3]>> {
+        let upload = |buffer: &Buffer| {
+            (buffer.heap_type() == HeapType::Upload)
+                .then(|| buffer.memory().cpu_contents())
+                .flatten()
+        };
+        let word = |bytes: &[u8], offset: u32| {
+            let start = offset as usize;
+            u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap())
+        };
+        let count = match &self.count {
+            Some((buffer, offset)) => word(&upload(buffer)?, *offset).min(self.max),
+            None => self.max,
+        };
+        let args = upload(&self.args)?;
+        // Recording checked the full range, including padding and placed offsets.
+        Some((0..count).map(move |i| {
+            let start = self.offset + i * self.stride;
+            [start, start + 4, start + 8].map(|at| word(&args, at))
+        }))
+    }
+
     pub(super) fn counted(&self) -> Option<CountedIndirect<'_>> {
         let (counter, offset) = self.count.as_ref()?;
         (self.max != 0).then(|| self.span(counter.memory(), *offset))

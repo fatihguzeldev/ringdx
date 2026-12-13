@@ -1,4 +1,4 @@
-//! The CPU only knows the maximum legal grid. A GPU pass uses the live
+//! For GPU-owned arguments only the legal grid limit is known. A GPU pass uses the live
 //! dimensions and count to populate flat windows; inactive windows dispatch
 //! zero groups and consume zero indexed records.
 use super::*;
@@ -40,7 +40,14 @@ impl<'a> Graphics<'a> {
         cmd: &Indirect,
         queries: &Active,
     ) -> Result<()> {
-        if cmd.max == 0 {
+        if cmd.max == 0 || cmd.mesh_upload_zero() {
+            return Ok(());
+        }
+        if let Some(grids) = cmd.uploaded_mesh() {
+            // Match the GPU normalizer: out-of-contract grids do no work.
+            for groups in grids.filter(|&g| valid_grid(g)) {
+                self.mesh(renderer, groups, queries)?;
+            }
             return Ok(());
         }
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;

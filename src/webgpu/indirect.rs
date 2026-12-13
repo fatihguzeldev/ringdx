@@ -7,6 +7,7 @@ use wgpu::util::DeviceExt;
 pub(super) struct Normalizer {
     pipeline: Option<wgpu::ComputePipeline>,
     scratch: Option<BufferMemory>,
+    mesh_children: Option<wgpu::ComputePipeline>,
 }
 
 impl Renderer {
@@ -25,6 +26,72 @@ impl Renderer {
         let size = u32::try_from(size).map_err(|_| RenderError::InvalidCall)?;
         let window = self.gather_tiled_buffer(memory, offset, size)?;
         Ok((self.realize_buffer_memory(&window)?, 0))
+    }
+
+    pub(super) fn assign_mesh_children(
+        &mut self,
+        batch: &crate::graphics::modern::MeshChildren<'_>,
+    ) -> Result<()> {
+        if batch.stride < 16
+            || !batch.stride.is_multiple_of(16)
+            || !batch.parents.size().is_multiple_of(batch.stride)
+            || !batch.children.size().is_multiple_of(16)
+            || batch.parent_grid.size() < 16
+            || batch.arguments.size() < 16
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let parents = self.realize_buffer_memory(batch.parents)?;
+        let grid = self.realize_buffer_memory(batch.parent_grid)?;
+        let children = self.realize_buffer_memory(batch.children)?;
+        let arguments = self.realize_buffer_memory(batch.arguments)?;
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mesh child window"),
+                contents: bytemuck::cast_slice(&[batch.stride / 16, batch.first]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self.indirect.mesh_children.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Mesh child scan"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("mesh_children.wgsl").into()),
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Mesh child scan"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("assign"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mesh parent and child records"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                binding(0, &parents, 0, batch.parents.size().into()),
+                binding(1, &grid, 0, 16),
+                binding(2, &children, 0, batch.children.size().into()),
+                binding(3, &arguments, 0, 16),
+                binding(4, &params, 0, 8),
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(batch.children);
+        self.mark_buffer_memory_written(batch.arguments);
+        Ok(())
     }
 
     pub(super) fn pack_indirect(

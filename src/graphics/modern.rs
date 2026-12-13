@@ -148,6 +148,17 @@ impl FeedbackPlane {
     }
 }
 
+/// Parent records contain a 16-byte grid header and immutable payload.
+/// Each live child receives its group ID and a byte offset into that payload.
+pub struct MeshChildren<'a> {
+    pub parents: &'a BufferMemory,
+    pub stride: u32,
+    pub parent_grid: &'a BufferMemory,
+    pub first: u32,
+    pub children: &'a BufferMemory,
+    pub arguments: &'a BufferMemory,
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,

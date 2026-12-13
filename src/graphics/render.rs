@@ -1212,6 +1212,12 @@ pub trait Renderer {
     fn indirect_mesh_buffer_limit(&self) -> u64 {
         0
     }
+    fn plan_mesh_children(
+        &mut self,
+        _batch: &super::modern::MeshChildren<'_>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     /// Split one 12-byte grid into ceil(2^22/capacity) ordered 32-byte records.
     /// Words 0..4 are [logical X, logical Y, first group, live count].
     /// Words 4..7 are the flattened indirect dispatch, followed by padding.

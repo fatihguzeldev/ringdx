@@ -311,14 +311,18 @@ fn indirect_extents_fail_before_the_group_or_backend_observe_any_records() {
 
 #[test]
 fn counted_indirect_kernel_validates_on_the_portable_profile() {
-    let shader = include_str!("../../webgpu/indirect.wgsl");
-    let module = naga::front::wgsl::parse_str(shader).unwrap();
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .unwrap();
+    for shader in [
+        include_str!("../../webgpu/indirect.wgsl"),
+        include_str!("../../webgpu/mesh_children.wgsl"),
+    ] {
+        let module = naga::front::wgsl::parse_str(shader).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }
 
 #[test]

@@ -1306,6 +1306,13 @@ impl Render for Renderer {
         self.limits.max_storage_buffer_binding_size
     }
 
+    fn plan_mesh_children(
+        &mut self,
+        batch: &crate::graphics::modern::MeshChildren<'_>,
+    ) -> Result<()> {
+        self.assign_mesh_children(batch)
+    }
+
     fn plan_indirect_mesh(
         &mut self,
         record: crate::graphics::CountedIndirect<'_>,

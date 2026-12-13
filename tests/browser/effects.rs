@@ -628,6 +628,47 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
             call!(staging, 15, &[]);
         }
     }
+    // Pixel centers are at the first stop, midpoint and last stop. The
+    // transparent blue endpoint contributes only under straight interpolation.
+    host.words(
+        400,
+        &[0f32, 0.5, 0., 0., 1., 1., 0., 0., 1., 0.].map(f32::to_bits),
+    );
+    host.words(448, &[0.5f32, 0., 2.5, 0.].map(f32::to_bits));
+    for (pre, post, precision, start, straight, premultiplied) in [
+        (2, 1, 4, 188u8, [68u8, 0, 94, 128], [94u8, 0, 0, 128]),
+        (1, 2, 4, 55, [6, 0, 27, 128], [27, 0, 0, 128]),
+        (1, 1, 1, 128, [32, 0, 64, 128], [64, 0, 0, 128]),
+    ] {
+        call!(ctx, 48, &[]);
+        call!(ctx, 47, &[0]);
+        for mode in [0u64, 1] {
+            call!(ctx, 64, &[400, 2, pre, post, precision, 0, mode, 96]);
+            let stops = host.pointer(96).map_err(js)?;
+            call!(ctx, 10, &[448, 0, stops, 104]);
+            let brush = host.pointer(104).map_err(js)?;
+            let y = mode as f32;
+            host.words(464, &[0., y, 3., y + 1.].map(f32::to_bits));
+            call!(ctx, 17, &[464, brush]);
+            call!(brush, 2, &[]);
+            call!(stops, 2, &[]);
+        }
+        call!(ctx, 49, &[0, 0]);
+        call!(staging, 8, &[0, target, 0]);
+        call!(staging, 14, &[1, 72]);
+        let address = host.pointer(80).map_err(js)?;
+        let span = host.span(address, 24).map_err(js)?;
+        let first = [start, 0, 0, 255];
+        let expected = [first, straight, [0; 4], first, premultiplied, [0; 4]];
+        for (pixel, (rgba, color)) in host.memory[span].chunks_exact(4).zip(expected).enumerate() {
+            if rgba.iter().zip(color).any(|(a, b)| a.abs_diff(b) > 1) {
+                return Err(js(format!(
+                    "Gradient {pre} to {post} precision {precision} pixel {pixel} expected {color:?}, got {rgba:?}"
+                )));
+            }
+        }
+        call!(staging, 15, &[]);
+    }
     process.retire(&mut host);
     Ok(())
 }

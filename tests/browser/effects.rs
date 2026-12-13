@@ -468,6 +468,12 @@ impl Probe {
         let rect = factory
             .create_rectangle_geometry([2., 6., 6., 9.])
             .map_err(js)?;
+        // The 4x4 source occupies only part of an 8x8 allocation. Padding
+        // must not leak through the image-brush chain.
+        target.set_rendering_controls(d2::RenderingControls {
+            buffer_precision: 1,
+            tile_size: [8; 2],
+        });
         target.set_antialias_mode(d2::Antialias::Aliased);
         target.set_target(Some(&mask));
         target.begin_draw();

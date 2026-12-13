@@ -80,6 +80,9 @@ pub enum Filter {
 
 #[derive(Debug, Clone)]
 pub struct FilterPass {
+    /// Logical output and input pixel extents, excluding tile padding.
+    pub extent: [u32; 2],
+    pub input_pixels: [[u32; 2]; 2],
     pub origin: [f32; 2],
     pub inputs: [Pixel; 2],
     pub opaque: [bool; 2],

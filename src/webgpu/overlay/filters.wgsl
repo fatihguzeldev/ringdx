@@ -15,7 +15,7 @@ fn premul(c: vec4f)->vec4f {return vec4f(c.rgb*c.a,c.a);}
 fn inside(p:vec2f,r:vec4f)->bool {return all(p>=r.xy) && all(p<r.zw);}
 fn pixel(p:vec2f,mode:u32,hard:bool)->vec4f {
     let r=four(4);
-    let size=vec2f(textureDimensions(first));
+    let size=pair(12);
     let xy=(p-r.xy)/(r.zw-r.xy);
     let q=xy*size;
     var c=vec4f(0.);
@@ -23,7 +23,8 @@ fn pixel(p:vec2f,mode:u32,hard:bool)->vec4f {
         let coord=vec2i(clamp(floor(q),vec2f(0.),size-1.));
         c=textureLoad(first,coord,0);
     } else {
-        c=textureSampleLevel(first,bilinear,xy,0.);
+        let texel=clamp(q,vec2f(0.5),size-0.5);
+        c=textureSampleLevel(first,bilinear,texel/vec2f(textureDimensions(first)),0.);
     }
     if d[2]>0. {c.a=1.;}
     if !hard {
@@ -43,7 +44,7 @@ fn cubic_weights(t:f32,sharpness:f32)->vec4f {
 fn resample(p:vec2f,mode:u32,hard:bool,sharpness:f32)->vec4f {
     if mode!=2 && mode!=5 {return pixel(p,mode,hard);}
     let r=four(4);
-    let stride=(r.zw-r.xy)/vec2f(textureDimensions(first));
+    let stride=(r.zw-r.xy)/pair(12);
     let q=(p-r.xy)/stride-0.5;
     let origin=r.xy+(floor(q)-0.5)*stride;
     let wx=cubic_weights(fract(q.x),sharpness);
@@ -78,7 +79,9 @@ fn affine(p:vec2f,b:u32)->vec4f {
 fn other(p:vec2f)->vec4f {
     let r=four(8);
     if !inside(p,r) {return vec4f(0.);}
-    var color=textureSampleLevel(second,bilinear,(p-r.xy)/(r.zw-r.xy),0.);
+    let size=pair(14);
+    let texel=clamp((p-r.xy)/(r.zw-r.xy)*size,vec2f(0.5),size-0.5);
+    var color=textureSampleLevel(second,bilinear,texel/vec2f(textureDimensions(second)),0.);
     if d[3]>0. {color.a=1.;}
     return color;
 }
@@ -223,7 +226,7 @@ fn convolve(p:vec2f,base:u32)->vec4f {
 @fragment fn fs(@builtin(position) pos:vec4f)->@location(0) vec4f {
     let p=pos.xy+pair(0);
     var c=pixel(p,1,false);
-    var i=12u;
+    var i=16u;
     while i<arrayLength(&d) {
         let op=u32(d[i]);
         let end=u32(d[i+1]);

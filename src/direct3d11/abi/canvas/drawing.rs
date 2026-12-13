@@ -1025,6 +1025,26 @@ impl Process {
                     I::D2dImage,
                 );
             }
+            76 => {
+                let [buffer_precision, x, y] = words(host, a[0])?;
+                ctx.set_rendering_controls(d2::RenderingControls {
+                    buffer_precision,
+                    tile_size: [x, y],
+                });
+            }
+            77 => {
+                let d2::RenderingControls {
+                    buffer_precision,
+                    tile_size: [x, y],
+                } = ctx.rendering_controls();
+                return memory::bytes(
+                    host,
+                    a[0],
+                    [buffer_precision, x, y]
+                        .map(u32::to_le_bytes)
+                        .as_flattened(),
+                );
+            }
             78 => ctx.set_primitive_blend(state::blend(a.u32(0))?),
             79 => return Ok(state::blend_code(ctx.state().blend)?.into()),
             80 => ctx.set_unit_mode(state::units(a.u32(0))?),

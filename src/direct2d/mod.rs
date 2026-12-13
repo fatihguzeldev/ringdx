@@ -89,7 +89,8 @@ pub use brush::{
 mod target;
 pub use target::{
     Antialias, DrawError, DrawResult, DrawingState, Interpolation, Layer, LayerOptions,
-    LayerParameters, PrimitiveBlend, RenderTarget, StateBlock, TextAntialias, UnitMode,
+    LayerParameters, PrimitiveBlend, RenderTarget, RenderingControls, StateBlock, TextAntialias,
+    UnitMode,
 };
 
 mod layout;

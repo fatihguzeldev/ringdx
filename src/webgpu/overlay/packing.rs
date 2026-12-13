@@ -8,6 +8,7 @@ pub(super) fn pack(pass: &FilterPass) -> Result<Vec<f32>, RenderError> {
     out.extend(pass.origin);
     out.extend(pass.opaque.map(flag));
     out.extend(pass.inputs.into_iter().flatten());
+    out.extend(pass.input_pixels.into_iter().flatten().map(|n| n as f32));
     for stage in &pass.stages {
         // End offsets are encoded as floats. Reject enlarged records before
         // serializing another (potentially multi-megabyte) transfer table.

@@ -284,3 +284,64 @@ fn layer_opacity_resolves_the_image_at_push_and_rejects_target_aliases() {
         Error::BITMAP_BOUND_AS_TARGET
     );
 }
+
+#[test]
+fn context_controls_select_precision_and_keep_padding_out_of_effect_coordinates() {
+    let (mut gpu, d, mut t) = setup();
+    let src = d.create_effect(Kind::Saturation);
+    let dst = d.create_effect(Kind::Opacity);
+    src.set_input(0, Some(&Input::Bitmap(bitmap(&d)))).unwrap();
+    dst.set_input(0, Some(&Input::Effect(src.clone()))).unwrap();
+    let block = d.factory().create_drawing_state_block(Default::default());
+    let draw = |t: &mut RenderTarget, gpu: &mut super::super::tests::Capture| {
+        t.begin_draw();
+        t.push_axis_aligned_clip([3., 4., 14., 7.], Antialias::Aliased);
+        t.draw_effect(&dst, [0.; 2], None, Interpolation::Nearest);
+        t.pop_axis_aligned_clip();
+        t.end_draw(gpu).unwrap();
+        gpu.frames.pop().unwrap()
+    };
+    let controls = RenderingControls {
+        buffer_precision: 1,
+        tile_size: [4, 5],
+    };
+    t.set_rendering_controls(controls);
+    t.restore_drawing_state(&block);
+    assert_eq!(t.rendering_controls(), controls);
+    let first = draw(&mut t, &mut gpu);
+    assert_eq!(first.spans.len(), 3);
+    for s in &first.spans[..2] {
+        assert_eq!(s.target.format(), crate::graphics::PixelFormat::Argb8888);
+        assert_eq!([s.target.width(), s.target.height()], [16, 5]);
+        assert_eq!(s.filter.as_ref().unwrap().extent, [11, 3]);
+    }
+    assert_eq!(
+        first.spans[1].filter.as_ref().unwrap().input_pixels[0],
+        [11, 3]
+    );
+    assert_eq!(first.quads[0].source, [0., 0., 11., 3.]);
+    assert_eq!(draw(&mut t, &mut gpu).spans.len(), 1);
+    t.set_rendering_controls(RenderingControls {
+        buffer_precision: 4,
+        ..controls
+    });
+    let second = draw(&mut t, &mut gpu);
+    assert_eq!(second.spans.len(), 3);
+    assert_eq!(second.spans[1].target.format().bytes_per_pixel(), 8);
+    dst.set_value(PRECISION, Value::Enum(1)).unwrap();
+    let third = draw(&mut t, &mut gpu);
+    assert_eq!(third.spans[0].target.format().bytes_per_pixel(), 8);
+    assert_eq!(third.spans[1].target.format().bytes_per_pixel(), 4);
+    t.set_rendering_controls(RenderingControls {
+        tile_size: [0; 2],
+        ..controls
+    });
+    let exact = draw(&mut t, &mut gpu);
+    assert_eq!(
+        [
+            exact.spans[0].target.width(),
+            exact.spans[0].target.height()
+        ],
+        [11, 3]
+    );
+}

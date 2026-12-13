@@ -90,6 +90,8 @@ fn image_filter_records_preserve_stage_boundaries() {
     .validate(&module)
     .unwrap();
     let pass = FilterPass {
+        extent: [8, 9],
+        input_pixels: [[13, 6], [3, 4]],
         origin: [-3., 2.],
         inputs: [[0.; 4]; 2],
         opaque: [false, true],
@@ -112,6 +114,7 @@ fn image_filter_records_preserve_stage_boundaries() {
     };
     let data = packing::pack(&pass).unwrap();
     assert_eq!(&data[..4], &[-3., 2., 0., 1.]);
-    assert_eq!(&data[12..14], &[6., 23.]);
-    assert_eq!(&data[23..], &[1., 26., 0.3]);
+    assert_eq!(&data[12..16], &[13., 6., 3., 4.]);
+    assert_eq!(&data[16..18], &[6., 27.]);
+    assert_eq!(&data[27..], &[1., 30., 0.3]);
 }

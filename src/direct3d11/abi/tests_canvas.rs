@@ -2925,3 +2925,29 @@ fn opacity_masks_use_one_byte_pitch_clip_source_and_defer_antialias_errors() {
         assert_eq!(gpu.0[1].params[2], 258.);
     }
 }
+
+#[test]
+fn rendering_controls_roundtrip_and_invalid_precision_does_not_replace_the_previous_request() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let controls = [4u32, 8, 16].map(u32::to_le_bytes);
+        let data = h.store(384, controls.as_flattened());
+        let out = h.base + 64;
+        macro_rules! call {
+            ($slot:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, ctx, $slot, $a))
+            };
+        }
+        call!(74, &[bitmap]).unwrap();
+        call!(76, &[data]).unwrap();
+        h.store(384, &5u32.to_le_bytes());
+        call!(48, &[]).unwrap();
+        call!(76, &[data]).unwrap();
+        assert_eq!(call!(49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
+        call!(77, &[out]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap().as_slice(),
+            controls.as_flattened()
+        );
+    }
+}

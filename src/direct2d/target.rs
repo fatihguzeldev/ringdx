@@ -47,6 +47,14 @@ pub enum UnitMode {
     Pixels,
 }
 
+/// Effect allocations are context state, independent of drawing state blocks.
+/// Zero precision inherits the inputs. A zero tile axis uses the requested extent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderingControls {
+    pub buffer_precision: u32,
+    pub tile_size: [u32; 2],
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DrawingState {
     pub units: UnitMode,
@@ -112,6 +120,7 @@ pub struct RenderTarget {
     recorders: Vec<commands::Writer>,
     dpi: Point,
     pub(super) state: DrawingState,
+    controls: RenderingControls,
     pub(super) clip: Rect,
     clips: Vec<Rect>,
     layers: Vec<layer::Active>,
@@ -143,6 +152,7 @@ impl Device {
             recorders: Vec::new(),
             dpi: self.factory().desktop_dpi(),
             state: Default::default(),
+            controls: Default::default(),
             clip: [0.; 4],
             clips: Vec::new(),
             layers: Vec::new(),
@@ -191,6 +201,20 @@ impl RenderTarget {
     pub fn size(&self) -> Point {
         let size = self.pixel_size();
         std::array::from_fn(|i| size[i] as f32 * 96. / self.dpi[i])
+    }
+    pub fn rendering_controls(&self) -> RenderingControls {
+        self.controls
+    }
+    pub fn set_rendering_controls(&mut self, controls: RenderingControls) {
+        if !matches!(controls.buffer_precision, 0 | 1 | 4)
+            || controls
+                .tile_size
+                .iter()
+                .any(|&n| n > self.device().maximum_bitmap_size())
+        {
+            return self.fail(Error::INVALID_ARGUMENT);
+        }
+        self.controls = controls;
     }
     pub fn state(&self) -> DrawingState {
         self.state

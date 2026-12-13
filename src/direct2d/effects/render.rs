@@ -13,6 +13,7 @@ use crate::graphics::{
 
 #[derive(Clone)]
 struct Surface {
+    extent: [u32; 2],
     image: Image,
     bounds: Rect,
     opaque: bool,
@@ -27,6 +28,7 @@ struct Stamp {
 }
 
 pub(super) struct Cached {
+    controls: RenderingControls,
     stamps: Vec<Stamp>,
     output: Surface,
     bytes: u64,
@@ -64,6 +66,7 @@ impl Publication {
 }
 
 struct Recording<'a> {
+    controls: RenderingControls,
     device: &'a Device,
     graph: &'a Graph,
     spans: Vec<Span>,
@@ -79,12 +82,32 @@ impl Recording<'_> {
         precision: u32,
         stages: Vec<Filter>,
     ) -> Result<Surface> {
-        let size = [
+        let extent = [
             (bounds[2] - bounds[0]) as u32,
             (bounds[3] - bounds[1]) as u32,
         ];
-        self.device.check_size(size)?;
-        let float = precision != 1;
+        self.device.check_size(extent)?;
+        // Allocate an integral power-of-two multiple of the requested tile
+        // on each axis. The extra pixels never enter the sampling domain.
+        let size: [u32; 2] = std::array::from_fn(|i| {
+            let tile = self.controls.tile_size[i];
+            if tile == 0 {
+                return extent[i];
+            }
+            let n = extent[i].div_ceil(tile).next_power_of_two();
+            n.saturating_mul(tile)
+                .min(self.device.maximum_bitmap_size())
+        });
+        let float = match precision {
+            1 => false,
+            4 => true,
+            _ => {
+                src.image.format() == PixelFormat::Typed(TypedFormat::Rgba16Float)
+                    || second.as_ref().is_some_and(|s| {
+                        s.image.format() == PixelFormat::Typed(TypedFormat::Rgba16Float)
+                    })
+            }
+        };
         self.bytes += size[0] as u64 * size[1] as u64 * if float { 8 } else { 4 };
         if self.bytes > self.device.maximum_texture_memory() {
             return Err(Error::OUT_OF_MEMORY);
@@ -96,6 +119,8 @@ impl Recording<'_> {
         };
         let image = Image::gpu_surface(size[0], size[1], format)?;
         let filter = FilterPass {
+            extent,
+            input_pixels: [src.extent, second.as_ref().map_or([0; 2], |s| s.extent)],
             origin: [bounds[0], bounds[1]],
             inputs: [src.bounds, second.as_ref().map_or([0.; 4], |s| s.bounds)],
             opaque: [src.opaque, second.as_ref().is_some_and(|s| s.opaque)],
@@ -112,6 +137,7 @@ impl Recording<'_> {
             opaque: false,
         });
         Ok(Surface {
+            extent,
             image,
             bounds,
             opaque: false,
@@ -132,6 +158,7 @@ impl Recording<'_> {
                 if prev.pointwise()
                     && !prev.cached
                     && prev.precision == 0
+                    && self.controls.buffer_precision == 0
                     && areas[&child].users == 1
                     && areas[&id].request == areas[&child].request
                 {
@@ -150,13 +177,17 @@ impl Recording<'_> {
                     id,
                     Surface {
                         image: Image::new(1, 1, PixelFormat::Argb8888)?,
+                        extent: [1; 2],
                         bounds: [0., 0., 1., 1.],
                         opaque: false,
                     },
                 );
                 continue;
             }
-            let precision = nodes[&id].precision;
+            let precision = match nodes[&id].precision {
+                0 => self.controls.buffer_precision,
+                value => value,
+            };
             let mut node = &nodes[&id];
             let mut stages = vec![node.filter(&self.graph.colors, 0)?];
             while let Some(child) = node.links().find(|c| fused.contains(c)) {
@@ -168,6 +199,7 @@ impl Recording<'_> {
                 Link::Node(child) => outputs[child].clone(),
                 Link::Bitmap(b) => Surface {
                     image: b.image().clone(),
+                    extent: b.pixel_size(),
                     bounds: link.bounds(areas),
                     opaque: b.alpha_mode() == AlphaMode::Ignore,
                 },
@@ -346,14 +378,16 @@ impl Effect {
                 });
             }
         }
+        let controls = target.rendering_controls();
         let saved = graph.saved.borrow();
         let output = if let Some(hit) = saved
             .get(&self.0.id)
-            .filter(|c| cacheable && c.stamps == stamps)
+            .filter(|c| cacheable && c.controls == controls && c.stamps == stamps)
         {
             hit.output.clone()
         } else {
             let mut recording = Recording {
+                controls,
                 device: self.device(),
                 graph,
                 spans: vec![],
@@ -364,12 +398,13 @@ impl Effect {
             if cacheable {
                 let bytes = output.image.width() as u64
                     * output.image.height() as u64
-                    * if self.node().precision == 1 { 4 } else { 8 };
+                    * u64::from(output.image.format().bytes_per_pixel());
                 target.effects.push(Publication {
                     graph: Rc::downgrade(graph),
                     id: self.0.id,
                     epoch: graph.generation.get(),
                     cache: Cached {
+                        controls,
                         stamps,
                         output: output.clone(),
                         bytes,

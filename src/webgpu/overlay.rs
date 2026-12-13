@@ -112,10 +112,18 @@ impl Renderer {
         let mut params = Vec::new();
         for span in &frame.spans {
             if let Some(filter) = &span.filter {
-                if span.source.is_none()
+                let valid_extent = |[w, h]: [u32; 2], image: &crate::graphics::Image| {
+                    w > 0 && h > 0 && w <= image.width() && h <= image.height()
+                };
+                if !valid_extent(filter.extent, &span.target)
+                    || span
+                        .source
+                        .as_ref()
+                        .is_none_or(|s| !valid_extent(filter.input_pixels[0], s))
                     || filter.stages.is_empty()
                     || filter.second.as_ref().is_some_and(|s| {
-                        s.id() == span.target.id()
+                        !valid_extent(filter.input_pixels[1], s)
+                            || s.id() == span.target.id()
                             || s.sample_count() != 1
                             || !(color(s.format()) || s.format() == float)
                     })
@@ -295,12 +303,20 @@ impl Renderer {
                 color_attachments: &[Some(target.color_attachment(None))],
                 ..Default::default()
             });
+            let mut clipped = false;
             for (span, (pipeline, group)) in spans.iter().zip(&bindings) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);
-                if span.filter.is_some() {
-                    pass.draw(0..3, 0..1)
+                if let Some(filter) = &span.filter {
+                    let [w, h] = filter.extent;
+                    pass.set_scissor_rect(0, 0, w, h);
+                    clipped = true;
+                    pass.draw(0..3, 0..1);
                 } else {
+                    if clipped {
+                        pass.set_scissor_rect(0, 0, span.target.width(), span.target.height());
+                        clipped = false;
+                    }
                     pass.draw(0..6, span.instances.clone());
                 }
             }

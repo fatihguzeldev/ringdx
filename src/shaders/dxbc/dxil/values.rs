@@ -267,7 +267,9 @@ impl Values {
                     ));
                 }
                 (17, 1 | 19, _) => {}
-                (17, 7, &[width @ 1..=64]) => types.push((7, width)),
+                // A wider-than-word constant must retain all its bits, even
+                // when later used as an allocation length or array index.
+                (17, 7, &[width @ (1..=32 | 64)]) => types.push((7, width)),
                 (17, 7, _) => return Err(bad()),
                 (17, 11, &[len @ 1..=8192, element]) => {
                     arrays.insert(types.len() as u64, (element, len as u32));
@@ -471,6 +473,34 @@ impl Values {
             .and_then(|i| self.values.get(i))
             .copied()
             .ok_or_else(|| invalid(at))
+    }
+}
+
+#[test]
+fn integer_constants_never_silently_lose_the_high_word() {
+    let record = |block, code, args| Record {
+        block,
+        code,
+        args,
+        offset: 0,
+        function: None,
+    };
+    for width in [33, 63, 64] {
+        let records = [
+            record(8, 1, vec![1]),
+            record(17, 7, vec![width]),
+            record(11, 1, vec![0]),
+            record(11, 4, vec![0x2_0000_0002]),
+        ];
+        let result = Values::parse(&records, 0, 0, 0);
+        if width == 64 {
+            assert!(matches!(
+                result.unwrap().values[..],
+                [Value::Int64(0x1_0000_0001)]
+            ));
+        } else {
+            assert!(result.is_err());
+        }
     }
 }
 

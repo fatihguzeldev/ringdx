@@ -191,7 +191,13 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
     call!(list, 46, &[0, 0, 0, 608]);
     h.host.memory[704..712].copy_from_slice(&[0xfb, 1, 1, 2, 3, 3, 5, 4]);
     call!(list, 63, &[4, 1, 704]);
+    // The nonzero first vertex enables the initial patterned depth clear.
+    // Invert the same GPU predicate to skip a conflicting value.
+    call!(list, 55, &[vb, 0, 0]);
     call!(list, 47, &[dsv, 3, u64::from(0.5f32.to_bits()), 29, 0, 0]);
+    call!(list, 55, &[vb, 0, 1]);
+    call!(list, 47, &[dsv, 3, 0, 0, 0, 0]);
+    call!(list, 55, &[0, 0, 0]);
     call!(
         list,
         47,

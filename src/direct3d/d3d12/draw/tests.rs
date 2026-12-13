@@ -1095,13 +1095,14 @@ fn identical_depth_aliases_share_history_but_not_state() {
     let second = create(S::DEPTH_READ);
     let mut states = GroupStates::default();
     let pattern = modern::SamplePositions::new(1, 1, &[[2, -3]]).unwrap();
+    states
+        .set_depth(&first.color, Some(&pattern), true)
+        .unwrap();
     assert_eq!(
-        states.set_depth(&first.color, Some(&pattern), true),
+        states.set_depth(&first.color, None, true),
         Err(Error::UNSUPPORTED)
     );
-    states
-        .set_depth(&first.color, Some(&pattern), false)
-        .unwrap();
+    states.check_depth(&second.color, Some(&pattern)).unwrap();
     assert_eq!(
         states.check_depth(&second.color, None),
         Err(Error::INVALID_ARGUMENT)

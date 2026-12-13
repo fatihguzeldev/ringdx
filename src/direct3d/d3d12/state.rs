@@ -152,7 +152,7 @@ pub(super) struct Ownership {
 }
 
 impl Ownership {
-    fn exclusive(self) -> bool {
+    pub(super) fn exclusive(self) -> bool {
         self.acquired.is_some() && self.checkout.is_none()
     }
 }
@@ -347,10 +347,12 @@ impl<'a> GroupStates<'a> {
         let previous = self.previous_depth(cell);
         let next = DepthHistory::Written(pattern.copied());
         if previous != next {
-            // A GPU predicate can choose either previous or new content.
-            // Remapping tiled depth would also lose per-tile provenance.
-            if (predicated || dest.tracking.tiles.is_some())
-                && (pattern.is_some() || previous != DepthHistory::Unwritten)
+            // A skipped first write leaves no defined samples. Every
+            // defined outcome therefore uses the requested pattern. An
+            // overwrite can instead preserve a different, live pattern.
+            let written = previous != DepthHistory::Unwritten;
+            if (predicated && written)
+                || (dest.tracking.tiles.is_some() && (pattern.is_some() || written))
             {
                 return Err(Error::UNSUPPORTED);
             }

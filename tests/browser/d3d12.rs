@@ -233,6 +233,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wave_loop.cs.dxil"),
     include_bytes!("../support/dxil/wave_exit.cs.dxil"),
     include_bytes!("../support/dxil/dimensions.cs.dxil"),
+    include_bytes!("../support/dxil/shared.cs.dxil"),
+    include_bytes!("../support/dxil/shared_float.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -417,6 +419,10 @@ async fn verify_dxil_control_flow(
     expected.extend(last.map(|x| x + (total << 12)));
     let dimensions = u32::from_le_bytes([8, 4, 8, 4]);
     expected.extend(input.iter().rev().map(|x| dimensions ^ x));
+    let cache = std::array::from_fn::<_, 64, _>(|i| input[i % 8] + i as u32);
+    let sum = cache.iter().sum::<u32>();
+    expected.extend(cache[1..=8].iter().map(|x| sum + x + cache[63]));
+    expected.extend(input.iter().rev().map(|x| 2 * x));
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }

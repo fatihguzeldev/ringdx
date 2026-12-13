@@ -22,6 +22,8 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+mod bound;
+pub(crate) use bound::Bound;
 mod buffer_target;
 pub(crate) use attachments::{Attachment, AttachmentRange};
 pub use buffer_target::BufferRenderTarget;

@@ -280,6 +280,9 @@ impl Command {
                 bindings.predicated,
             ),
             Self::Fill(fill) => fill.validate(states, renderer),
+            Self::Bound(clear) => {
+                clear.validate(&bindings.graphics, states, renderer, bindings.predicated)
+            }
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
@@ -453,6 +456,11 @@ impl Command {
             Self::Fill(fill) => {
                 fill.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
             }
+            Self::Bound(clear) => clear.encode(
+                &bindings.graphics,
+                renderer,
+                bindings.queries.predicate.as_ref(),
+            )?,
             Self::ClearUav(clear) => clear.encode(renderer, bindings.queries.predicate.as_ref())?,
             Self::ClearDepth(target, depth, stencil, rects) => {
                 if let Some(test) = &bindings.queries.predicate {

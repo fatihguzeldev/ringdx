@@ -875,3 +875,79 @@ fn fence_barrier_split_keeps_old_access_and_transitions_layout_once() {
         }
     }
 }
+
+fn bound_list(f: &mut Fixture, kind: u64) -> u64 {
+    let allocator = f.make(Interface::CommandAllocator12, 9, &[kind]);
+    f.make(
+        Interface::GraphicsCommandList12_12,
+        12,
+        &[0, kind, allocator, 0],
+    )
+}
+
+#[test]
+fn bound_clears_inherit_caller_views_and_capture_only_selected_regions() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let bundle = bound_list(&mut f, 1);
+        let one = 1f32.to_bits();
+        let values = f.words(320, &[one, 0, 0, one, 0, one, 0, one]);
+        let counts = f.words(368, &[u32::MAX, 2]);
+        let pointers = f.ptr(384, 1); // This pointer belongs to the unselected slot.
+        let boxes = f.words(416, &[0, 0, 1, 4, 4, 2, 0, 0, 0, 9, 9, 9]);
+        f.ptr(384 + f.width, boxes);
+        f.call(bundle, 95, &[2, values, counts, pointers]).unwrap();
+        f.call(bundle, 94, &[3, 2f32.to_bits().into(), 9, 0, 0])
+            .unwrap();
+        f.call(bundle, 9, &[]).unwrap();
+        f.words(320, &[0; 8]);
+        f.words(416, &[0; 12]);
+        let list = f.list();
+        let a = f.texture(28, 1, 1, 4);
+        let b = f.texture(28, 1, 1, 4);
+        let d = f.texture(45, 1, 2, 0x10);
+        let a = f.descriptor(a, 2);
+        let b = f.descriptor(b, 2);
+        let d = f.descriptor(d, 3);
+        let colors = f.ptr(320, a);
+        f.ptr(320 + f.width, b);
+        let depth = f.ptr(368, d);
+        f.call(list, 46, &[2, colors, 0, depth]).unwrap();
+        f.call(list, 27, &[bundle]).unwrap();
+        f.submit(list).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+        assert_eq!(f.gpu.colors[0].1, [0., 1., 0., 1.]);
+        assert_eq!(f.gpu.depth, [(Some(1.), Some(9))]);
+    }
+}
+
+#[test]
+fn bound_clear_targets_compacted_pass_slots_and_preflights_all_selected_views() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for mask in [1, 3, 256] {
+            let mut f = Fixture::new(width);
+            let list = bound_list(&mut f, 0);
+            let unused = f.texture(28, 1, 1, 0x800);
+            let target = f.texture(28, 1, 1, 4);
+            let inactive = f.descriptor(unused, 2);
+            let active = f.descriptor(target, 2);
+            let stride = if f.width == 4 { 60 } else { 88 };
+            let colors = f.ptr(320, inactive);
+            f.words(320 + f.width, &[3, 0, 0, 0, 0, 0, 3]);
+            f.ptr(320 + stride, active);
+            f.words(320 + stride + f.width, &[1, 0, 0, 0, 0, 0, 1]);
+            f.call(list, 68, &[2, colors, 0, 0]).unwrap();
+            let values = f.words(320, &[1f32.to_bits(); 8]);
+            f.call(list, 95, &[mask, values, 0, 0]).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            if mask == 1 {
+                f.submit(list).unwrap();
+                assert_eq!(f.gpu.colors.len(), 1);
+                assert_eq!(f.gpu.colors[0].1, [1.; 4]);
+            } else {
+                assert_eq!(f.submit(list), Err(Error::INVALID_ARGUMENT));
+                assert!(f.gpu.colors.is_empty());
+            }
+        }
+    }
+}

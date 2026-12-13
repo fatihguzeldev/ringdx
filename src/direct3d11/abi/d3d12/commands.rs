@@ -1,3 +1,4 @@
+mod bound;
 mod copy;
 mod enhanced;
 mod pass;
@@ -244,12 +245,12 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            81..=85 | 94 | 95 => list.defer_error(api::Error::UNSUPPORTED),
-            68 | 80 | 86 | 87 => {
-                let result = if slot == 68 {
-                    self.begin_pass12(h, list, a)
-                } else {
-                    self.enhanced_barriers12(h, list, slot, a)
+            81..=85 => list.defer_error(api::Error::UNSUPPORTED),
+            68 | 80 | 86 | 87 | 94 | 95 => {
+                let result = match slot {
+                    68 => self.begin_pass12(h, list, a),
+                    94 | 95 => bound::record(h, list, slot, a),
+                    _ => self.enhanced_barriers12(h, list, slot, a),
                 };
                 if let Err(error) = result {
                     if error == super::super::POINTER {

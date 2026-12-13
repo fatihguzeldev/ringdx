@@ -27,7 +27,9 @@ pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
 pub(crate) use draw::pass;
-pub(crate) use draw::{Attachment, AttachmentRange, BufferTargetRange, Element, OutputState};
+pub(crate) use draw::{
+    Attachment, AttachmentRange, Bound, BufferTargetRange, Element, OutputState,
+};
 pub use draw::{BufferRenderTarget, GraphicsPipeline, GraphicsTable, ShaderSet};
 pub use features::Qualification;
 pub use fence::Fence;

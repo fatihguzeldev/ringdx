@@ -176,6 +176,7 @@ pub(super) enum Command {
     Dispatch([u32; 3]),
     DispatchMesh([u32; 3]),
     UavBarrier(Option<Buffer>),
+    Bound(super::Bound),
     ClearUav(super::root::heap::Clear),
     Fill(pattern::BufferFill),
     TextureFill(pattern::TextureFill),

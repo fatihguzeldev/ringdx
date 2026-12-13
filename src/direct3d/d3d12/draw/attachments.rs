@@ -118,6 +118,16 @@ impl Attachment {
             .chain(self.layers.iter().flat_map(|layers| &layers.rest))
     }
 
+    pub(super) fn texture_at(&self, index: usize) -> &Texture {
+        if index != 0 {
+            return &self.layers.as_ref().unwrap().rest[index - 1];
+        }
+        let Plane::Texture(t, _) = &self.first else {
+            unreachable!("buffer target")
+        };
+        t
+    }
+
     pub(super) fn sample_pattern(&self) -> modern::SamplePattern {
         match &self.first {
             Plane::Texture(t, _) => t.sample_pattern(),

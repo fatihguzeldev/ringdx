@@ -72,6 +72,7 @@ impl Pending {
             Command::Graphics(Binding::Attachments(..))
             | Command::Query(Operation::Resolve(..)) => false,
             Command::Graphics(_)
+            | Command::Bound(_)
             | Command::Draw(_)
             | Command::DispatchMesh(_)
             | Command::Query(_)

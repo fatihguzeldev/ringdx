@@ -174,6 +174,7 @@ impl Probe {
         let rtv = device.create_render_target_view(&samples).map_err(js)?;
         ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.])
             .map_err(js)?;
+        verify_wrapped_draw(renderer, &native, &device, &samples)?;
         device
             .release_wrapped_resources(Some(&[TextureResource::Texture2D(samples)]))
             .map_err(js)?;
@@ -184,7 +185,7 @@ impl Probe {
         queue.execute_command_lists(&[&list]).map_err(js)?;
         native.submit(renderer).map_err(js)?;
         if before != (maps()?, renderer.statistics().readbacks)
-            || resolved.read_pixels(renderer).await.map_err(js)? != [0, 0, 255, 255].repeat(16)
+            || resolved.read_pixels(renderer).await.map_err(js)? != [0, 255, 0, 255].repeat(16)
         {
             return Err(js("D3D11On12 four-sample color was lost during resolve"));
         }
@@ -525,4 +526,104 @@ async fn verify_wrapped_sparse(
         )));
     }
     Ok(())
+}
+
+// Retain the packet across checkout. The triangle is in the second page,
+// so fetching vertices from the physical heap base produces no coverage.
+fn verify_wrapped_draw(
+    renderer: &mut Renderer,
+    native: &ringdx::direct3d::d3d12::Device,
+    device: &ringdx::direct3d11::Device,
+    target: &ringdx::direct3d11::Texture2D,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d::d3d12::{HeapType, ResourceState as S},
+        direct3d11::{BufferBind, Error, InputElement, TextureResource, on12::ResourceFlags},
+        graphics::{
+            modern::{VertexFormat, Viewport},
+            programmable::Assembly,
+        },
+    };
+    let ctx = device.immediate_context();
+    let heap = native
+        .create_buffer_heap(HeapType::Default, 2 * 65536)
+        .map_err(js)?;
+    let input = native
+        .create_placed_buffer(&heap, 65536, 48, S::COMMON)
+        .map_err(js)?;
+    let vertices = device
+        .create_wrapped_buffer(
+            &input,
+            ResourceFlags {
+                bind: BufferBind::VERTEX.0,
+                ..Default::default()
+            },
+            S::VERTEX_AND_CONSTANT_BUFFER,
+            S::COMMON,
+        )
+        .map_err(js)?;
+    let triangle = [
+        [-1.0f32, 1., 0.5, 1.],
+        [3., 1., 0.5, 1.],
+        [-1., -3., 0.5, 1.],
+    ];
+    ctx.update_buffer_with_renderer(renderer, &vertices, bytemuck::bytes_of(&triangle))
+        .map_err(js)?;
+    let vs = device
+        .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
+        .map_err(js)?;
+    let ps = device
+        .create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([
+            0., 1., 0., 1.,
+        ]))
+        .map_err(js)?;
+    let layout = device
+        .create_input_layout(
+            &[InputElement {
+                semantic: "POSITION",
+                semantic_index: 0,
+                format: VertexFormat::Float4,
+                slot: 0,
+                offset: 0,
+                per_instance: false,
+            }],
+            &vs,
+        )
+        .map_err(js)?;
+    let rtv = device.create_render_target_view(target).map_err(js)?;
+    ctx.set_render_target(Some(&rtv)).map_err(js)?;
+    ctx.set_input_layout(Some(&layout)).map_err(js)?;
+    ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+    ctx.set_pixel_shader(Some(&ps)).map_err(js)?;
+    ctx.set_vertex_buffer(0, Some(&vertices), 16, 0)
+        .map_err(js)?;
+    ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+    ctx.set_viewport(Some(Viewport {
+        x: 0.,
+        y: 0.,
+        width: 4.,
+        height: 4.,
+        near: 0.,
+        far: 1.,
+    }))
+    .map_err(js)?;
+    ctx.draw(renderer, 3, 0).map_err(js)?;
+    let queue = &device.direct_queues().map_err(js)?[0];
+    let _checked = device
+        .unwrap_underlying_resource(target, queue)
+        .map_err(js)?;
+    if ctx.draw(renderer, 3, 0) != Err(Error::INVALID_CALL) {
+        return Err(js("Retained D3D11 draw reused a checked-out target"));
+    }
+    device.return_underlying_resource(target, &[]).map_err(js)?;
+    ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+        .map_err(js)?;
+    ctx.draw(renderer, 3, 0).map_err(js)?;
+    device
+        .release_wrapped_resources(Some(&[TextureResource::Buffer(vertices)]))
+        .map_err(js)?;
+    if ctx.draw(renderer, 3, 0) != Err(Error::INVALID_CALL) {
+        return Err(js("Retained D3D11 draw reused a released vertex buffer"));
+    }
+    ctx.clear_state().map_err(js)
 }

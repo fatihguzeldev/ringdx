@@ -91,7 +91,7 @@ impl<'a> Graphics<'a> {
         states: &mut GroupStates<'a>,
         renderer: &impl Renderer,
         groups: [u32; 3],
-        queries: &super::super::queries::Active,
+        predicated: bool,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let n = groups.into_iter().product::<u32>();
@@ -100,7 +100,7 @@ impl<'a> Graphics<'a> {
         } else if pipeline.mesh.is_none() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.validate_outputs(pipeline, states, n == 0, queries)
+        self.validate_outputs(pipeline, states, n == 0, predicated)
     }
 
     pub(in crate::direct3d::d3d12) fn mesh(

@@ -27,11 +27,11 @@ impl<'a> Graphics<'a> {
         states: &mut GroupStates<'a>,
         renderer: &impl Renderer,
         empty: bool,
-        queries: &Active,
+        predicated: bool,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         pipeline.indirect_shape(renderer)?;
-        self.validate_outputs(pipeline, states, empty, queries)
+        self.validate_outputs(pipeline, states, empty, predicated)
     }
 
     pub(in crate::direct3d::d3d12) fn indirect_mesh(

@@ -400,13 +400,13 @@ impl<'a> Graphics<'a> {
         states: &mut GroupStates<'a>,
         indexed: bool,
         empty: bool,
-        queries: &super::queries::Active,
+        predicated: bool,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         if pipeline.mesh.is_some() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.validate_outputs(pipeline, states, empty, queries)?;
+        self.validate_outputs(pipeline, states, empty, predicated)?;
         self.validate_inputs(pipeline, states, indexed)
     }
 
@@ -415,7 +415,7 @@ impl<'a> Graphics<'a> {
         pipeline: &GraphicsPipeline,
         states: &mut GroupStates<'a>,
         empty: bool,
-        queries: &super::queries::Active,
+        predicated: bool,
     ) -> Result<()> {
         let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());
         if let Some(layout) = capture {
@@ -463,7 +463,7 @@ impl<'a> Graphics<'a> {
                 pipeline.output.as_deref(),
                 self.positions,
                 may_write,
-                queries.predicate.is_some(),
+                predicated,
             )?;
         }
         if let Some(views) = self.views {

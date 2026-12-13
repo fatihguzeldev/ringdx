@@ -1083,6 +1083,43 @@ fn programmed_depth_history_is_transactional_and_follows_copied_storage() {
 }
 
 #[test]
+fn predicated_depth_overwrite_cannot_publish_an_ambiguous_sample_pattern() {
+    use crate::direct3d::d3d12::HeapType;
+    for clear in [false, true] {
+        let (mut gpu, d, mut list) = setup();
+        let depth = d
+            .create_texture_2d([4, 4], PixelFormat::Z24S8, 4, 2, S::DEPTH_WRITE)
+            .unwrap();
+        let condition = d
+            .create_buffer(HeapType::Upload, 8, S::GENERIC_READ)
+            .unwrap();
+        condition.write(0, &[0; 8]).unwrap();
+        list.set_sample_positions(4, 1, &[[2, 3]; 4]);
+        list.clear_depth_stencil(&depth, Some(0.75), Some(7));
+        list.set_predication(Some(&condition), 0, false);
+        if clear {
+            list.clear_state();
+        } else {
+            list.set_sample_positions(0, 0, &[]);
+        }
+        list.clear_depth_stencil(&depth, Some(0.75), Some(7));
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        let result = group.execute(&mut gpu);
+        let history = depth.color.depth_positions.as_ref().unwrap().get();
+        if clear {
+            result.unwrap();
+            assert_eq!(gpu.events, ["depth", "depth"]);
+            assert_eq!(history, DepthHistory::Written(None));
+        } else {
+            assert_eq!(result, Err(Error::UNSUPPORTED));
+            assert!(gpu.events.is_empty());
+            assert_eq!(history, DepthHistory::Unwritten);
+        }
+    }
+}
+
+#[test]
 fn identical_depth_aliases_share_history_but_not_state() {
     use crate::direct3d::d3d12::TextureHeap;
     let (_, device, _) = setup();

@@ -131,6 +131,7 @@ impl Group {
                         bindings.compute = None;
                         bindings.graphics = Graphics::cleared();
                         bindings.queries.predicate = None;
+                        bindings.predicated = false;
                     }
                     Command::Compute(_) => {
                         bindings.compute = tables.next();
@@ -158,6 +159,7 @@ struct Bindings<'a> {
     compute: Option<&'a ComputeBindings>,
     graphics: Graphics<'a>,
     queries: super::queries::Active,
+    predicated: bool,
 }
 
 impl<'a> Bindings<'a> {
@@ -174,6 +176,11 @@ impl<'a> Bindings<'a> {
             self.graphics.bind(binding, graphics_tables);
             Ok(())
         } else {
+            // Preflight must account for both outcomes before the renderer
+            // snapshots the actual predicate during encoding.
+            if let Command::Query(super::queries::Operation::Predication(value)) = command {
+                self.predicated = value.is_some();
+            }
             operation(command, self)
         }
     }
@@ -209,7 +216,7 @@ impl Command {
                         states,
                         renderer,
                         cmd.max == 0,
-                        &bindings.queries,
+                        bindings.predicated,
                     ),
                     IndirectOperation::Dispatch => {
                         let compute = bindings.compute()?;
@@ -223,21 +230,22 @@ impl Command {
                             states,
                             cmd.operation == IndirectOperation::DrawIndexed,
                             false,
-                            &bindings.queries,
+                            bindings.predicated,
                         )
                     }
                 }
             }
-            Self::Draw(args) => {
-                bindings
-                    .graphics
-                    .validate(states, args.indexed, args.is_empty(), &bindings.queries)
-            }
+            Self::Draw(args) => bindings.graphics.validate(
+                states,
+                args.indexed,
+                args.is_empty(),
+                bindings.predicated,
+            ),
             Self::DispatchMesh(groups) => {
                 pending.validate_mesh(renderer)?;
                 bindings
                     .graphics
-                    .validate_mesh(states, renderer, *groups, &bindings.queries)
+                    .validate_mesh(states, renderer, *groups, bindings.predicated)
             }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::Transcode(request) => request.preflight(renderer, states),
@@ -271,11 +279,7 @@ impl Command {
                     && (rects.is_empty()
                         || rects.iter().any(|r| r.left < r.right && r.top < r.bottom))
                 {
-                    states.set_depth(
-                        target,
-                        bindings.graphics.positions,
-                        bindings.queries.predicate.is_some(),
-                    )?;
+                    states.set_depth(target, bindings.graphics.positions, bindings.predicated)?;
                 }
                 Ok(())
             }
@@ -283,17 +287,15 @@ impl Command {
                 renderer,
                 states,
                 bindings.graphics.positions,
-                bindings.queries.predicate.is_some(),
+                bindings.predicated,
             ),
             Self::Resolve(dst, src) => {
                 states.access(&src.tracking, S::RESOLVE_SOURCE)?;
                 states.access(&dst.tracking, S::RESOLVE_DEST)
             }
-            Self::TextureCopy(copy) => copy.preflight(
-                states,
-                bindings.graphics.positions,
-                bindings.queries.predicate.is_some(),
-            ),
+            Self::TextureCopy(copy) => {
+                copy.preflight(states, bindings.graphics.positions, bindings.predicated)
+            }
             Self::CopyTiles(copy) => copy.preflight(states),
             Self::Copy {
                 source,

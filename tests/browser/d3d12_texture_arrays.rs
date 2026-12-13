@@ -6,7 +6,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const STATUS: u32 = 96 + 10 * 24;
+    const STATUS: u32 = 96 + 11 * 24;
     const BYTES: u32 = STATUS + 24;
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
@@ -93,9 +93,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         (8, 5, 1, 2, 0),
         (9, 7, 4, 2, 0),
         (10, 10, 1, 12, 0),
+        (3, 4, 1, 1, 0),
     ];
     for (shape, _, _, _, pso) in &mut shapes {
-        let (_, pixel) = modern_shader_bytes::graphics_indexed_textures(*shape);
+        let pixel = if *shape == 3 {
+            modern_shader_bytes::indexed_gather_pixel_shader(true, false)
+        } else {
+            modern_shader_bytes::graphics_indexed_textures(*shape).1
+        };
         let address = h.map_shader(&pixel);
         h.host.memory[280..296]
             .copy_from_slice(bytemuck::cast_slice(&[address, pixel.len() as u64]));
@@ -297,6 +302,23 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(heap, 10, &[64]);
         let table = h.host.pointer(64).map_err(js)?;
         h.host.memory[480..488].copy_from_slice(&heap.to_le_bytes());
+        let sampler_gpu = if shape == 3 {
+            h.host.words(352, &[1, 2048, 1, 0]);
+            let comparison = create!(DescriptorHeap12, 14, 352);
+            h.host.memory[488..496].copy_from_slice(&comparison.to_le_bytes());
+            call!(comparison, 9, &[64]);
+            let cpu = h.host.pointer(64).map_err(js)?;
+            // Point comparison with EQUAL, clamped to the single texel.
+            h.host
+                .words(608, &[0x80, 3, 3, 3, 0, 1, 3, 0, 0, 0, 0, 0, 0]);
+            for index in [0, 15, 16, 2046, 2047] {
+                call!(dev, 22, &[608, cpu + stride * index]);
+            }
+            call!(comparison, 10, &[64]);
+            h.host.pointer(64).map_err(js)?
+        } else {
+            sampler_gpu
+        };
         call!(list, 28, &[2, 480]);
         h.host
             .words(744, &[28, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
@@ -337,6 +359,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             if shape == 2 {
                 // Single-channel R16F and dual-channel RG16F share one table.
                 let format = if red == 0.25 { 54 } else { 34 };
+                h.host.words(448, &[format]);
+                h.host.words(744, &[format]);
+            }
+            if shape == 3 {
+                let format = if red == 0.25 { 56 } else { 41 };
                 h.host.words(448, &[format]);
                 h.host.words(744, &[format]);
             }
@@ -392,6 +419,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 call!(list, 16, &[848, 0, 0, 0, 800, 0]);
             } else {
                 call!(dev, 20, &[image, target_view, rtv]);
+                // 0.5 quantizes to 32768 in R16_UNORM. As an R32_FLOAT
+                // reference it is strictly smaller than the stored value.
+                let red = if shape == 3 { 32768. / 65535. } else { red };
                 h.host.words(608, &[red.to_bits(), 0, 0, 0]);
                 call!(list, 48, &[rtv, 608, 0, 0]);
             }
@@ -549,6 +579,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         ("2DArray", true),
         ("2DMSArray", true),
         ("CubeArray", true),
+        ("Comparison", false),
     ]
     .into_iter()
     .zip(h.bytes()[144..].chunks_exact(24))
@@ -558,6 +589,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             .zip([64, 128, 64, 0, 128, 64])
             .enumerate()
         {
+            if kind == "Comparison" {
+                let equal = if red == 64 { 255 } else { 0 };
+                if pixel != [equal, equal, equal, 255] {
+                    return Err(js(format!(
+                        "Indexed comparison lane {lane} returned {pixel:?}"
+                    )));
+                }
+                continue;
+            }
             if kind == "3D" {
                 // Load mip 0, level count, base depth, load mip 1.
                 let expected = match red {

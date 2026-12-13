@@ -4,12 +4,14 @@
 async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
+    const LINE: &[u8] = include_bytes!("../support/dxil/line.ms.dxil");
+    const FULL: &[u8] = include_bytes!("../support/dxil/full_group.ms.dxil");
     const PRIMITIVE: &[u8] = include_bytes!("../support/dxil/primitive.ms.dxil");
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
-    const RESULT_BYTES: u32 = 7168 + 32;
+    const RESULT_BYTES: u32 = 8192 + 32;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let arguments = [1u32, 1, 2, 1, 2, 1, 1];
@@ -82,10 +84,19 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.words(176, &[10, 3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     h.host.words(224, &[15, 28, 0, 0, 0, 0, 0, 0, 0, 1]);
     let pso = create!(PipelineState12, 47, 96);
-    let primitive = h.map_shader(PRIMITIVE);
-    h.host.memory[136..152]
-        .copy_from_slice(bytemuck::cast_slice(&[primitive, PRIMITIVE.len() as u64]));
-    let primitive = create!(PipelineState12, 47, 96);
+    let mut variants = [0; 3];
+    for (slot, (shader, topology)) in
+        variants
+            .iter_mut()
+            .zip([(LINE, 2), (FULL, 3), (PRIMITIVE, 3)])
+    {
+        let address = h.map_shader(shader);
+        h.host.memory[136..152]
+            .copy_from_slice(bytemuck::cast_slice(&[address, shader.len() as u64]));
+        h.host.words(180, &[topology]);
+        *slot = create!(PipelineState12, 47, 96);
+    }
+    let [line, full, primitive] = variants;
     let child = h.map_shader(CHILD);
     let amplify = h.map_shader(AMPLIFY);
     h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
@@ -160,18 +171,21 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (3584, 1, 1),
         (4096, 2, 1),
         (7168, 2, 1),
+        (7680, 2, 1),
+        (8192, 1, 1),
         (1536, 2, 8),
         (4608, 2, 8),
     ] {
-        if offset == 7168 {
-            call!(list, 25, &[primitive]);
-        }
-        if rows == 8 {
-            call!(
-                list,
-                25,
-                &[if offset == 1536 { amplified } else { bounded }]
-            );
+        let pipeline = match offset {
+            7168 => Some(primitive),
+            7680 => Some(full),
+            8192 => Some(line),
+            1536 => Some(amplified),
+            4608 => Some(bounded),
+            _ => None,
+        };
+        if let Some(pipeline) = pipeline {
+            call!(list, 25, &[pipeline]);
         }
         h.host.words(448, &[0, 0, 0, 8, rows, 1]);
         call!(list, 48, &[rtv, 304, 0, 0]);
@@ -279,6 +293,16 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             "mesh primitive color or culling {:?}",
             &h.bytes()[7168..7200]
         )));
+    }
+    // Only primitive 255 survives, using the final three output vertices.
+    // The line spans NDC -2..2 and clips to the same eight pixels.
+    for offset in [7680, 8192] {
+        if h.bytes()[offset..offset + 32] != h.bytes()[1024..1056] {
+            return Err(js(format!(
+                "mesh output at {offset} {:?}",
+                &h.bytes()[offset..offset + 32]
+            )));
+        }
     }
     for (offset, direct) in [(3584, 512), (4096, 1024)] {
         if h.bytes()[offset..offset + 32] != h.bytes()[direct..direct + 32] {

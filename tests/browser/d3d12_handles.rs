@@ -116,15 +116,18 @@ async fn dispatch_dxil_handles(
     result.readback(renderer, 0, 16).await
 }
 
-// Each input contributes a distinct bit, with the volume counted twice.
+// The first five inputs contribute distinct bits. The last checks tap order.
 // Only the chosen layer, slice or cube face is initialized from the upload.
 async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const SHADER: &[u8] = include_bytes!("../support/dxil/shapes.cs.dxil");
     let before = renderer.statistics().readbacks;
-    let mut source = [0u8; 2052];
+    let mut source = [0u8; 2824];
     for (row, value) in source.chunks_mut(512).zip([1f32, 2., 4., 16., 32.]) {
         row[..4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, row) in [(2560, [1f32, 2.]), (2816, [3., 4.])] {
+        source[at..at + 8].copy_from_slice(bytemuck::cast_slice(&row));
     }
     let mut h = mapped_guest::Guest::new(&source, 516);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(54)]).map_err(js)?);
@@ -152,12 +155,12 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
         }}
     }
 
-    // t0..t4, u0 in a single table, with a static point sampler.
+    // t0..t5, u0 in a single table, with a static point sampler.
     #[rustfmt::skip]
     let signature=[
         u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,180,1,36,
         u32::from_le_bytes(*b"RTS0"),136,1,1,24,1,84,0,
-        0,0,36, 2,44, 0,5,0,0,0, 1,1,0,0,5,
+        0,0,36, 2,44, 0,6,0,0,0, 1,1,0,0,6,
         0,3,3,3,0,1,1,0,0,0,0,0,0,
     ];
     h.host.words(128, &signature);
@@ -172,7 +175,7 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
     let queue = create!(CommandQueue12, 8, 384);
     let allocator = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12, 12, 0, 0, allocator, pipeline);
-    h.host.words(384, &[0, 6, 1, 0]);
+    h.host.words(384, &[0, 7, 1, 0]);
     let heap = create!(DescriptorHeap12, 14, 384);
     let step = call!(dev, 15, &[0]);
     call!(heap, 9, &[64]);
@@ -185,7 +188,7 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
     call!(list, 31, &[0, gpu]);
     h.host.words(416, &[2]);
     h.host
-        .words(448, &[1, 0, 0, 0, 2052, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+        .words(448, &[1, 0, 0, 0, 2824, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let upload = create!(Resource12, 27, 416, 0, 448, 0xac3, 0);
     call!(upload, 8, &[0, 32, 64]);
     call!(upload, 9, &[0, 0]);
@@ -200,17 +203,34 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
         (4, 2, 8, 0, 1),
         (3, 6, 9, 0, 0),
         (3, 12, 10, 6, 0),
+        (3, 2, 5, 1, 0),
     ]
     .into_iter()
     .enumerate()
     {
+        let side = if slot == 5 { 2 } else { 1 };
         h.host.words(
             448,
-            &[kind, 0, 0, 0, 1, 0, 1, 0x10000 | layers, 41, 1, 0, 0, 0, 0],
+            &[
+                kind,
+                0,
+                0,
+                0,
+                side,
+                0,
+                side,
+                0x10000 | layers,
+                41,
+                1,
+                0,
+                0,
+                0,
+                0,
+            ],
         );
         let image = create!(Resource12, 27, 416, 0, 448, 0x400, 0);
         h.host
-            .words(520, &[1, 0, slot as u32 * 512, 0, 41, 1, 1, 1, 256]);
+            .words(520, &[1, 0, slot as u32 * 512, 0, 41, side, side, 1, 256]);
         h.host.memory[560..568].copy_from_slice(&image.to_le_bytes());
         h.host.words(576, &[slice]);
         call!(list, 16, &[560, 0, 0, z, 512, 0]);
@@ -224,13 +244,14 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
         .words(448, &[3, 0, 0, 0, 1, 0, 1, 0x10002, 41, 1, 0, 0, 4, 0]);
     let out = create!(Resource12, 27, 416, 0, 448, 8, 0);
     h.host.words(656, &[41, 5, 0, 1, 1, 0, 0, 0, 0, 0]);
-    call!(dev, 19, &[out, 0, 656, cpu + 5 * step]);
+    call!(dev, 19, &[out, 0, 656, cpu + 6 * step]);
     call!(list, 14, &[1, 1, 1]);
     h.host.memory[616..624].copy_from_slice(&out.to_le_bytes());
     h.host.words(624, &[u32::MAX, 8, 0x800]);
     call!(list, 26, &[1, 608]);
     h.host.memory[512..520].copy_from_slice(&readback.to_le_bytes());
     h.host.memory[560..568].copy_from_slice(&out.to_le_bytes());
+    h.host.words(540, &[1, 1]);
     for layer in 0..2 {
         h.host.words(528, &[layer * 512]);
         h.host.words(576, &[layer]);
@@ -243,7 +264,9 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
     let word = |offset| f32::from_le_bytes(h.bytes()[offset..offset + 4].try_into().unwrap());
     let result = [word(0), word(512)];
     call!(readback, 9, &[0, 0]);
-    if result != [0., 59.] || renderer.statistics().readbacks != before + 1 {
+    // Gather begins at the lower left and proceeds counterclockwise.
+    let gather = 3. + 4. * 8. + 2. * 64. + 512.;
+    if result != [0., 59. + gather + 4096. * 2.] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!("DXIL texture inputs returned {result:?}")));
     }
     Ok(())

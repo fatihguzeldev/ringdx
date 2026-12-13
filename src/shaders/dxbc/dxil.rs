@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn pixel_waves_are_linked_only_and_require_native_subgroups() {
+    fn pixel_waves_lower_to_native_subgroups_and_software_quads() {
         use crate::shaders::{
             ShaderStage,
             dxbc::{BindingModel, Pipeline, Shader, registers},
@@ -179,7 +179,9 @@ mod tests {
         let pixel =
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
         assert!(pixel.uses_pixel_waves());
-        assert!(pixel.software_fragment_source().is_err());
+        assert!(pixel.requires_software_quad(false));
+        assert!(!pixel.requires_software_quad(true));
+        validate(&pixel.software_fragment_source().unwrap());
         let (tokens, _) = registers(fixture!("passthrough.vs")).unwrap();
         let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
@@ -214,6 +216,15 @@ mod tests {
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
         let pipeline = Pipeline::link(&vertex, &wide).unwrap();
         assert!(pipeline.source().contains("fn dx_wave_product("));
+        let (tokens, _) = registers(fixture!("wave_coverage.ps")).unwrap();
+        let coverage =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        assert!(coverage.writes_stencil_ref());
+        for shader in [mixed, branch, looping, wide, coverage] {
+            let source = shader.software_fragment_source().unwrap();
+            assert!(!source.contains("subgroup"));
+            validate(&source);
+        }
     }
 
     #[test]

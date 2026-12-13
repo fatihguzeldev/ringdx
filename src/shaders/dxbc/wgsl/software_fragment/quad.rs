@@ -68,6 +68,9 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
         emit_subroutines(result, shader, registers);
         return;
     }
+    if shader.uses_pixel_waves() {
+        result.push_str("let dx_bits = select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), input_coverage != vec4u(0u));\nlet dx_covered = dx_bits.x | dx_bits.y | dx_bits.z | dx_bits.w;\n");
+    }
     result.push_str("var dx_mask = 15u;\nvar dx_executing = 15u;\n");
     let mut branches = Vec::new();
     let mut blocks = Vec::new();
@@ -256,6 +259,11 @@ switch next {{"
 }
 
 fn emit_quad_values(result: &mut String, step: &Step, registers: Registers) {
+    if let Step::Write(inst) = step
+        && let Op::Wave(op) = inst.operation
+    {
+        return super::wave::prepare(result, op, &inst.sources[..inst.source_count], registers);
+    }
     let (source, operation) = match step {
         Step::Feedback(write) if write.implicit() => (write.uv, None),
         Step::Write(inst) if inst.operation.needs_quad() => (inst.sources[0], Some(inst.operation)),

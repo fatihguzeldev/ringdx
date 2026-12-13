@@ -434,6 +434,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::CheckAccessFullyMapped => {
             return format!("vec4<u32>(select(0u, 0xffffffffu, {a}.x == 0u))");
         }
+        Op::Wave(wave) if registers.software_pixel => {
+            return software_fragment::wave::value(wave, &b);
+        }
         Op::Wave(wave) => {
             let active = source
                 .get(wave.arity())
@@ -1355,6 +1358,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         result.insert_str(0, "enable subgroups;\n");
     }
     if shader.uses_pixel_waves() {
+        if pixel_wave::wide_product(shader) {
+            result.push_str(pixel_wave::WIDE_PRODUCT);
+        }
         builtin_inputs.push_str(", @builtin(subgroup_invocation_id) dx_wave_lane: u32, @builtin(subgroup_size) dx_wave_size: u32");
         builtin_params.push_str(", dx_wave_lane: u32, dx_wave_size: u32");
         builtin_args.push_str(", dx_wave_lane, dx_wave_size");
@@ -1629,16 +1635,7 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
         }\n",
         );
     }
-    use super::wave::Wave;
-    let wide_product = shaders.iter().any(|shader| {
-        shader.uses_pixel_waves()
-            && shader
-                .program
-                .instructions
-                .iter()
-                .filter_map(Step::write)
-                .any(|i| matches!(i.operation, Op::Wave(Wave::WideMul | Wave::WidePrefixMul)))
-    });
+    let wide_product = shaders.iter().any(|shader| pixel_wave::wide_product(shader));
     if wide_product
         || shaders.iter().any(|shader| {
             shader.program.instructions.iter().any(|step| {
@@ -1671,9 +1668,6 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
             return high;
         }\n",
         );
-    }
-    if wide_product {
-        result.push_str(pixel_wave::WIDE_PRODUCT);
     }
     if shaders.iter().any(|shader| {
         shader
@@ -1917,7 +1911,7 @@ pub(super) fn pack_compute_constants(
 
 fn raster_module_source(pixel: &Shader) -> String {
     // Guest derivatives remain legal when dynamic control flow cannot be proven uniform.
-    if pixel.software_fragment_needs_quad() {
+    if pixel.program.pixel_needs_quad {
         String::from("diagnostic(off, derivative_uniformity);\n")
     } else {
         String::new()

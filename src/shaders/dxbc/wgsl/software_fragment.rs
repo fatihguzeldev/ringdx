@@ -10,6 +10,7 @@ use crate::shaders::dxbc::{
 use std::fmt::Write;
 
 mod quad;
+pub(super) mod wave;
 
 pub(in crate::shaders::dxbc) fn emit_software_fragment(
     shader: &Shader,

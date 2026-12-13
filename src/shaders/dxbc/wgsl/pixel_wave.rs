@@ -1,4 +1,18 @@
-use crate::shaders::dxbc::wave::Wave;
+use crate::shaders::dxbc::{
+    Shader,
+    tokens::{Op, Step},
+    wave::Wave,
+};
+
+pub(super) fn wide_product(shader: &Shader) -> bool {
+    shader.uses_pixel_waves()
+        && shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|i| matches!(i.operation, Op::Wave(Wave::WideMul | Wave::WidePrefixMul)))
+}
 
 pub(super) fn quad(mask: Option<u32>, a: &str, b: &str) -> String {
     match mask {
@@ -11,6 +25,21 @@ pub(super) fn quad(mask: Option<u32>, a: &str, b: &str) -> String {
         None => format!(
             "vec4u(vec4u(quadBroadcast(({a}).x, 0u), quadBroadcast(({a}).x, 1u), quadBroadcast(({a}).x, 2u), quadBroadcast(({a}).x, 3u))[({b}).x & 3u])"
         ),
+    }
+}
+
+pub(super) fn identity(op: Wave) -> &'static str {
+    use Wave::*;
+    match op {
+        WideMul | WidePrefixMul => "vec2u(1u, 0u)",
+        All | Equal | EqualFloat | And | Min => "0xffffffffu",
+        Mul | PrefixMul => "1u",
+        FloatMul | FloatPrefixMul => "0x3f800000u",
+        SignedMin => "0x7fffffffu",
+        SignedMax => "0x80000000u",
+        FloatMin => "0x7f800000u",
+        FloatMax => "0xff800000u",
+        _ => "0u",
     }
 }
 
@@ -84,16 +113,7 @@ pub(super) fn emit(op: Wave, a: &str, b: &str, active: Option<&str>) -> String {
                 SignedMin | SignedMax => "i32",
                 _ => "u32",
             };
-            let neutral = match op {
-                Mul | PrefixMul => "1u",
-                FloatMul | FloatPrefixMul => "0x3f800000u",
-                And | Min => "0xffffffffu",
-                SignedMin => "0x7fffffffu",
-                SignedMax => "0x80000000u",
-                FloatMin => "0x7f800000u",
-                FloatMax => "0xff800000u",
-                _ => "0u",
-            };
+            let neutral = identity(op);
             format!(
                 "bitcast<u32>({builtin}(bitcast<{ty}>(select({neutral}, {bits}, {coverage} != 0u))))"
             )

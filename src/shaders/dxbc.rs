@@ -1630,6 +1630,16 @@ impl Shader {
         self.program.pixel_waves
     }
 
+    // Neighbor invocations are reconstructed from interpolants. They cannot
+    // observe early depth or another invocation's UAV return values.
+    pub(crate) fn supports_software_pixel_waves(&self) -> bool {
+        !self.requires_unordered_access()
+            && !self.program.force_early_depth_stencil
+            && !self.sample_frequency()
+            && !self.reads_inner_coverage()
+            && self.program.subroutines.is_empty()
+    }
+
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
         self.software_fragment_source_with_arena(PixelBufferArena::Direct, 0)
     }
@@ -1654,10 +1664,10 @@ impl Shader {
                 "software fragment lowering requires a pixel shader",
             ));
         }
-        if self.uses_pixel_waves() {
+        if self.uses_pixel_waves() && !self.supports_software_pixel_waves() {
             return Err(ShaderError::unsupported(
                 0,
-                "pixel waves require native fragment execution",
+                "pixel wave requires native fragment execution",
             ));
         }
         Ok(wgsl::emit_software_fragment(
@@ -1689,12 +1699,12 @@ impl Shader {
     }
 
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {
-        self.program.pixel_needs_quad
+        self.program.pixel_needs_quad || self.uses_pixel_waves()
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn requires_software_quad(&self, native_quads: bool) -> bool {
-        (self.program.pixel_quad_reads && !native_quads)
+        ((self.program.pixel_quad_reads || self.uses_pixel_waves()) && !native_quads)
             || (!self.program.subroutines.is_empty() && self.software_fragment_needs_quad())
     }
 
@@ -1721,6 +1731,7 @@ impl Shader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_fragment_needs_coverage(&self) -> bool {
         self.program.input_coverage
+            || self.uses_pixel_waves()
             || self.program.input_inner_coverage
             || self
                 .program

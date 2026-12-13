@@ -21,6 +21,7 @@ pub(crate) struct TextureClear {
 enum Write {
     Pattern(Pattern),
     Multisample(Image, [f32; 4]),
+    Integer(Image, [u32; 4]),
     Depth(Option<f32>, Option<u8>),
 }
 
@@ -88,11 +89,15 @@ impl CommandList {
                         }
                         TextureAspect::Stencil => Write::Depth(None, Some(value[1] as u8)),
                         TextureAspect::Color if texture.sample_count() > 1 => {
-                            // Integer multisample render targets are not supported.
-                            if matches!(pixel,PixelFormat::Typed(f) if f.is_integer()) {
-                                return Err(Error::UNSUPPORTED);
+                            let view = target.view_image(pixel)?;
+                            if let PixelFormat::Typed(f) = pixel
+                                && f.is_integer()
+                            {
+                                let layout = f.buffer_view().ok_or(Error::UNSUPPORTED)?;
+                                Write::Integer(view, layout.integer_clear_channels(value))
+                            } else {
+                                Write::Multisample(view, value.map(f32::from_bits))
                             }
-                            Write::Multisample(target.view_image(pixel)?, value.map(f32::from_bits))
                         }
                         TextureAspect::Color => {
                             let pattern = if matches!(pixel, PixelFormat::Compressed(_)) {
@@ -131,7 +136,9 @@ impl TextureFill {
         positions: Option<&SamplePositions>,
         predicated: bool,
     ) -> Result<()> {
-        if !renderer.supports_pattern_clear() {
+        if !renderer.supports_pattern_clear()
+            || matches!(self.write, Write::Integer(..)) && !renderer.supports_integer_target_clear()
+        {
             return Err(Error::UNSUPPORTED);
         }
         states.access(
@@ -165,6 +172,9 @@ impl TextureFill {
                 } else {
                     renderer.clear_depth_stencil_rects(image, *depth, *stencil, rects)?;
                 }
+            }
+            Write::Integer(target, value) => {
+                renderer.clear_integer_target(target, *value, rects, predicate)?
             }
             Write::Multisample(target, color) => {
                 if let Some(test) = predicate {

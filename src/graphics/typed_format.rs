@@ -87,6 +87,20 @@ impl BufferTexel {
         }
     }
 
+    // D3D12_CLEAR_DATA retains each channel's low bits. Extend signed
+    // channels back to 32 bits before hardware or software raster clamping.
+    pub(crate) fn integer_clear_channels(self, channels: [u32; 4]) -> [u32; 4] {
+        if self.encoding == BufferEncoding::PackedUint {
+            return std::array::from_fn(|i| channels[i] & if i == 3 { 3 } else { 1023 });
+        }
+        let shift = 32 - self.lane_bytes * 8;
+        if self.component == ComponentType::Sint {
+            channels.map(|v| ((v << shift) as i32 >> shift) as u32)
+        } else {
+            channels.map(|v| v & (u32::MAX >> shift))
+        }
+    }
+
     pub(crate) fn clear_pattern(self, values: [u32; 4], convert_float: bool) -> ([u32; 4], usize) {
         let values = if self.encoding == BufferEncoding::BgraUnorm {
             [

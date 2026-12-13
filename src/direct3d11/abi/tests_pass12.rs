@@ -31,6 +31,9 @@ impl Renderer for Gpu {
             .push((operation.target.id(), operation.color.unwrap()));
         Ok(())
     }
+    fn supports_pattern_clear(&self) -> bool {
+        true
+    }
     fn supports_integer_target_clear(&self) -> bool {
         true
     }
@@ -1005,5 +1008,30 @@ fn bound_integer_clears_retain_channels_above_float_precision() {
             f.submit(list).unwrap();
             assert_eq!(f.gpu.integers, [(samples, words)]);
         }
+    }
+}
+
+#[test]
+fn integer_clear_data_truncates_then_sign_extends_narrow_target_channels() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let list = bound_list(&mut f, 0);
+        let target = f.texture(32, 4, 1, 4);
+        let view = f.descriptor(target, 2);
+        let views = f.ptr(384, view);
+        let words = [0x17f, 0x180, 0x100, 0x1ff];
+        let values = f.words(416, &words);
+        f.call(list, 46, &[1, views, 0, 0]).unwrap();
+        f.call(list, 95, &[1, values, 0, 0]).unwrap();
+        let packed = f.texture(25, 4, 1, 0x400);
+        let desc = f.ptr(448, packed);
+        f.words(448 + f.width, &[0, 1025, 2048, 0xffff, 4, 0]);
+        f.ptr(448 + f.width + 24, 0);
+        f.call(list, 96, &[1, desc]).unwrap();
+        f.submit(list).unwrap();
+        assert_eq!(
+            f.gpu.integers,
+            [(4, [127, 0xffff_ff80, 0, u32::MAX]), (4, [1, 0, 1023, 0])]
+        );
     }
 }

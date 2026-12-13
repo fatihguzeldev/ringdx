@@ -198,11 +198,9 @@ fn integer(
     rects: &[Rect],
     predicate: Option<&Predicate>,
 ) -> Result<()> {
+    let layout = t.buffer_view().ok_or(Error::UNSUPPORTED)?;
     if let Some(target) = view.buffer() {
-        let (pattern, count) = t
-            .buffer_view()
-            .ok_or(Error::UNSUPPORTED)?
-            .clear_pattern(value, false);
+        let (pattern, count) = layout.clear_pattern(value, false);
         let output = target.output();
         let rect = rects.first().copied().unwrap_or_else(|| image.bounds());
         let at = |x| output.offset + x * t.bytes_per_pixel();
@@ -213,7 +211,12 @@ fn integer(
             predicate,
         )?;
     } else {
-        renderer.clear_integer_target(image, value, rects, predicate)?;
+        renderer.clear_integer_target(
+            image,
+            layout.integer_clear_channels(value),
+            rects,
+            predicate,
+        )?;
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ pub struct ImageSource(Rc<Storage>);
 struct Storage {
     device: Device,
     info: WicDescription,
+    alpha_override: Option<AlphaMode>,
     source: Option<Rc<dyn WicSource>>,
     loading: ImageLoading,
     cache: RefCell<Cache>,
@@ -69,6 +70,7 @@ impl Device {
         let mut storage = Storage {
             device: self.clone(),
             info,
+            alpha_override: alpha,
             source: Some(source),
             loading,
             cache: RefCell::new(Cache {
@@ -135,7 +137,7 @@ impl Storage {
         let current = generation == cache.generation;
         if !current {
             let mut info = source.description()?;
-            info.alpha = self.info.alpha;
+            info.alpha = self.alpha_override.unwrap_or(info.alpha);
             if info != self.info {
                 return Err(Error::WRONG_STATE);
             }
@@ -287,6 +289,7 @@ mod tests {
     struct Decoder {
         reads: RefCell<Vec<Area>>,
         generation: Cell<u64>,
+        straight: Cell<bool>,
         invalidate: Cell<Option<usize>>,
     }
     impl WicSource for Decoder {
@@ -297,7 +300,11 @@ mod tests {
             Ok(WicDescription {
                 size: [65536, 65536],
                 format: PixelFormat::A8Unorm,
-                alpha: AlphaMode::Premultiplied,
+                alpha: if self.straight.get() {
+                    AlphaMode::Straight
+                } else {
+                    AlphaMode::Premultiplied
+                },
             })
         }
         fn copy_pixels(&self, area: Area, pitch: u32, data: &mut [u8]) -> Result<()> {
@@ -344,6 +351,24 @@ mod tests {
         assert_ne!(part.bitmap.storage_id(), queued.bitmap.storage_id());
         image.trim_cache(None).unwrap();
         assert!(image.0.cache.borrow().tiles.is_empty());
+    }
+    #[test]
+    fn changed_inherited_alpha_rejects_pixels_unless_the_caller_overrode_it() {
+        let (_, d, _) = setup();
+        let source = Rc::new(Decoder::default());
+        let create = |mode| {
+            d.create_image_source_from_wic(source.clone(), ImageLoading::OnDemand, mode)
+                .unwrap()
+        };
+        let inherited = create(None);
+        let explicit = create(Some(AlphaMode::Premultiplied));
+        source.generation.set(1);
+        source.straight.set(true);
+        let area = Some([0, 0, 1, 1]);
+        assert_eq!(inherited.ensure_cached(area), Err(Error::WRONG_STATE));
+        assert!(source.reads.borrow().is_empty());
+        explicit.ensure_cached(area).unwrap();
+        assert_eq!(source.reads.borrow().len(), 1);
     }
     #[test]
     fn stale_multi_rectangle_decode_keeps_the_last_complete_generation() {

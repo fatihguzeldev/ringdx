@@ -11,6 +11,10 @@ use crate::{
 #[derive(Default)]
 struct Gpu(usize, Vec<Vec<BufferMemory>>);
 impl Renderer for Gpu {
+    fn sampled_atlas_extent(&self) -> u32 {
+        64
+    }
+
     fn modern_texture_support(
         &self,
         format: PixelFormat,
@@ -921,6 +925,67 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         .unwrap();
     assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
     assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
+}
+
+#[test]
+fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
+    use crate::shaders::dxbc::{BindingRange, RegisterLink};
+    let device = device(&Gpu::default());
+    let (code, registers) = RegisterLink::layered()
+        .shader(
+            include_bytes!("../../../../../tests/support/dxil/large_textures.cs.dxil"),
+            &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            },
+        )
+        .unwrap();
+    let table = device
+        .compile_compute(&code, registers.binding_model())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let count = device.limits().texture_array_layers + 1;
+    let heap = Heap::new(false, count, None).unwrap();
+    table.link(Link {
+        table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+        offset: 0,
+        file: File::Srv,
+        slot: 0,
+        projection: Some(Projection::Layers {
+            count,
+            dimension: TextureDimension::D2,
+        }),
+        array: None,
+    });
+    for edge in [1, 8] {
+        let _images: Vec<_> = (0..count)
+            .map(|i| {
+                let tex = device
+                    .create_texture_2d(
+                        [edge; 2],
+                        PixelFormat::Abgr8888,
+                        1,
+                        0,
+                        ResourceState::COMMON,
+                    )
+                    .unwrap();
+                heap.write(i, Rc::new(Descriptor::texture(&tex, false).unwrap()))
+                    .unwrap();
+                tex
+            })
+            .collect();
+        let snapshot = ShaderTable::snapshot(&table);
+        if edge == 1 {
+            let rows = snapshot.unwrap();
+            assert_eq!(
+                rows.textures[1].as_ref().unwrap().depth_or_array_layers,
+                count
+            );
+        } else {
+            assert!(matches!(snapshot, Err(Error::UNSUPPORTED)));
+        }
+    }
 }
 
 fn sampled_root(textures: u32, samplers: u32) -> Rc<super::super::Signature> {

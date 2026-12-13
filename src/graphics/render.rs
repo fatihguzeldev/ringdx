@@ -1169,6 +1169,11 @@ pub trait Renderer {
     fn supports_d3d11_compute_limits(&self) -> bool {
         false
     }
+    /// Maximum square atlas edge for virtual sampled views. A zero value
+    /// restricts packed views to the native texture array layer count.
+    fn sampled_atlas_extent(&self) -> u32 {
+        0
+    }
     fn supports_d3d11_resource_limits(&self) -> bool {
         false
     }

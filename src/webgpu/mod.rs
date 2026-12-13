@@ -1175,12 +1175,24 @@ impl Render for Renderer {
             && self.read_write_storage_textures
     }
 
+    fn sampled_atlas_extent(&self) -> u32 {
+        use crate::shaders::dxbc::{SAMPLED_ATLAS_ROWS_BINDING, SAMPLED_ATLAS_ROWS_WIDTH};
+        let edge = self.limits.max_texture_dimension_2d;
+        if edge >= SAMPLED_ATLAS_ROWS_WIDTH
+            && self.limits.max_sampled_textures_per_shader_stage >= 2
+            && self.limits.max_bindings_per_bind_group > SAMPLED_ATLAS_ROWS_BINDING
+        {
+            edge
+        } else {
+            0
+        }
+    }
+
     fn supports_d3d11_resource_limits(&self) -> bool {
-        use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING;
         self.supports_shader_buffer_views()
             && self.limits.max_texture_dimension_1d >= 16_384
             && self.limits.max_bind_groups >= 4
-            && self.limits.max_bindings_per_bind_group > SAMPLED_ATLAS_ROWS_BINDING
+            && self.sampled_atlas_extent() != 0
             && self.limits.max_storage_buffers_per_shader_stage >= 10
             && self.limits.max_storage_textures_per_shader_stage >= 8
             && self.limits.max_samplers_per_shader_stage >= 16

@@ -56,8 +56,13 @@ impl ShaderTable {
             .ok_or(Error::INVALID_ARGUMENT)
     }
 
-    pub(in crate::direct3d::d3d12) fn layer_limit(&self) -> u32 {
-        self.0.device.texture_array_layers()
+    pub(in crate::direct3d::d3d12) fn layer_limit(&self, texture: &Texture, mip: u32) -> u32 {
+        let [w, h, _] = texture.layout().extent(mip);
+        let block = texture.format().block_extent();
+        self.0.device.sampled_layer_limit(
+            [w.next_multiple_of(block), h.next_multiple_of(block)],
+            texture.sample_count(),
+        )
     }
 
     pub(in crate::direct3d::d3d12) fn bind_texture_layers(

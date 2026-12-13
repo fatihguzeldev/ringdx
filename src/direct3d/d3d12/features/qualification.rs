@@ -7,6 +7,7 @@ use crate::graphics::{
 
 pub(in crate::direct3d::d3d12) struct Capabilities {
     pub limits: DeviceLimits,
+    pub sampled_atlas_extent: u32,
     pub raster: RasterCapabilities,
     pub vertex_streams: u32,
     pub qualification: Qualification,
@@ -119,6 +120,7 @@ impl Capabilities {
         let depth_views = renderer.supports_depth_shader_views();
         let mut caps = Self {
             limits,
+            sampled_atlas_extent: renderer.sampled_atlas_extent(),
             raster,
             vertex_streams,
             formats,

@@ -76,6 +76,18 @@ fn is_tiled(view: &TextureView) -> bool {
     tiled_layers(view).next().is_some()
 }
 
+fn exceeds_array_limit(view: &TextureView, layers: u32) -> bool {
+    let depth = view.depth_or_array_layers;
+    match view.dimension {
+        TextureDimension::D3 => false,
+        TextureDimension::D2MsArray => view
+            .levels
+            .first()
+            .is_some_and(|first| depth > layers / first.sample_count()),
+        _ => depth > layers,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::webgpu) struct Mode {
     enabled: bool,
@@ -150,10 +162,14 @@ impl Mode {
         combined: bool,
         force_virtual: bool,
     ) -> Self {
-        let sparse = declarations
-            .iter()
-            .any(|&binding| view(binding).is_some_and(is_tiled));
+        let mut sparse = false;
+        let mut oversized = false;
+        for texture in declarations.iter().copied().filter_map(&view) {
+            sparse = sparse || is_tiled(texture);
+            oversized = oversized || exceeds_array_limit(texture, limits.max_texture_array_layers);
+        }
         let enabled = sparse
+            || oversized
             || force_virtual
             || if combined {
                 declarations.len() as u32 > limits.max_sampled_textures_per_shader_stage
@@ -173,9 +189,10 @@ impl Mode {
             .iter()
             .filter_map(|&binding| {
                 let view = view(binding)?;
-                // Reserved views always need atlas lookup. Exclude them
-                // before sorting so comparisons never scan array layers.
-                if sparse && is_tiled(view) {
+                // Only rank candidates that can actually be bound natively.
+                if sparse && is_tiled(view)
+                    || oversized && exceeds_array_limit(view, limits.max_texture_array_layers)
+                {
                     return None;
                 }
                 let mip = view.levels.first()?;

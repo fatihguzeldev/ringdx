@@ -57,7 +57,7 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_9,
+            Self::Device(_) => Interface::Device12_10,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
             Self::Texture(_) | Self::Buffer(_) | Self::Feedback(_) => Interface::Resource12_2,
@@ -167,7 +167,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_9.derives(interface) {
+        if !Interface::Device12_10.derives(interface) {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
@@ -349,6 +349,7 @@ impl Process {
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        use resource::Creation::*;
         match slot {
             7 => Ok(d.node_count().into()),
             // The shader-cache capability mask is empty on this host.
@@ -379,10 +380,12 @@ impl Process {
             14 | 15 | 17..=24 | 71 => self.descriptors12(host, d, slot, args),
             25 | 56 | 68 => heap::allocation(host, slot, args),
             26 => heap::custom(host, args),
-            27 => self.committed_resource(host, &d, args, false),
+            27 => self.committed_resource(host, &d, args, Legacy),
             28 => self.create_heap12(host, d, args),
-            29 | 70 => self.placed_resource12(host, &d, args, slot == 70),
-            30 => self.create_reserved12(host, &d, args),
+            29 | 70 => {
+                self.placed_resource12(host, &d, args, if slot == 70 { Extended } else { Legacy })
+            }
+            30 => self.create_reserved12(host, &d, args, Legacy),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
                     return Err(Error::UNSUPPORTED);
@@ -426,7 +429,7 @@ impl Process {
                 Arguments::new(&[
                     args[0], args[1], args[2], args[3], args[4], args[6], args[7],
                 ]),
-                slot == 69,
+                if slot == 69 { Extended } else { Legacy },
             ),
             54 if args[1] == 0 => {
                 self.create_heap12(host, d, Arguments::new(&[args[0], args[2], args[3]]))
@@ -435,6 +438,30 @@ impl Process {
                 host,
                 &d,
                 Arguments::new(&[args[0], args[1], args[2], args[4], args[5]]),
+                Legacy,
+            ),
+            // Protected sessions and relaxed format casting have independent capabilities.
+            76 if args[5] == 0 && args.u32(6) == 0 => self.committed_resource(
+                host,
+                &d,
+                Arguments::new(&[
+                    args[0], args[1], args[2], args[3], args[4], args[8], args[9],
+                ]),
+                Enhanced,
+            ),
+            77 if args.u32(5) == 0 => self.placed_resource12(
+                host,
+                &d,
+                Arguments::new(&[
+                    args[0], args[1], args[2], args[3], args[4], args[7], args[8],
+                ]),
+                Enhanced,
+            ),
+            78 if args[3] == 0 && args.u32(4) == 0 => self.create_reserved12(
+                host,
+                &d,
+                Arguments::new(&[args[0], args[1], args[2], args[6], args[7]]),
+                Enhanced,
             ),
             58 => {
                 d.remove();

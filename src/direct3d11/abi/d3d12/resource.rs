@@ -168,16 +168,50 @@ pub(super) fn validate_clear(host: &impl Host, desc: &[u8], address: u64) -> Res
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Creation {
+    Legacy,
+    Extended,
+    Enhanced,
+}
+
+impl Creation {
+    pub(super) fn state(self, raw: u32, kind: HeapType) -> ResourceState {
+        if self != Self::Enhanced {
+            return ResourceState(raw);
+        }
+        match kind {
+            HeapType::Default => ResourceState::COMMON,
+            HeapType::Upload => ResourceState::GENERIC_READ,
+            HeapType::Readback => ResourceState::COPY_DEST,
+        }
+    }
+
+    // Install the layout on every new plane before any guest reference or
+    // validation-only success is published. Buffers have no texture layout.
+    pub(super) fn initialize(self, raw: u32, object: &Object) -> Result<()> {
+        if self == Self::Enhanced {
+            match object {
+                Object::Buffer(_) if raw == api::enhanced::UNDEFINED => (),
+                Object::Texture(t) => t.initial_layout(raw)?,
+                Object::Feedback(m) => m.initial_layout(raw)?,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Process {
     pub(super) fn committed_resource(
         &mut self,
         host: &mut impl Host,
         device: &api::Device,
         a: Arguments<'_>,
-        extended: bool,
+        creation: Creation,
     ) -> Result<u64> {
         let heap = memory::read::<20>(host, a[0])?;
-        let desc = read_desc(host, a[2], extended)?;
+        let desc = read_desc(host, a[2], creation != Creation::Legacy)?;
         let map = feedback(&desc)?;
         let at = |offset| memory::at_u32(&desc, offset);
         let kind = heap::properties(&heap)?;
@@ -190,7 +224,7 @@ impl Process {
         if at(20) != 0 || at(16) == 0 || at(24) == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let initial = ResourceState(a.u32(3));
+        let initial = creation.state(a.u32(3), kind);
         if a[6] != 0 {
             memory::validate_output(host, a[6], memory::pointer_bytes(host))?;
         }
@@ -220,6 +254,7 @@ impl Process {
                 _ => return Err(Error::UNSUPPORTED),
             }
         };
+        creation.initialize(a.u32(3), &obj)?;
         self.publish12(host, a[5], a[6], obj)
     }
 

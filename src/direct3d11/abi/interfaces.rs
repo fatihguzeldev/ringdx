@@ -207,6 +207,7 @@ interfaces! {
     Device12_7 = ("ID3D12Device7", 0x5c014b53_68a1_4b9b_8bd1_dd6046b9358b, 68, Device12_6),
     Device12_8 = ("ID3D12Device8", 0x9218e6bb_f944_4f7e_a75c_b1b2c7b701f3, 73, Device12_7),
     Device12_9 = ("ID3D12Device9", 0x4c80e962_f032_4f60_bc9e_ebc2cfa1d83c, 76, Device12_8),
+    Device12_10 = ("ID3D12Device10", 0x517f8718_aa66_49f9_b02b_a7ab89c06031, 79, Device12_9),
     CommandQueue12 = ("ID3D12CommandQueue", 0x0ec870a6_5d7e_4c22_8cfc_5baae07616ed, 19, Pageable12),
     Fence12 = ("ID3D12Fence", 0x0a753dcf_c4d8_4b91_adf6_be5a60d95a76, 11, Pageable12),
     Fence12_1 = ("ID3D12Fence1", 0x433685fe_e22b_4ca0_a8db_b5b4f4dd0e4a, 12, Fence12),

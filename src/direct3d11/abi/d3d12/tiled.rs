@@ -18,6 +18,7 @@ impl Process {
         host: &mut impl Host,
         device: &api::Device,
         a: Arguments<'_>,
+        creation: resource::Creation,
     ) -> Result<u64> {
         if !Interface::Resource12_2.derives(memory::iid(host, a[3])?) {
             return Err(NO_INTERFACE);
@@ -33,7 +34,7 @@ impl Process {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let initial = api::ResourceState(a.u32(1));
+        let initial = creation.state(a.u32(1), api::HeapType::Default);
         let layout = resource::layout(&desc);
         device.validate_reserved_resource(layout, at(48), at(36))?;
         let object = match at(0) {
@@ -52,6 +53,7 @@ impl Process {
             3 | 4 if at(44) == 3 => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
+        creation.initialize(a.u32(1), &object)?;
         self.publish12(host, a[3], a[4], object)
     }
 

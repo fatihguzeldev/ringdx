@@ -311,7 +311,7 @@ impl Process {
         h: &mut impl Host,
         d: &api::Device,
         a: Arguments<'_>,
-        extended: bool,
+        creation: resource::Creation,
     ) -> Result<u64> {
         let Object::Heap(heap) = self.explicit_object(h, a[0], Interface::Heap12)? else {
             return Err(Error::INVALID_ARGUMENT);
@@ -319,7 +319,7 @@ impl Process {
         if !heap.device.same_object(d) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let desc = resource::read_desc(h, a[2], extended)?;
+        let desc = resource::read_desc(h, a[2], creation != resource::Creation::Legacy)?;
         let at = |i| memory::at_u32(&desc, i);
         let (bytes, alignment) = size(&desc).ok_or(Error::INVALID_ARGUMENT)?;
         if !Interface::Resource12_2.derives(memory::iid(h, a[5])?) {
@@ -328,7 +328,11 @@ impl Process {
         if a[6] != 0 {
             memory::validate_output(h, a[6], memory::pointer_bytes(h))?;
         }
-        let initial = api::ResourceState(a.u32(3));
+        let kind = match &heap.value.backing {
+            Backing::Buffers(heap) => heap.kind(),
+            Backing::Textures(_) => HeapType::Default,
+        };
+        let initial = creation.state(a.u32(3), kind);
         let view = match (&heap.value.backing, at(0)) {
             (Backing::Buffers(backing), 1) => {
                 let offset = u32::try_from(a[1]).map_err(|_| Error::INVALID_ARGUMENT)?;
@@ -364,6 +368,7 @@ impl Process {
             (Backing::Buffers(_), 2..=4) => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
+        creation.initialize(a.u32(3), &view)?;
         self.publish12(h, a[5], a[6], view)
     }
 }

@@ -189,7 +189,7 @@ impl Process {
                 1 => return objects.add_ref(id).map(u64::from).map_err(legacy),
                 2 => return objects.release(id).map(u64::from).map_err(legacy),
                 3 => {
-                    let iid = self.interop_iid(host, args[1], args[2], Interface::Device12_9)?;
+                    let iid = self.interop_iid(host, args[1], args[2], Interface::Device12_10)?;
                     let underlying = device.get_d3d12_device().map_err(legacy)?;
                     self.output(
                         host,

@@ -987,6 +987,15 @@ impl Interface {
                     ]
                 }
             }
+            Self::Device12_10 => {
+                const {
+                    &[
+                        h(11),                       // 76 CreateCommittedResource3
+                        h(10).with_wide_argument(2), // 77 CreatePlacedResource2
+                        h(9),                        // 78 CreateReservedResource2
+                    ]
+                }
+            }
             Self::CommandQueue12 => {
                 const {
                     &[

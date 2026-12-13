@@ -104,6 +104,45 @@ impl Class {
     }
 }
 
+impl Tracking {
+    fn initial_layout(&self, layout: u32) -> Result<()> {
+        // Newly allocated resources have no prior queue-specific access.
+        // Queue-specific layouts are legal, but restrict the first use.
+        let mask = layout_access(layout, QueueType::Direct)
+            .or_else(|| layout_access(layout, QueueType::Compute))
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if self.class.immutable() && layout != COMMON
+            || layout != UNDEFINED && mask & self.class.access_mask() == 0
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut usage = self.usage.get();
+        usage.layout = layout;
+        self.usage.set(usage);
+        Ok(())
+    }
+}
+
+impl super::super::Texture {
+    pub(crate) fn initial_layout(&self, layout: u32) -> Result<()> {
+        for plane in self.planes() {
+            for tracker in plane.trackers() {
+                tracker.initial_layout(layout)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl super::super::feedback::Map {
+    pub(crate) fn initial_layout(&self, layout: u32) -> Result<()> {
+        for tracker in self.states() {
+            tracker.initial_layout(layout)?;
+        }
+        Ok(())
+    }
+}
+
 impl Scope {
     fn compatible(self, kind: QueueType, mask: u32) -> bool {
         let (syncs, allowed) = match kind {

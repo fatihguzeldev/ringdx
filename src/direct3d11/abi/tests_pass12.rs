@@ -710,3 +710,69 @@ fn enhanced_barrier_batches_capture_inputs_and_preflight_before_any_clear() {
         assert_eq!(f.gpu.colors.len(), 1);
     }
 }
+
+#[test]
+fn device10_initial_layout_is_distinct_from_legacy_state_for_all_allocations() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let device = f.host.store(96, &Interface::Device12_10.iid());
+        let out = f.host.base + 64;
+        f.call(f.device, 0, &[device, out]).unwrap();
+        f.device = memory::pointer(&f.host, out).unwrap();
+        let props = f.words(160, &[1]);
+        let desc = f.words(
+            192,
+            &[3, 0, 0, 0, 4, 0, 4, 0x10001, 28, 1, 0, 0, 1, 0, 0, 0],
+        );
+        let riid = f.host.store(112, &Interface::Resource12.iid());
+        // Layout 2 means RENDER_TARGET, while legacy state 2 means INDEX_BUFFER.
+        let target = f.make(Interface::Resource12, 76, &[props, 0, desc, 2, 0, 0, 0, 0]);
+        let view = f.descriptor(target, 2);
+        let list = f.list();
+        let colors = f.ptr(320, view);
+        f.words(320 + f.width, &[2, 28, 0, 0, 0, 1f32.to_bits(), 1]);
+        f.call(list, 68, &[1, colors, 0, 0]).unwrap();
+        f.call(list, 69, &[]).unwrap();
+        f.submit(list).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+        assert_eq!(
+            f.call(f.device, 76, &[props, 0, desc, 4, 0, 0, 0, 0, riid, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            f.call(f.device, 76, &[props, 0, desc, 2, 0, 0, 1, 0, riid, 0]),
+            Err(Error::UNSUPPORTED)
+        );
+        let heap_desc = f.words(368, &[131072, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0]);
+        let heap = f.make(Interface::Heap12, 28, &[heap_desc]);
+        let undefined = u64::from(u32::MAX);
+        let buffer = f.words(
+            192,
+            &[1, 0, 0, 0, 65536, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0, 0, 0],
+        );
+        let mut args = vec![f.device, heap, 65536];
+        if f.width == 4 {
+            args.push(0);
+        }
+        args.extend([buffer, undefined, 0, 0, 0, riid, out]);
+        let frame = frame(&mut f.host, 800, &args, None);
+        let ret = ready(f.process.invoke_frame(&mut f.host, &mut f.gpu, 77, frame)).unwrap();
+        assert_eq!(ret.value, ReturnValue::HResult(0));
+        assert_eq!(
+            ret.x86_stack_argument_bytes,
+            if f.width == 4 { 44 } else { 0 }
+        );
+        assert_eq!(
+            f.call(f.device, 77, &[heap, 0, buffer, 0, 0, 0, 0, riid, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            f.call(f.device, 78, &[buffer, undefined, 0, 0, 0, 0, riid, 0]),
+            Ok(1)
+        );
+        assert_eq!(
+            f.call(f.device, 78, &[buffer, 0, 0, 0, 0, 0, riid, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}

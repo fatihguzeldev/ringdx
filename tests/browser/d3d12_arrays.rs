@@ -69,6 +69,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         // Keep the same 8-byte spacing across both layouts. The packed
         // R16G16 view must not expose the unused word in each pair.
         let packed = input == Uint && multiple;
+        let mapped = multiple && input != Raw;
         if packed {
             for pair in source.chunks_exact_mut(2) {
                 pair[0] |= pair[1] << 16;
@@ -283,7 +284,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 &[
                     format,
                     1,
-                    0x1688,
+                    if mapped { 0x1a81 } else { 0x1688 },
                     0,
                     element * step_elements,
                     0,
@@ -303,9 +304,13 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         if multiple {
             expected[16..18].copy_from_slice(&[11, 12]);
         }
-        if input == Uint {
-            // R,G,0,1 for each live view. Lane three selects a null SRV.
+        if input == Uint || mapped {
+            // Mapped views swap R/G and force alpha. A null view still
+            // returns zero in every lane, including the forced component.
             for lane in [0, 1, 2, 4, 5] {
+                if mapped {
+                    expected.swap(lane * 4, lane * 4 + 1);
+                }
                 expected[lane * 4 + 3] = 1;
             }
         }

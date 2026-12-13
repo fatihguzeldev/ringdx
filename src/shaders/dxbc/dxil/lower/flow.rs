@@ -1,4 +1,4 @@
-//! Reconstruct branches and loops with one conditional back edge.
+//! Reconstruct branches and loops with one back edge per header.
 //! SSA phi assignments belong to the incoming edge, before the join.
 use super::{Body, Record, Result, ShaderError, Value, Values, invalid};
 use std::collections::BTreeMap;
@@ -40,6 +40,13 @@ struct Phi {
     input: BTreeMap<usize, (usize, usize)>,
 }
 
+struct Loop {
+    header: usize,
+    latch: usize,
+    join: usize,
+    early: bool,
+}
+
 struct Graph {
     blocks: Vec<Block>,
     phis: Vec<Vec<Phi>>,
@@ -61,6 +68,7 @@ impl Graph {
         // so a definition in a sibling branch cannot escape without a phi.
         let mut scopes = vec![[u64::MAX; MAX_BLOCKS / 64]; count];
         scopes[0].fill(0);
+        let mut entering = true;
         let mut prefix = true;
         let mut phi_end = body.temps;
         body.waves = Some(Vec::new());
@@ -77,7 +85,15 @@ impl Graph {
             if id == count {
                 return Err(bad());
             }
-            scopes[id][id / 64] |= 1 << (id % 64);
+            // A routed region emits blocks in forward order. Reject a
+            // disconnected block before it can be mistaken for a valid path.
+            if entering {
+                if scopes[id][id / 64] & (1 << (id % 64)) != 0 {
+                    return Err(bad());
+                }
+                scopes[id][id / 64] |= 1 << (id % 64);
+                entering = false;
+            }
             let allowed = |index| visible(&blocks, &scopes[id], index);
             let exit = match (r.code, r.args.as_slice()) {
                 (19, _) if id != 0 => return Err(bad()),
@@ -204,6 +220,7 @@ impl Graph {
                 visited: false,
                 waves: body.waves.replace(Vec::new()).unwrap(),
             });
+            entering = true;
             prefix = true;
             phi_end = body.temps;
         }
@@ -224,26 +241,31 @@ impl Graph {
             a
         }
         for id in (0..count - 1).rev() {
-            let join = match blocks[id].exit {
-                Exit::Jump(to) => to,
-                Exit::Branch(_, a, b) if a.min(b) <= id => {
-                    // The header must dominate this latch. Early exits can
-                    // bypass it but must eventually rejoin the forward path.
-                    let header = a.min(b);
-                    if header == 0
-                        || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0
-                        || blocks[header].latch.replace(id).is_some()
-                    {
-                        return Err(invalid(body.at));
-                    }
-                    a.max(b)
+            let back = match blocks[id].exit {
+                // For an unconditional latch the next block is only a
+                // postdominator candidate. An actual exit must precede it.
+                Exit::Jump(to) if to <= id => Some((to, id + 1)),
+                Exit::Branch(_, a, b) if a.min(b) <= id => Some((a.min(b), a.max(b))),
+                _ => None,
+            };
+            let join = if let Some((header, after)) = back {
+                if header == 0
+                    || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0
+                    || blocks[header].latch.replace(id).is_some()
+                {
+                    return Err(invalid(body.at));
                 }
-                Exit::Branch(_, a, b) if a > id && b > id => common(&blocks, a, b),
-                Exit::Switch(ref switch) => switch
-                    .targets
-                    .keys()
-                    .fold(switch.default, |a, &b| common(&blocks, a, b)),
-                _ => 0,
+                after
+            } else {
+                match blocks[id].exit {
+                    Exit::Jump(to) => to,
+                    Exit::Branch(_, a, b) => common(&blocks, a, b),
+                    Exit::Switch(ref switch) => switch
+                        .targets
+                        .keys()
+                        .fold(switch.default, |a, &b| common(&blocks, a, b)),
+                    Exit::Return => 0,
+                }
             };
             if join <= id || join >= count {
                 return Err(ShaderError::unsupported(
@@ -382,6 +404,50 @@ impl Graph {
         self.edge(body, values, latch, yes.max(no))
     }
 
+    fn take_loop(&mut self, header: usize, stop: usize, at: usize) -> Result<Option<Loop>> {
+        let Some(latch) = self.blocks[header].latch.take() else {
+            return Ok(None);
+        };
+        if latch >= stop || self.blocks[latch].join > stop {
+            return Err(invalid(at));
+        }
+        let early = self.blocks[header..latch].iter().any(|b| b.join > latch);
+        if !early && matches!(self.blocks[latch].exit, Exit::Jump(_)) {
+            return Err(invalid(at));
+        }
+        let mut join = header;
+        while join <= latch {
+            join = self.blocks[join].join;
+        }
+        if join > stop {
+            return Err(invalid(at));
+        }
+        Ok(Some(Loop {
+            header,
+            latch,
+            join,
+            early,
+        }))
+    }
+
+    fn emit_loop(
+        &mut self,
+        body: &mut Body,
+        values: &Values,
+        plan: Loop,
+        arms: &mut Vec<(Value, bool)>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 {
+            return Err(ShaderError::unsupported(body.at, "DXIL loop depth"));
+        }
+        if plan.early {
+            self.loop_exits(body, values, plan, arms, depth)
+        } else {
+            self.loop_region(body, values, plan.header, plan.latch, arms, depth)
+        }
+    }
+
     fn region(
         &mut self,
         body: &mut Body,
@@ -398,26 +464,9 @@ impl Graph {
             if id >= stop || self.blocks[id].join > stop {
                 return Err(invalid(body.at));
             }
-            if let Some(latch) = self.blocks[id].latch.take() {
-                if latch >= stop || self.blocks[latch].join > stop {
-                    return Err(invalid(body.at));
-                }
-                if self.blocks[id..latch].iter().any(|b| b.join > latch) {
-                    // Follow the postdominator chain to the first common
-                    // destination outside the loop (including all breaks).
-                    let mut join = id;
-                    while join <= latch {
-                        join = self.blocks[join].join;
-                    }
-                    if join > stop {
-                        return Err(invalid(body.at));
-                    }
-                    self.loop_exits(body, values, id..=latch, join, arms)?;
-                    id = join;
-                } else {
-                    self.loop_region(body, values, id, latch, arms, depth)?;
-                    id = self.blocks[latch].join;
-                }
+            if let Some(plan) = self.take_loop(id, stop, body.at)? {
+                id = plan.join;
+                self.emit_loop(body, values, plan, arms, depth)?;
                 continue;
             }
             let join = self.blocks[id].join;
@@ -483,6 +532,44 @@ mod tests {
         )
         .validate(&module)
         .unwrap();
+    }
+
+    #[test]
+    fn early_break_before_unconditional_back_edge() {
+        validate(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/sentinel.cs.dxil"
+        )));
+    }
+
+    #[test]
+    fn latch_cannot_jump_back_into_the_entry_block() {
+        use crate::shaders::dxbc::{
+            container::Parts,
+            dxil::{decode, lower},
+        };
+        let parts = Parts::parse(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/sentinel.cs.dxil"
+        )))
+        .unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let latch = records
+            .iter_mut()
+            .rev()
+            .find(|r| r.block == 12 && r.code == 11 && r.args == [1])
+            .unwrap();
+        latch.args[0] = 0;
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+    }
+
+    #[test]
+    fn early_break_in_nested_loops() {
+        validate(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/nested_exit.cs.dxil"
+        )));
     }
 
     #[test]

@@ -99,7 +99,12 @@ impl Barriers {
             fence.validate(&mut states.fences, lane)?;
         }
         for (resource, barrier) in &self.entries {
-            states.enhanced(resource.as_ref().map(Resource::tracking), *barrier, lane)?;
+            let tracking = resource.as_ref().map(Resource::tracking);
+            let barrier = match &self.fence {
+                Some(op) => op.apply(&mut states.fences, tracking, *barrier)?,
+                None => *barrier,
+            };
+            states.enhanced(tracking, barrier, lane)?;
             if let Some(Resource::Color(color)) = resource {
                 if barrier.discard {
                     states.discard_depth(color)?;
@@ -116,9 +121,6 @@ impl CommandList {
     fn fence_barrier(&mut self, mut batch: Barriers, op: Operation) -> Result<()> {
         if self.kind() == QueueType::Bundle {
             return Err(Error::INVALID_ARGUMENT);
-        }
-        for (_, barrier) in &mut batch.entries {
-            op.prepare(barrier);
         }
         batch.fence = Some(op);
         self.barrier_groups(batch);
@@ -167,6 +169,10 @@ impl CommandList {
                     {
                         return Err(Error::INVALID_ARGUMENT);
                     }
+                    let barrier = batch
+                        .fence
+                        .as_ref()
+                        .map_or(*barrier, |op| op.prepare(*barrier));
                     barrier.validate(self.kind(), resource.as_ref().map(Resource::tracking))
                 })
                 .map(|_| Command::Enhanced(batch)),

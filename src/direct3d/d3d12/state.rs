@@ -232,6 +232,10 @@ impl Tracking {
         }
     }
 
+    pub(super) fn subresource_key(&self) -> *const () {
+        Rc::as_ptr(&self.usage).cast()
+    }
+
     pub(super) fn same_subresource(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.usage, &other.usage)
     }

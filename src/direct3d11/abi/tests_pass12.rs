@@ -814,3 +814,64 @@ fn fence_barriers_keep_wide_values_and_retain_the_fence_after_release() {
         assert_eq!(f.call(external, 8, &[]), Ok(high));
     }
 }
+
+#[test]
+fn fence_barrier_split_keeps_old_access_and_transitions_layout_once() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let local = f.make(Interface::Fence12_1, 36, &[0, 8]);
+        let external = f.make(Interface::Fence12_1, 36, &[0, 24]);
+        let tex = f.texture(28, 1, 1, 0);
+        let group = f.words(320, &[1, 1]);
+        let data = f.words(384, &[0, 64, 1 << 31, 8, 0, 2]);
+        f.ptr(328, data);
+        f.ptr(408, tex);
+        f.words(408 + f.width, &[0, 1, 0, 1, 0, 1, 0]);
+        let fences = f.ptr(480, local);
+        let values = f.host.store(496, &9u64.to_le_bytes());
+        let list = |f: &mut Fixture| {
+            let a = f.make(Interface::CommandAllocator12, 9, &[0]);
+            f.make(Interface::GraphicsCommandList12_11, 12, &[0, 0, a, 0])
+        };
+        for kind in 0..4 {
+            let cmd = list(&mut f);
+            f.words(384, &[0, 64, 1 << 31, 8, 0, 2]);
+            f.call(cmd, 80, &[1, group]).unwrap();
+            f.words(384, &[64, 0, 8, 128, 2, 6]);
+            f.call(cmd, 87, &[1, group, local, 9]).unwrap();
+            if kind == 0 {
+                f.words(384, &[1, 1, 128, 8, 6, 2]);
+                f.call(cmd, 87, &[1, group, local, 10]).unwrap();
+            } else {
+                f.words(
+                    384,
+                    &[
+                        0,
+                        16,
+                        if kind == 1 { 0 } else { 8 },
+                        128,
+                        u32::MAX,
+                        u32::MAX,
+                    ],
+                );
+                f.call(cmd, 86, &[1, group, 1, fences, values]).unwrap();
+                if kind == 2 {
+                    f.words(384, &[16, 64, 128, 8, 6, 2]);
+                    f.call(cmd, 86, &[1, group, 1, fences, values]).unwrap();
+                    f.words(384, &[64, 16, 8, 128, 2, 6]);
+                    f.call(cmd, 86, &[1, group, 1, fences, values]).unwrap();
+                }
+            }
+            f.words(384, &[1, 0, 128, 0x4000_0000, 6, 6]);
+            f.call(cmd, 87, &[1, group, external, 11]).unwrap();
+            if kind == 3 {
+                f.submit(cmd).unwrap();
+                assert_eq!(f.call(external, 8, &[]), Ok(11));
+            } else {
+                f.call(cmd, 9, &[]).unwrap();
+                assert_eq!(f.execute(&[cmd]), Err(Error::INVALID_ARGUMENT));
+                assert_eq!(f.call(external, 8, &[]), Ok(0));
+            }
+        }
+    }
+}

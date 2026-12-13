@@ -1,6 +1,10 @@
 //! Command-list scoped fences are logical dependencies. Values may be
 //! observed only by later commands on the same lane. External signals use
 //! the queue's GPU and mapped-readback completion marker.
+use super::super::{
+    enhanced::{Barrier, UNDEFINED},
+    state::Tracking,
+};
 use super::{Error, Result, Timeline};
 use crate::graphics::BlitCompletion;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
@@ -74,6 +78,7 @@ impl Local {
 pub(in crate::direct3d::d3d12) struct Pending {
     scoped: BTreeMap<*const RefCell<State>, (Local, u64)>,
     external: Vec<(Timeline, u64)>,
+    edges: BTreeMap<*const (), Edge>,
 }
 
 impl Pending {
@@ -117,20 +122,74 @@ pub(in crate::direct3d::d3d12) enum Operation {
     Wait(Vec<(Local, u64)>),
 }
 
+// Only transitions in one execution group can race one another. A split
+// retains the original access masks until its completing wait.
+#[derive(Default)]
+struct Edge {
+    transition: Option<bool>,
+    split: Option<(Local, [u32; 2])>,
+}
+
 impl Operation {
-    // A scoped fence can separate cache work from its dependent sync.
-    // The ordered backend completes this work at the initiating barrier.
-    pub(in crate::direct3d::d3d12) fn prepare(&self, b: &mut super::super::enhanced::Barrier) {
+    pub(in crate::direct3d::d3d12) fn prepare(&self, mut b: Barrier) -> Barrier {
         const GLOBAL: u32 = 0x4000_0000;
         match self {
-            Self::External(..) => b.after.access &= !GLOBAL,
-            Self::Signal(..) if b.after.sync == 0 => b.after.sync = 1,
-            Self::Wait(..) if b.before.sync == 0 => {
-                b.before.sync = 1;
+            Self::External(..) if b.after.access & GLOBAL != 0 => {
+                b.after.access &= !GLOBAL;
+                // GLOBAL without an in-list consumer is a completion flush.
+                if b.after.sync == 0 && b.after.access == 0 {
+                    b.after.access = 1 << 31;
+                }
             }
+            Self::Signal(..) if b.after.sync == 0 => b.after.sync = 1,
+            Self::Wait(..) if b.before.sync == 0 => b.before.sync = 1,
             _ => {}
         }
+        b
     }
+
+    pub(in crate::direct3d::d3d12) fn apply(
+        &self,
+        pending: &mut Pending,
+        resource: Option<&Tracking>,
+        b: Barrier,
+    ) -> Result<Barrier> {
+        let mut normalized = self.prepare(b);
+        let Some(resource) = resource else {
+            return Ok(normalized);
+        };
+        let edge = pending.edges.entry(resource.subresource_key()).or_default();
+        let signal = !matches!(self, Self::Wait(..));
+        if edge.transition != Some(signal) {
+            edge.transition = None;
+        }
+        if b.layout[0] != b.layout[1] && edge.transition.replace(signal).is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let access = [b.before.access, b.after.access];
+        match self {
+            Self::Signal(local, _) if b.after.sync == 0 => {
+                edge.split = Some((local.clone(), access));
+            }
+            Self::Wait(waits) if b.before.sync == 0 => {
+                if let Some((local, expected)) = edge.split.take() {
+                    if !waits.iter().any(|(wait, _)| Rc::ptr_eq(&wait.0, &local.0))
+                        || expected != access
+                    {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    if b.layout == [UNDEFINED; 2] {
+                        // Before describes the old layout. The signal already
+                        // flushed these accesses and installed the new layout.
+                        normalized.before.access = 0;
+                    }
+                }
+            }
+            _ => edge.split = None,
+        }
+        Ok(normalized)
+    }
+
     pub(in crate::direct3d::d3d12) fn validate(
         &self,
         pending: &mut Pending,

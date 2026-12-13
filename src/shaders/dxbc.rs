@@ -943,6 +943,11 @@ pub struct TextureUse {
 impl TextureUse {
     pub const SLOTS: usize = 128;
 
+    // A selector packs four three-bit component routes above the one-based
+    // layer. XOR against identity cancels the fixed validity bit.
+    pub(crate) const LAYER_BITS: u32 = 32 - 4 * 3;
+    pub(crate) const LAYER_MASK: u32 = (1 << Self::LAYER_BITS) - 1;
+
     pub(crate) const fn uses_array_samples(self) -> bool {
         matches!(self.dimension, TextureDimension::D2MsArray)
             || matches!(self.dimension, TextureDimension::D2Ms)

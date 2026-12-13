@@ -1,7 +1,7 @@
 //! Resolve descriptors at the same submission boundary as ordinary SRVs.
 //! Repeated views share a layer. The selector map uses zero for null.
 use super::*;
-use crate::graphics::modern::BufferMemory;
+use crate::{graphics::modern::BufferMemory, shaders::dxbc::TextureUse};
 use std::collections::HashMap;
 
 // Fold missing channels into the existing selector. Constants 4 and 5
@@ -20,6 +20,22 @@ fn indexed_mapping(format: PixelFormat, mapping: ComponentMapping) -> u16 {
         }
     }
     bits
+}
+
+fn selector_word(base: u32, format: PixelFormat, mapping: ComponentMapping) -> u32 {
+    let routes = indexed_mapping(format, mapping) ^ ComponentMapping::default().bits();
+    base | (u32::from(routes) << TextureUse::LAYER_BITS)
+}
+
+// Reserve the full span before installing a selector. Zero stays reserved
+// for a null descriptor. Cubes use a logical index into consecutive faces.
+fn reserve_layers(planes: &mut u32, count: u32, faces: u32) -> Result<u32> {
+    let base = *planes / faces;
+    *planes = planes
+        .checked_add(count)
+        .filter(|&end| end > *planes && end <= TextureUse::LAYER_MASK)
+        .ok_or(Error::UNSUPPORTED)?;
+    Ok(base + 1)
 }
 
 impl Heap {
@@ -95,8 +111,6 @@ impl Heap {
                     }
                     maximum_clamp = maximum_clamp.max(clamp);
                     let mapping = std::mem::take(&mut range.components);
-                    let routes =
-                        indexed_mapping(range.format, mapping) ^ ComponentMapping::default().bits();
                     let key = (
                         Rc::as_ptr(&texture.color),
                         range.mip,
@@ -112,19 +126,13 @@ impl Heap {
                         }
                         base
                     } else {
-                        let base = planes / faces;
-                        // The low half of each selector holds a one-based layer.
-                        // Backing capacity depends on the full set of views.
-                        if range.layers > u32::from(u16::MAX) - planes {
-                            return Err(Error::UNSUPPORTED);
-                        }
+                        let base = reserve_layers(&mut planes, range.layers, faces)?;
                         indices.insert(key, (layers.len(), base));
-                        planes += range.layers;
                         layers.push((texture, range));
                         base
                     };
                     let row = &mut rows[index * stride..(index + 1) * stride];
-                    let selector = (base + 1) | (u32::from(routes) << 16);
+                    let selector = selector_word(base, range.format, mapping);
                     row[..4].copy_from_slice(&selector.to_le_bytes());
                     if array {
                         row[4..8].copy_from_slice(&(range.layers / faces).to_le_bytes());
@@ -150,4 +158,24 @@ impl Heap {
             ComponentMapping::default(),
         )
     }
+}
+
+#[test]
+fn indexed_layer_span_preserves_null_and_the_last_one_based_layer() {
+    let mut planes = 0;
+    assert_eq!(reserve_layers(&mut planes, 0, 1), Err(Error::UNSUPPORTED));
+    assert_eq!(reserve_layers(&mut planes, 65_535, 1), Ok(1));
+    assert_eq!(reserve_layers(&mut planes, 1, 1), Ok(65_536));
+    let max = 1_048_575;
+    assert_eq!(TextureUse::LAYER_MASK, max);
+    planes = max - 1;
+    assert_eq!(reserve_layers(&mut planes, 2, 1), Err(Error::UNSUPPORTED));
+    let last = reserve_layers(&mut planes, 1, 1).unwrap();
+    assert_eq!(last, max);
+    assert_eq!(reserve_layers(&mut planes, 1, 1), Err(Error::UNSUPPORTED));
+    assert_eq!(planes, max);
+    let mapping = ComponentMapping::new(0x1b6d).unwrap();
+    let mapped = selector_word(last, PixelFormat::Abgr8888, mapping);
+    assert_eq!(mapped & TextureUse::LAYER_MASK, max);
+    assert_eq!((mapped >> TextureUse::LAYER_BITS) ^ 0x1688, 0x1b6d);
 }

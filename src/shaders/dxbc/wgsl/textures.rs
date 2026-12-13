@@ -95,7 +95,7 @@ pub(super) fn indexed_layer(
     let selector = indexed_selector(texture, shader, registers)?;
     // The selector is one-based. Null descriptors use the first safe layer
     // before their result is masked. Cube headers are indexed per face.
-    let layer = format!("(max({selector}.x & 65535u, 1u) - 1u)");
+    let layer = format!("(max({selector}.x & {}u, 1u) - 1u)", TextureUse::LAYER_MASK);
     Some(if texture.dimension == CubeArray {
         format!("{layer} * 6u")
     } else {
@@ -113,7 +113,7 @@ fn view_parameters(texture: TextureUse) -> (&'static str, String) {
 
 fn component_mapping(texture: TextureUse, shader: &Shader, registers: Registers) -> String {
     if let Some(selector) = indexed_selector(texture, shader, registers) {
-        return format!("(({selector}.x >> 16u) ^ 0x1688u)");
+        return format!("(({selector}.x >> {}u) ^ 0x1688u)", TextureUse::LAYER_BITS);
     }
     if !texture.mapped_components {
         return "0x1688u".to_owned();

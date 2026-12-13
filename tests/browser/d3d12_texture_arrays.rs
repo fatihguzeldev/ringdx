@@ -291,7 +291,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(744, &[format]);
             }
             if oversized {
-                h.host.words(444, &[0x10000 | 95]);
+                h.host.words(444, &[0x10000 | 680]);
             }
             let initial = if compressed { 0x400u32 } else { 4 };
             let image = create!(Resource12, 27, 384, 0, 416, u64::from(initial), 0);
@@ -301,7 +301,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 let count = if red == 0.25 { 1 } else { 2 };
                 let layer = (count - 1) * (layers / 2);
                 let (srv, target) = match shape {
-                    8 if oversized => ([0, 1, 0, count], [28, 5, 0, 1, 2, 0]),
+                    8 if oversized => ([0, 1, 127, count], [28, 5, 0, 128, 2, 0]),
                     9 => ([0, count, 0, 0], [28, 7, layer, 1, 0, 0]),
                     _ => ([0, 1, 0, count], [28, dimension.min(5), 0, layer, 1, 0]),
                 };
@@ -341,13 +341,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(780, &[1f32.to_bits()]);
                 call!(dev, 18, &[image, 744, start + step * 2]);
                 h.host.words(780, &[0]);
-                // 64 overlapping views of 32 slices force slot 127 beyond
-                // 2,048 logical layers while referencing only 95 images.
-                for layer in 0..64 {
-                    h.host.words(768, &[layer, 32]);
+                // 116 overlapping views of 565 slices force slot 127 beyond
+                // 65,535 logical layers while referencing only 680 images.
+                for layer in 0..116 {
+                    h.host.words(768, &[layer, 565]);
                     call!(dev, 18, &[image, 744, start + step * u64::from(10 + layer)]);
                 }
-                h.host.words(768, &[1, 2]);
+                // A truncated base would read an untouched layer in the first wide view.
+                h.host.words(768, &[128, 2]);
                 call!(dev, 18, &[image, 744, start + step * 127]);
             }
         }

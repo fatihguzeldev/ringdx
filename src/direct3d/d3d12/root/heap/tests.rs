@@ -863,7 +863,7 @@ fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
         .unwrap();
     assert_eq!(data.len(), formats.len() * 4);
     for (word, (_, routes)) in data.chunks_exact(4).zip(formats) {
-        let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 16) ^ 0x1688;
+        let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 20) ^ 0x1688;
         assert_eq!([0, 3, 6, 9].map(|shift| (mapping >> shift) & 7), routes);
     }
 }
@@ -936,7 +936,7 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         Rc::new(Descriptor::texture_view(&a, false, mapped).unwrap()),
     )
     .unwrap();
-    let selector = (9u32 << 16) | 1;
+    let selector = (9u32 << 20) | 1;
     let mut shared = SharedArrays::default();
     let captured = table.snapshot_with_arrays(&mut shared).unwrap();
     let view = captured.textures[1].as_ref().unwrap();

@@ -2,7 +2,7 @@
 //! holds a 1-based offset and, for array views, the local slice count. A zero
 //! offset marks nulls and reads past the captured map.
 use super::*;
-use crate::shaders::dxbc::TextureDimension;
+use crate::shaders::dxbc::{TextureDimension, TextureUse};
 
 #[derive(Clone, Copy)]
 pub(super) struct TextureArray {
@@ -292,10 +292,16 @@ pub(super) fn prepare(
         lanes |= 0x10 << axis;
     }
     op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
-    // Keep x intact for the mapped sample in WGSL. The low half is the
-    // one-based layer, the high half is this SRV's component mapping.
+    // Keep x intact for the mapped sample, and extract only its layer.
     let packed = [0x0010_000a, layer];
-    op(1, &[&[0x0010_0082, layer], &packed, &[0x4001, 0xffff]]);
+    op(
+        1,
+        &[
+            &[0x0010_0082, layer],
+            &packed,
+            &[0x4001, TextureUse::LAYER_MASK],
+        ],
+    );
     let base = [0x0010_003a, layer];
     let slice = [read_layer, coord];
     let target = [write_layer, coord];

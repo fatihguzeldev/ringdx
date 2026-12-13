@@ -643,13 +643,13 @@ mod tests {
     fn explicit_bundle_heaps_are_fixed_and_must_match_the_caller() {
         let mut caller = State::default();
         let mut bundle = State::default();
-        let heaps = [Some(Heap::new(false, 4).unwrap()), None];
+        let heaps = [Some(Heap::new(false, 4, None).unwrap()), None];
         caller.set_heaps(QueueType::Direct, heaps.clone()).unwrap();
         caller.inherit_bundle(&bundle).unwrap();
         for _ in 0..2 {
             bundle.set_heaps(QueueType::Bundle, heaps.clone()).unwrap();
         }
-        let other = [Some(Heap::new(false, 4).unwrap()), None];
+        let other = [Some(Heap::new(false, 4, None).unwrap()), None];
         assert!(bundle.set_heaps(QueueType::Bundle, other.clone()).is_err());
         caller.inherit_bundle(&bundle).unwrap();
         caller.set_heaps(QueueType::Direct, other).unwrap();

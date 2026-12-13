@@ -20,6 +20,7 @@ use std::{
 };
 
 pub(crate) struct Heap {
+    charge: Option<Rc<crate::graphics::AllocationCharge>>,
     sampler: bool,
     entries: RefCell<Box<[Option<Rc<Descriptor>>]>>,
     locks: RefCell<Vec<Weak<Bound>>>,
@@ -230,7 +231,11 @@ impl Descriptor {
 }
 
 impl Heap {
-    pub(crate) fn new(sampler: bool, count: u32) -> Result<Rc<Self>> {
+    pub(crate) fn new(
+        sampler: bool,
+        count: u32,
+        charge: Option<Rc<crate::graphics::AllocationCharge>>,
+    ) -> Result<Rc<Self>> {
         let mut entries = Vec::new();
         entries
             .try_reserve_exact(count as usize)
@@ -238,6 +243,7 @@ impl Heap {
         entries.resize_with(count as usize, || None);
         Ok(Rc::new(Self {
             sampler,
+            charge,
             entries: RefCell::new(entries.into_boxed_slice()),
             locks: RefCell::default(),
         }))
@@ -357,6 +363,15 @@ impl Link {
             .base
             .checked_add(self.offset)
             .ok_or(Error::INVALID_ARGUMENT)?;
+        if self
+            .table
+            .heap
+            .charge
+            .as_ref()
+            .is_some_and(|c| !c.resident())
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let view = self.table.heap.read(index)?;
         if view.file() != self.file {
             return Err(Error::INVALID_ARGUMENT);
@@ -370,7 +385,7 @@ mod tests {
     use super::*;
     #[test]
     fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
-        let heap = Heap::new(false, 8).unwrap();
+        let heap = Heap::new(false, 8, None).unwrap();
         let mut region = Region {
             file: File::Cbv,
             visibility: 0,

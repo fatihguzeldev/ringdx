@@ -24,6 +24,7 @@ pub(super) struct Handles {
 }
 
 pub(in crate::direct3d11::abi) struct Descriptors {
+    pub(super) charge: Rc<crate::graphics::AllocationCharge>,
     start: u64,
     count: u32,
     desc: [u8; 16],
@@ -84,8 +85,13 @@ impl Process {
                 if n > 1_000_000 {
                     return Err(Error::OUT_OF_MEMORY);
                 }
+                let charge = Rc::new(
+                    d.dxgi_device()
+                        .adapter()
+                        .charge(d.process(), u64::from(n) * STEP)?,
+                );
                 let shader = (kind < RTV)
-                    .then(|| api::root::Heap::new(kind == 1, n))
+                    .then(|| api::root::Heap::new(kind == 1, n, Some(charge.clone())))
                     .transpose()?;
                 let start = self.explicit.handles.next.max(0x10000);
                 let end = start
@@ -97,6 +103,7 @@ impl Process {
                 let heap = Child::new(
                     d,
                     Descriptors {
+                        charge,
                         desc,
                         start,
                         count: n,

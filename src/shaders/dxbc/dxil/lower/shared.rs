@@ -19,6 +19,16 @@ impl Body {
             let &[0 | 1, ty, base, zero, i] = r.args.as_slice() else {
                 return Err(bad());
             };
+            if let Value::Local {
+                bank,
+                address: Address::Array,
+            } = get(base)?
+            {
+                if !matches!(get(zero)?, Value::Constant(0, false)) {
+                    return Err(bad());
+                }
+                return self.local_element(bank, ty, get(i)?).map(Some);
+            }
             if let Value::Payload {
                 ty: record,
                 field: None,
@@ -64,6 +74,9 @@ impl Body {
                 address,
                 float,
             }));
+        }
+        if let Value::Local { bank, address } = get(first)? {
+            return self.local_access(r, bank, address, values, get);
         }
         if let Value::Payload {
             ty,

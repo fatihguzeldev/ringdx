@@ -432,6 +432,7 @@ mod tests {
             fixture!("branch.cs"),
             fixture!("loop.cs"),
             fixture!("math.cs"),
+            fixture!("local.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),
             fixture!("wide.cs"),
@@ -544,6 +545,34 @@ mod tests {
         assert_eq!(shader.textures().len(), 2);
         assert!(shader.uses_tiled_feedback());
         validate(shader.source());
+    }
+
+    #[test]
+    fn local_arrays_reject_unknown_sizes_and_mismatched_element_types() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("local.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for (code, index, value) in [
+            (19, 2, u64::MAX), // invalid absolute count ID
+            (19, 3, 3),        // missing explicit type flag
+            (43, 1, u64::MAX), // unrelated aggregate
+            (44, 3, 1),        // volatile store
+        ] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let op = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == code)
+                .unwrap();
+            op.args[index] = value;
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
+        let (stage, mut records) = decode(chunk).unwrap();
+        let mut loads = records.iter_mut().filter(|r| r.block == 12 && r.code == 20);
+        let integer = loads.next().unwrap();
+        let float = loads.next().unwrap();
+        assert_ne!(integer.args[1], float.args[1]);
+        integer.args[1] = float.args[1];
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
     }
 
     #[test]

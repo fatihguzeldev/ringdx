@@ -75,6 +75,7 @@ impl Graph {
             scopes[id][id / 64] |= 1 << (id % 64);
             let allowed = |index| visible(&blocks, &scopes[id], index);
             let exit = match (r.code, r.args.as_slice()) {
+                (19, _) if id != 0 => return Err(bad()),
                 (10, []) if id + 1 == count => Exit::Return,
                 (11, &[dest]) => Exit::Jump(target(dest)?),
                 (11, &[yes, no, c]) if yes != no => {

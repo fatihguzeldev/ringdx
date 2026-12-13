@@ -4,6 +4,7 @@
 mod buffers;
 mod feedback;
 mod flow;
+mod local;
 mod math;
 pub(super) mod mesh;
 mod pixel;
@@ -27,6 +28,7 @@ struct Body {
     sig: Signatures,
     patch: bool,
     temps: u32,
+    locals: Vec<local::Array>,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
     geometry_ids: [bool; 2],
@@ -87,6 +89,24 @@ impl Body {
         self.code[pos] |= count << 24;
         Ok(())
     }
+    fn register(&mut self, src: Value) -> Result<u32> {
+        if let Value::Scalar {
+            file: 0,
+            index,
+            lane: 0,
+            float: false,
+        } = src
+        {
+            return Ok(index);
+        }
+        if src.float(self.at)? {
+            return Err(invalid(self.at));
+        }
+        let dst = self.temp()?;
+        self.instruction(54, &[0x0010_0012, dst], &[src])?;
+        Ok(dst)
+    }
+
     fn scalar(&mut self, op: u32, args: &[Value], float: bool) -> Result<Value> {
         let index = self.temp()?;
         self.instruction(op, &[0x0010_0012, index], args)?;
@@ -842,6 +862,7 @@ impl Body {
         // SampleGrad has 17 operands including the opcode and min-LOD clamp.
         const MAX_INTRINSIC_ARGS: usize = 17;
         match (r.code, r.args.as_slice()) {
+            (19, _) => self.allocate_local(r, values).map(Some),
             (20 | 38 | 43 | 44 | 46, _) => self.shared_op(r, values, get),
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
@@ -975,6 +996,7 @@ fn function(
         patch,
         sig,
         temps: 0,
+        locals: Vec::new(),
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
         geometry_ids: [false; 2],
@@ -1034,6 +1056,9 @@ fn function(
     }
     if body.temps > 0 {
         words.extend([0x0200_0068, body.temps]);
+    }
+    for (bank, local) in body.locals.iter().enumerate() {
+        words.extend([0x0400_0069, bank as u32, local.len, 1]);
     }
     body.finish_loads()?;
     words.extend(body.code);

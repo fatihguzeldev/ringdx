@@ -26,24 +26,6 @@ impl Body {
         self.scalar(op, args, false)
     }
 
-    fn register(&mut self, src: Value) -> Result<u32> {
-        if let Value::Scalar {
-            file: 0,
-            index,
-            lane: 0,
-            float: false,
-        } = src
-        {
-            return Ok(index);
-        }
-        if src.float(self.at)? {
-            return Err(invalid(self.at));
-        }
-        let dst = self.temp()?;
-        self.instruction(54, &[0x0010_0012, dst], &[src])?;
-        Ok(dst)
-    }
-
     pub(super) fn wide(&mut self, [low, high]: Pair) -> Result<Value> {
         Ok(Value::Wide {
             lo: self.register(low)?,

@@ -10,6 +10,10 @@ pub(super) enum Address {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Value {
+    Local {
+        bank: u32,
+        address: Address,
+    },
     Shared {
         slot: u32,
         address: Address,
@@ -190,7 +194,7 @@ impl Value {
 
 pub(super) struct Values {
     types: Vec<(u32, u64)>,
-    records: BTreeMap<u64, (u64, u32)>,
+    arrays: BTreeMap<u64, (u64, u32)>,
     // TGSM slot zero belongs to the compute wave implementation.
     pub shared: Vec<(u64, u32)>,
     pub names: BTreeMap<usize, String>,
@@ -205,7 +209,6 @@ impl Values {
         let mut types = vec![];
         let mut shared = vec![];
         let mut arrays = BTreeMap::new();
-        let mut structures = BTreeMap::new();
         let mut ty = (0, 0);
         let mut version = false;
         let mut feedback = BTreeSet::new();
@@ -279,7 +282,6 @@ impl Values {
                 {
                     let ty = types.len() as u64;
                     let info = (fields[0], fields.len() as u32);
-                    structures.insert(ty, info);
                     arrays.insert(ty, info);
                     types.push((20, fields[0]));
                 }
@@ -378,7 +380,7 @@ impl Values {
                         results += 1;
                     }
                 }
-                (12, 2 | 3 | 16 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => results += 1,
+                (12, 2 | 3 | 16 | 19 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => results += 1,
                 (14, 1, [id, name @ ..]) => {
                     let key = usize::try_from(*id).map_err(|_| bad())?;
                     if names.insert(key, string(name, r.offset)?).is_some() {
@@ -393,7 +395,7 @@ impl Values {
         }
         Ok(Self {
             types,
-            records: structures,
+            arrays,
             shared,
             names,
             values,
@@ -423,7 +425,17 @@ impl Values {
         Ok(record)
     }
     pub fn record_layout(&self, ty: u64, at: usize) -> Result<(u64, u32)> {
-        self.records.get(&ty).copied().ok_or_else(|| invalid(at))
+        self.aggregate(ty, 20, at)
+    }
+    pub fn array_layout(&self, ty: u64, at: usize) -> Result<(u64, u32)> {
+        self.aggregate(ty, 11, at)
+    }
+    fn aggregate(&self, ty: u64, kind: u32, at: usize) -> Result<(u64, u32)> {
+        self.arrays
+            .get(&ty)
+            .copied()
+            .filter(|_| self.types[ty as usize].0 == kind)
+            .ok_or_else(|| invalid(at))
     }
     pub fn needs_feedback(&self) -> bool {
         self.feedback.contains(&self.values.len())

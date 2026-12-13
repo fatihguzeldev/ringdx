@@ -8,7 +8,7 @@ pub(super) struct Layer {
 }
 impl RenderTarget {
     pub fn push_layer(&mut self, bounds: Rect, opacity: f32) {
-        if !self.active() {
+        if self.capture(|| Command::PushLayer(bounds, opacity)) || !self.active() {
             return;
         }
         if !opacity.is_finite() {
@@ -53,7 +53,7 @@ impl RenderTarget {
         self.clip = clip;
     }
     pub fn pop_layer(&mut self) {
-        if !self.active() {
+        if self.capture(|| Command::PopLayer) || !self.active() {
             return;
         }
         if self

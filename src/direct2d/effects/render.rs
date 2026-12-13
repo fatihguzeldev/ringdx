@@ -423,7 +423,9 @@ impl RenderTarget {
         source: Option<Rect>,
         interpolation: Interpolation,
     ) {
-        if self.active()
+        if !self.capture(|| {
+            crate::direct2d::Command::Effect(effect.clone(), offset, source, interpolation)
+        }) && self.active()
             && let Err(e) = effect.schedule(self, offset, source, interpolation, None)
         {
             self.fail(e);

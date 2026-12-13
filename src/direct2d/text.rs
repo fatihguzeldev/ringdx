@@ -155,7 +155,9 @@ impl RenderTarget {
         self.glyphs.misses
     }
     pub fn draw_glyph_run(&mut self, [mut x, y]: Point, run: &GlyphRun, brush: &Brush) {
-        if !self.active() {
+        if self.capture(|| Command::Glyphs([x, y], Rc::new(run.clone()), brush.clone()))
+            || !self.active()
+        {
             return;
         }
         if self.state.text_antialias == TextAntialias::ClearType

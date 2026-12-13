@@ -84,6 +84,8 @@ pub(super) fn empty(r: Rect) -> bool {
 pub struct RenderTarget {
     device: Device,
     bitmap: Option<Bitmap>,
+    command_target: Option<Rc<CommandList>>,
+    recorders: Vec<commands::Writer>,
     dpi: Point,
     pub(super) state: DrawingState,
     pub(super) clip: Rect,
@@ -113,6 +115,8 @@ impl Device {
         RenderTarget {
             device: self.clone(),
             bitmap: None,
+            command_target: None,
+            recorders: Vec::new(),
             dpi: self.factory().desktop_dpi(),
             state: Default::default(),
             clip: [0.; 4],
@@ -169,18 +173,23 @@ impl RenderTarget {
     }
     pub fn set_tags(&mut self, tags: [u64; 2]) {
         self.state.tags = tags;
+        self.capture_setting(|| Command::Tags(tags));
     }
     pub fn set_transform(&mut self, m: Matrix) {
         self.state.transform = m;
+        self.capture_setting(|| Command::Transform(m));
     }
     pub fn set_antialias_mode(&mut self, mode: Antialias) {
         self.state.antialias = mode;
+        self.capture_setting(|| Command::Antialias(mode));
     }
     pub fn set_text_antialias_mode(&mut self, mode: TextAntialias) {
         self.state.text_antialias = mode;
+        self.capture_setting(|| Command::TextAntialias(mode));
     }
     pub fn set_primitive_blend(&mut self, mode: PrimitiveBlend) {
         self.state.blend = mode;
+        self.capture_setting(|| Command::Blend(mode));
     }
     pub fn save_drawing_state(&mut self, block: &StateBlock) {
         if !self.device().factory().same_object(&block.factory) {
@@ -193,6 +202,9 @@ impl RenderTarget {
             return self.fail(Error::WRONG_FACTORY);
         }
         self.state = block.state.get();
+        if self.command_target.is_some() {
+            self.capture_state();
+        }
     }
     pub fn create_compatible_render_target(
         &self,
@@ -251,7 +263,7 @@ impl RenderTarget {
         Ok(())
     }
     pub fn set_target(&mut self, bitmap: Option<&Bitmap>) {
-        if !self.layers.is_empty() || !self.clips.is_empty() {
+        if !self.layers.is_empty() || !self.clips.is_empty() || self.command_stack_open() {
             return self.fail(Error::WRONG_STATE);
         }
         if let Some(b) = bitmap {
@@ -266,6 +278,7 @@ impl RenderTarget {
         } else {
             self.current = None;
         }
+        self.command_target = None;
         self.bitmap = bitmap.cloned();
         let [w, h] = self.pixel_size();
         self.clip = [0., 0., w as f32, h as f32];
@@ -284,8 +297,14 @@ impl RenderTarget {
             return self.fail(Error::WRONG_STATE);
         }
         self.recording = true;
-        let target = self.target();
-        self.set_target(target.as_ref());
+        if let Some(list) = self.command_target.clone() {
+            if let Err(error) = self.set_command_target(&list) {
+                self.fail(error);
+            }
+        } else {
+            let target = self.target();
+            self.set_target(target.as_ref());
+        }
     }
     fn submit(&mut self, renderer: &mut impl Renderer) -> DrawResult {
         if !self.recording {
@@ -317,19 +336,20 @@ impl RenderTarget {
         self.submit(renderer)
     }
     pub fn end_draw(&mut self, renderer: &mut impl Renderer) -> DrawResult {
-        if !self.clips.is_empty() || !self.layers.is_empty() {
+        if !self.clips.is_empty() || !self.layers.is_empty() || self.command_stack_open() {
             self.fail(Error::PUSH_POP_UNBALANCED);
         }
         let result = self.submit(renderer);
         self.clips.clear();
         self.layers.clear();
         self.writers.clear();
+        self.recorders.clear();
         self.current = None;
         self.recording = false;
         result
     }
     pub fn push_axis_aligned_clip(&mut self, rect: Rect, mode: Antialias) {
-        if !self.active() {
+        if self.capture(|| Command::PushClip(rect, mode)) || !self.active() {
             return;
         }
         let mut bounds = self.transform().bounds(rect);
@@ -340,7 +360,7 @@ impl RenderTarget {
         self.clip = intersection(self.clip, bounds);
     }
     pub fn pop_axis_aligned_clip(&mut self) {
-        if !self.active() {
+        if self.capture(|| Command::PopClip) || !self.active() {
             return;
         }
         if self
@@ -453,7 +473,7 @@ impl RenderTarget {
         }
     }
     pub fn clear(&mut self, color: Color) {
-        if !self.active() {
+        if self.capture(|| Command::Clear(color)) || !self.active() {
             return;
         }
         let mut c = color;
@@ -472,7 +492,7 @@ impl RenderTarget {
         self.fill_rounded_rectangle(rect, [0.; 2], brush);
     }
     pub fn fill_rounded_rectangle(&mut self, rect: Rect, radii: Point, brush: &Brush) {
-        if !self.active() {
+        if self.capture(|| Command::Fill(rect, radii, brush.clone())) || !self.active() {
             return;
         }
         if brush.image_properties().is_some() {
@@ -497,7 +517,9 @@ impl RenderTarget {
         opacity: f32,
         mode: Interpolation,
     ) {
-        if !self.active() {
+        if self.capture(|| Command::Bitmap(bitmap.clone(), destination, source, opacity, mode))
+            || !self.active()
+        {
             return;
         }
         if let Err(e) = self

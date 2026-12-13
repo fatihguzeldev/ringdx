@@ -58,7 +58,8 @@ impl Device {
 }
 impl RenderTarget {
     pub fn draw_geometry_realization(&mut self, geometry: &GeometryRealization, brush: &Brush) {
-        if !self.active() {
+        if self.capture(|| Command::Realization(geometry.clone(), brush.clone())) || !self.active()
+        {
             return;
         }
         if let Err(e) = self.device().validate(geometry.device()) {

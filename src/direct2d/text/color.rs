@@ -101,7 +101,10 @@ impl RenderTarget {
         brush: &Brush,
         palette: u32,
     ) {
-        if !self.active() {
+        if self
+            .capture(|| Command::ColorGlyphs(origin, Rc::new(run.clone()), brush.clone(), palette))
+            || !self.active()
+        {
             return;
         }
         if !run.face.is_color_font() {

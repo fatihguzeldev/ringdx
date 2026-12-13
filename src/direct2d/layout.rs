@@ -43,7 +43,7 @@ impl<T: TextEffects> Painter<'_, T> {
             .unwrap_or_else(|| self.default.clone())
     }
     fn check(&mut self) -> dw::Result<()> {
-        if self.target.active() {
+        if self.target.drawing() {
             Ok(())
         } else {
             Err(dw::Error::INVALID_ARGUMENT)
@@ -128,7 +128,7 @@ impl RenderTarget {
         brush: &Brush,
         effects: &mut impl TextEffects,
     ) {
-        if !self.active() {
+        if !self.drawing() {
             return;
         }
         if let Err(e) = layout.draw(

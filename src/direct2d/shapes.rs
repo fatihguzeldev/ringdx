@@ -71,7 +71,13 @@ impl RenderTarget {
         brush: &Brush,
         stroke: Option<(f32, Option<&StrokeStyle>)>,
     ) {
-        if !self.active() {
+        if self.capture(|| match stroke {
+            Some((width, style)) => {
+                Command::Stroke(g.clone(), brush.clone(), width, style.cloned())
+            }
+            None => Command::Geometry(g.clone(), brush.clone()),
+        }) || !self.active()
+        {
             return;
         }
         if !g.factory().same_object(self.device().factory()) {
@@ -106,7 +112,7 @@ impl RenderTarget {
         width: f32,
         style: Option<&StrokeStyle>,
     ) {
-        if !self.active() {
+        if !self.drawing() {
             return;
         }
         let g = self.device().factory().create_path_geometry();

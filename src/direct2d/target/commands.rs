@@ -2,6 +2,7 @@
 //! Bitmap content stays live until replay actually reads the resource.
 use super::*;
 use crate::directwrite::GlyphRun;
+use std::cell::RefCell;
 
 #[derive(Clone)]
 pub enum Command {
@@ -17,6 +18,14 @@ pub enum Command {
     Clear(Color),
     Fill(Rect, Point, Brush),
     Geometry(geometry::Geometry, Brush),
+    Stroke(
+        geometry::Geometry,
+        Brush,
+        f32,
+        Option<geometry::StrokeStyle>,
+    ),
+    Effect(effects::Effect, Point, Option<Rect>, Interpolation),
+    ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
     Realization(GeometryRealization, Brush),
     Bitmap(Bitmap, Rect, Option<Rect>, f32, Interpolation),
     Glyphs(Point, Rc<GlyphRun>, Brush),
@@ -27,11 +36,14 @@ impl Command {
         match self {
             Self::Fill(_, _, brush)
             | Self::Geometry(_, brush)
+            | Self::Stroke(_, brush, ..)
+            | Self::ColorGlyphs(_, _, brush, _)
             | Self::Realization(_, brush)
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
             }
+            Self::Effect(e, ..) => device.validate(e.device())?,
             Self::Bitmap(b, ..) => device.validate(b.device())?,
             _ => {}
         }
@@ -60,60 +72,100 @@ pub struct StreamError {
 
 pub struct CommandList {
     device: Device,
+    packets: RefCell<Packets>,
+    closed: Cell<bool>,
+    writing: Cell<bool>,
+}
+
+#[derive(Default)]
+struct Packets {
     commands: Vec<Command>,
     stack: Vec<bool>,
-    closed: bool,
 }
+
+// Like bitmap writers, this lease lasts until EndDraw, even across SetTarget.
+pub(super) struct Writer(Rc<CommandList>);
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.0.writing.set(false);
+    }
+}
+
 impl Device {
     pub fn create_command_list(&self) -> CommandList {
         CommandList {
             device: self.clone(),
-            commands: Vec::new(),
-            stack: Vec::new(),
-            closed: false,
+            packets: RefCell::default(),
+            closed: Cell::new(false),
+            writing: Cell::new(false),
         }
     }
 }
 impl CommandList {
-    pub fn record(&mut self, mut command: Command) -> Result<()> {
-        if self.closed {
+    pub fn record(&mut self, command: Command) -> Result<()> {
+        self.append(command)
+    }
+    fn append(&self, mut command: Command) -> Result<()> {
+        if self.closed.get() {
             return Err(Error::WRONG_STATE);
         }
-        self.commands
+        let mut packets = self.packets.borrow_mut();
+        packets
+            .commands
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         match &command {
-            Command::Geometry(g, _) if !g.factory().same_object(self.device.factory()) => {
+            Command::Geometry(g, _) | Command::Stroke(g, ..)
+                if !g.factory().same_object(self.device.factory()) =>
+            {
+                return Err(Error::WRONG_FACTORY);
+            }
+            Command::Stroke(_, _, _, Some(s))
+                if !s.factory().same_object(self.device.factory()) =>
+            {
                 return Err(Error::WRONG_FACTORY);
             }
             Command::Realization(g, _) => self.device.validate(g.device())?,
             Command::PopLayer | Command::PopClip => {
-                if self.stack.last().copied() != Some(matches!(command, Command::PopLayer)) {
+                if packets.stack.last().copied() != Some(matches!(command, Command::PopLayer)) {
                     return Err(Error::PUSH_POP_UNBALANCED);
                 }
-                self.stack.pop();
+                packets.stack.pop();
             }
             Command::PushClip(..) | Command::PushLayer(..) => {
-                self.stack.push(matches!(command, Command::PushLayer(..)))
+                packets
+                    .stack
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                packets
+                    .stack
+                    .push(matches!(command, Command::PushLayer(..)))
             }
             _ => {}
         }
         command.snapshot(&self.device)?;
-        self.commands.push(command);
+        packets.commands.push(command);
         Ok(())
     }
-    pub fn close(&mut self) -> Result<()> {
-        if self.closed {
+
+    fn balanced(&self) -> bool {
+        self.packets.borrow().stack.is_empty()
+    }
+    pub fn close(&self) -> Result<()> {
+        if self.closed.get() || self.writing.get() {
             return Err(Error::WRONG_STATE);
         }
-        if !self.stack.is_empty() {
+        if !self.balanced() {
             return Err(Error::PUSH_POP_UNBALANCED);
         }
-        self.closed = true;
+        self.closed.set(true);
         Ok(())
     }
-    pub fn stream(&self, sink: &mut impl CommandSink) -> std::result::Result<(), StreamError> {
-        if !self.closed {
+    pub fn stream(
+        &self,
+        sink: &mut (impl CommandSink + ?Sized),
+    ) -> std::result::Result<(), StreamError> {
+        if !self.closed.get() {
             return Err(StreamError {
                 index: 0,
                 error: Error::WRONG_STATE,
@@ -121,7 +173,8 @@ impl CommandList {
         }
         sink.begin_draw()
             .map_err(|error| StreamError { index: 0, error })?;
-        for (index, command) in self.commands.iter().enumerate() {
+        let packets = self.packets.borrow();
+        for (index, command) in packets.commands.iter().enumerate() {
             if matches!(
                 command,
                 Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add)
@@ -140,17 +193,112 @@ impl CommandList {
                 .map_err(|error| StreamError { index, error })?;
         }
         sink.end_draw().map_err(|error| StreamError {
-            index: self.commands.len(),
+            index: packets.commands.len(),
             error,
         })
     }
 }
 impl RenderTarget {
+    pub fn command_target(&self) -> Option<&Rc<CommandList>> {
+        self.command_target.as_ref()
+    }
+    fn owns_commands(&self, list: &Rc<CommandList>) -> bool {
+        self.recorders
+            .last()
+            .is_some_and(|w| Rc::ptr_eq(&w.0, list))
+    }
+    pub(super) fn command_stack_open(&self) -> bool {
+        self.command_target
+            .as_ref()
+            .is_some_and(|list| self.owns_commands(list) && !list.balanced())
+    }
+    fn acquire_commands(&mut self, list: &Rc<CommandList>) -> Result<()> {
+        list.packets
+            .borrow_mut()
+            .commands
+            .try_reserve(5)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if let Some(index) = self.recorders.iter().position(|w| Rc::ptr_eq(&w.0, list)) {
+            let last = self.recorders.len() - 1;
+            self.recorders.swap(index, last);
+        } else {
+            self.recorders
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            if list.writing.replace(true) {
+                return Err(Error::WRONG_STATE);
+            }
+            self.recorders.push(Writer(list.clone()));
+        }
+        Ok(())
+    }
+
+    pub fn set_command_target(&mut self, list: &Rc<CommandList>) -> Result<()> {
+        if self.command_stack_open() || !self.layers.is_empty() || !self.clips.is_empty() {
+            return Err(Error::WRONG_STATE);
+        }
+        self.device.validate(&list.device)?;
+        if list.closed.get() {
+            return Err(Error::INVALID_TARGET);
+        }
+        if self.recording {
+            self.acquire_commands(list)?;
+        }
+        self.command_target = Some(list.clone());
+        self.current = None;
+        self.bitmap = None;
+        self.clip = [0.; 4];
+        self.capture_state();
+        Ok(())
+    }
+
+    pub(super) fn capture_state(&mut self) {
+        let state = self.state;
+        self.set_transform(state.transform);
+        self.set_tags(state.tags);
+        self.set_antialias_mode(state.antialias);
+        self.set_text_antialias_mode(state.text_antialias);
+        self.set_primitive_blend(state.blend);
+    }
+    pub(super) fn capture_setting(&mut self, command: impl FnOnce() -> Command) {
+        if self.recording {
+            self.capture(command);
+        }
+    }
+    // High-level operations such as text layout decompose into capturable
+    // primitives. Do not rasterize them or take bitmap leases at record time.
+    pub(crate) fn drawing(&mut self) -> bool {
+        if self.command_target.is_some() && self.recording {
+            return self.failure.is_none();
+        }
+        self.active()
+    }
+    pub(crate) fn capture(&mut self, command: impl FnOnce() -> Command) -> bool {
+        let Some(list) = &self.command_target else {
+            return false;
+        };
+        if !self.recording || !self.owns_commands(list) {
+            self.fail(Error::WRONG_STATE);
+        } else if self.failure.is_none()
+            && let Err(error) = list.append(command())
+        {
+            self.fail(error);
+        }
+        true
+    }
     pub fn draw_command_list(&mut self, list: &CommandList) {
-        if !self.active() {
+        self.draw_commands(list, [0.; 2], None)
+    }
+    pub(crate) fn draw_commands(
+        &mut self,
+        list: &CommandList,
+        offset: Point,
+        source: Option<Rect>,
+    ) {
+        if !self.drawing() {
             return;
         }
-        if !list.closed {
+        if !list.closed.get() {
             return self.fail(Error::WRONG_STATE);
         }
         if let Err(e) = self.device.validate(&list.device) {
@@ -160,9 +308,16 @@ impl RenderTarget {
         let clips = self.clips.len();
         let layers = self.layers.len();
         let clip = self.clip;
-        for command in &list.commands {
+        let [x, y] = offset;
+        let [l, t, ..] = source.unwrap_or([0.; 4]);
+        let base = Matrix::translation([x - l, y - t]).then(state.transform);
+        self.set_transform(base);
+        if let Some(rect) = source {
+            self.push_axis_aligned_clip(rect, Antialias::Aliased);
+        }
+        for command in &list.packets.borrow().commands {
             match command {
-                Command::Transform(m) => self.set_transform(m.then(state.transform)),
+                Command::Transform(m) => self.set_transform(m.then(base)),
                 Command::Tags(tags) => self.set_tags(*tags),
                 Command::Blend(mode) => self.set_primitive_blend(*mode),
                 Command::Antialias(mode) => self.set_antialias_mode(*mode),
@@ -174,6 +329,13 @@ impl RenderTarget {
                 Command::Clear(color) => self.clear(*color),
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),
                 Command::Geometry(g, b) => self.fill_geometry(g, b),
+                Command::Stroke(g, b, width, style) => {
+                    self.draw_geometry(g, b, *width, style.as_ref())
+                }
+                Command::Effect(e, p, r, mode) => self.draw_effect(e, *p, *r, *mode),
+                Command::ColorGlyphs(p, g, b, palette) => {
+                    self.draw_color_glyph_run(*p, g, b, *palette)
+                }
                 Command::Realization(g, b) => self.draw_geometry_realization(g, b),
                 Command::Bitmap(b, r, src, opacity, mode) => {
                     self.draw_bitmap(b, *r, *src, *opacity, *mode)
@@ -184,10 +346,16 @@ impl RenderTarget {
                 break;
             }
         }
+        if source.is_some() && self.failure.is_none() {
+            self.pop_axis_aligned_clip();
+        }
         self.clips.truncate(clips);
         self.layers.truncate(layers);
         self.clip = clip;
         self.state = state;
+        if self.command_target.is_some() {
+            self.capture_state();
+        }
     }
 }
 
@@ -228,4 +396,61 @@ fn sink_version_failure_is_indexed_and_replay_owns_brush_scalars() {
     target.end_draw(&mut gpu).unwrap();
     assert_eq!(gpu.frames[0].quads[0].color, [1.; 4]);
     assert_eq!(target.state.tags, [0; 2]);
+}
+
+#[test]
+fn target_recording_retains_its_writer_and_snapshots_scalar_state_until_replay() {
+    let (mut gpu, d, mut context) = crate::direct2d::tests::setup();
+    let bitmap = context.target().unwrap();
+    let list = Rc::new(d.create_command_list());
+    let mut peer = d.create_device_context();
+    let brush = d.create_solid_color_brush([1., 0., 0., 1.]);
+    context.set_command_target(&list).unwrap();
+    context.set_transform(Matrix::translation([2., 3.]));
+    context.begin_draw();
+    context.fill_rectangle([0., 0., 6., 6.], &brush);
+    brush.set_color([0., 1., 0., 1.]).unwrap();
+    context.set_target(Some(&bitmap));
+    assert_eq!(list.close(), Err(Error::WRONG_STATE));
+    peer.begin_draw();
+    assert_eq!(peer.set_command_target(&list), Err(Error::WRONG_STATE));
+    peer.end_draw(&mut gpu).unwrap();
+    context.end_draw(&mut gpu).unwrap();
+    assert!(gpu.frames.is_empty());
+    list.close().unwrap();
+    assert_eq!(
+        context.set_command_target(&list),
+        Err(Error::INVALID_TARGET)
+    );
+    assert!(context.target().unwrap().same_object(&bitmap));
+    context.begin_draw();
+    context.set_tags([1, 2]);
+    context.draw_commands(&list, [4., 1.], Some([1., 1., 6., 6.]));
+    context.end_draw(&mut gpu).unwrap();
+    let q = &gpu.frames[0].quads[0];
+    assert_eq!(q.bounds, [7., 6., 11., 9.]);
+    assert_eq!(q.color, [1., 0., 0., 1.]);
+    assert_eq!(context.state().tags, [1, 2]);
+    assert_eq!(context.state().transform, Matrix::translation([2., 3.]));
+}
+
+#[test]
+fn unbalanced_recording_fails_at_its_tags_and_cannot_be_published() {
+    let (mut gpu, d, mut context) = crate::direct2d::tests::setup();
+    let list = Rc::new(d.create_command_list());
+    context.begin_draw();
+    context.set_command_target(&list).unwrap();
+    context.set_tags([4, 5]);
+    context.push_layer([0., 0., 1., 1.], 0.5);
+    context.pop_axis_aligned_clip();
+    context.set_tags([7, 8]);
+    assert_eq!(
+        context.end_draw(&mut gpu),
+        Err(DrawError {
+            error: Error::PUSH_POP_UNBALANCED,
+            tags: [4, 5]
+        })
+    );
+    assert_eq!(list.close(), Err(Error::PUSH_POP_UNBALANCED));
+    assert!(gpu.frames.is_empty());
 }

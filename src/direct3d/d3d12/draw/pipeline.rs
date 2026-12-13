@@ -226,6 +226,7 @@ impl Device {
     pub(in crate::direct3d::d3d12) fn mesh_pipeline(
         &self,
         mesh: dxbc::MeshShader,
+        amplification: &[u8],
         pixel: &[u8],
         output: Rc<OutputState>,
         model: dxbc::BindingModel,
@@ -262,7 +263,19 @@ impl Device {
             models,
         )?;
         pso.strip = None;
+        let parent = if amplification.is_empty() {
+            if mesh.payload_bytes != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            None
+        } else {
+            Some(dxbc::Amplification::parse(
+                amplification,
+                mesh.payload_bytes,
+            )?)
+        };
         pso.mesh = Some(Rc::new(mesh::Producer {
+            parent,
             shader: Rc::new(mesh.compute),
             vertex_bytes: l.vertices * l.stride,
             index_bytes: l.primitives * l.corners * 4,

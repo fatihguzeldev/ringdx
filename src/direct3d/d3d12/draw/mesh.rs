@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) struct Producer {
+    pub parent: Option<dxbc::Amplification>,
     pub shader: Rc<dxbc::ComputeShader>,
     pub vertex_bytes: u32,
     pub index_bytes: u32,
@@ -60,8 +61,17 @@ impl<'a> Graphics<'a> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let n = groups.into_iter().product::<u32>();
+        let limit = pipeline.device.buffer_limit().min(128 << 20);
+        let children = if let Some(parent) = &mesh.parent {
+            if u64::from(parent.stride) * u64::from(n) > limit {
+                return Err(Error::UNSUPPORTED);
+            }
+            parent.capacity(groups).ok_or(Error::UNSUPPORTED)?
+        } else {
+            n
+        };
         let largest = mesh.vertex_bytes.max(mesh.index_bytes).max(20);
-        if u64::from(largest) * u64::from(n) > pipeline.device.buffer_limit().min(128 << 20) {
+        if u64::from(largest) * u64::from(children) > limit {
             return Err(Error::UNSUPPORTED);
         }
         self.validate_outputs(pipeline, states, n == 0, queries)
@@ -81,41 +91,81 @@ impl<'a> Graphics<'a> {
             .pipeline
             .and_then(|s| s.mesh.as_ref())
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let output = Output {
-            vertices: BufferMemory::zeroed(mesh.vertex_bytes * n),
-            indices: BufferMemory::zeroed(mesh.index_bytes * n),
-            arguments: BufferMemory::zeroed(20 * n),
-            stride: mesh.stride,
-        };
         let dims = [groups[0], groups[1], groups[2], n];
         let constants = BufferMemory::new(dims.into_iter().flat_map(u32::to_le_bytes).collect());
-        let views = [&output.vertices, &output.indices, &output.arguments].map(|buffer| {
-            Some(modern::StorageView {
-                buffer: buffer.clone(),
-                size: buffer.size(),
-                counter: None,
-                typed_format: None,
-                components: Default::default(),
-                offset: 0,
-            })
-        });
-        renderer.dispatch_modern(&modern::Dispatch {
-            shader: &mesh.shader,
-            predicate: queries.predicate.as_ref(),
-            groups: modern::DispatchGroups::Direct(groups),
-            pipeline_statistics: &[],
-            constants: &[Some(constants.clone())],
-            shader_resources: &[],
-            unordered_access: &views,
-            storage_textures: &[],
-            textures: &[],
-            samplers: &[],
-        })?;
+        let (children, records) = if let Some(parent) = &mesh.parent {
+            let payload = BufferMemory::zeroed(parent.stride * n);
+            dispatch(
+                renderer,
+                &parent.compute,
+                &constants,
+                modern::DispatchGroups::Direct(groups),
+                [&payload],
+                queries,
+            )?;
+            (
+                parent.capacity(groups).ok_or(Error::UNSUPPORTED)?,
+                Some((payload, parent.stride)),
+            )
+        } else {
+            (n, None)
+        };
+        if children == 0 {
+            return Ok(());
+        }
+        // The scratch is reused only after the preceding parent's indexed
+        // draws have consumed it. No amplification group is replayed.
+        let output = Output {
+            vertices: BufferMemory::zeroed(mesh.vertex_bytes * children),
+            indices: BufferMemory::zeroed(mesh.index_bytes * children),
+            arguments: BufferMemory::zeroed(20 * children),
+            stride: mesh.stride,
+        };
+        let buffers = [&output.vertices, &output.indices, &output.arguments];
+        if let Some((payload, stride)) = records {
+            let params = BufferMemory::zeroed(stride);
+            for parent in 0..n {
+                renderer.copy_modern_buffer(&payload, parent * stride, &params, 0, stride)?;
+                dispatch(
+                    renderer,
+                    &mesh.shader,
+                    &params,
+                    modern::DispatchGroups::Indirect {
+                        buffer: &params,
+                        offset: 0,
+                    },
+                    buffers,
+                    queries,
+                )?;
+                self.retire(renderer, queries, &output, &params, children)?;
+            }
+            Ok(())
+        } else {
+            dispatch(
+                renderer,
+                &mesh.shader,
+                &constants,
+                modern::DispatchGroups::Direct(groups),
+                buffers,
+                queries,
+            )?;
+            self.retire(renderer, queries, &output, &constants, n)
+        }
+    }
+
+    fn retire(
+        &self,
+        renderer: &mut impl Renderer,
+        queries: &super::super::queries::Active,
+        output: &Output,
+        constants: &BufferMemory,
+        n: u32,
+    ) -> Result<()> {
         let stream = CountedIndirect {
             source: &output.arguments,
             offset: 0,
             stride: 20,
-            count: &constants,
+            count: constants,
             count_offset: 12,
             first: 0,
             records: n,
@@ -132,7 +182,7 @@ impl<'a> Graphics<'a> {
             &draw,
             Some(IndirectDraw::Stream(stream)),
             queries,
-            Some(&output),
+            Some(output),
         )
     }
 }
@@ -141,4 +191,37 @@ impl GraphicsPipeline {
     pub(in crate::direct3d::d3d12) fn is_mesh(&self) -> bool {
         self.mesh.is_some()
     }
+}
+
+fn dispatch<const N: usize>(
+    renderer: &mut impl Renderer,
+    shader: &Rc<dxbc::ComputeShader>,
+    constants: &BufferMemory,
+    groups: modern::DispatchGroups<'_>,
+    buffers: [&BufferMemory; N],
+    queries: &super::super::queries::Active,
+) -> Result<()> {
+    let views = buffers.map(|buffer| {
+        Some(modern::StorageView {
+            buffer: buffer.clone(),
+            size: buffer.size(),
+            counter: None,
+            typed_format: None,
+            components: Default::default(),
+            offset: 0,
+        })
+    });
+    renderer.dispatch_modern(&modern::Dispatch {
+        shader,
+        predicate: queries.predicate.as_ref(),
+        groups,
+        pipeline_statistics: &[],
+        constants: &[Some(constants.clone())],
+        shader_resources: &[],
+        unordered_access: &views,
+        storage_textures: &[],
+        textures: &[],
+        samplers: &[],
+    })?;
+    Ok(())
 }

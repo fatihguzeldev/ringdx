@@ -1,10 +1,12 @@
 //! Itemization and OpenType shaping retain UTF-16 code unit indices throughout.
 mod bidi;
 mod features;
+mod script;
 use super::{Error, FontFace, Glyph, GlyphOffset, GlyphRun, Result};
 pub(crate) use bidi::levels as bidi_levels;
 use harfrust::{Buffer, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
+pub use script::{Baseline, ScriptProperties};
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 use unicode_bidi::{Level, utf16::BidiInfo};
 pub use unicode_script::Script;

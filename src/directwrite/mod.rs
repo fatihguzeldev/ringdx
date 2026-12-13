@@ -11,8 +11,8 @@ pub use factory::{
 mod analysis;
 pub(crate) use analysis::bidi_levels;
 pub use analysis::{
-    GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script, ShapedRun,
-    TextAnalyzer, TextCluster, Typography, analyze_text,
+    Baseline, GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script,
+    ScriptProperties, ShapedRun, TextAnalyzer, TextCluster, Typography, analyze_text,
 };
 mod color;
 mod images;

@@ -77,6 +77,7 @@ impl FontFile {
             format,
             metrics,
             colors: Default::default(),
+            latin: Default::default(),
             shaper,
         });
         self.faces.borrow_mut().insert(index, Rc::downgrade(&inner));
@@ -115,6 +116,7 @@ struct Face {
     format: OutlineGlyphFormat,
     metrics: Metrics,
     colors: std::cell::OnceCell<Result<super::color::Colors>>,
+    latin: std::cell::OnceCell<Result<Box<[u16; 256]>>>,
     shaper: harfrust::Font,
 }
 #[derive(Clone)]
@@ -129,6 +131,13 @@ impl std::fmt::Debug for FontFace {
     }
 }
 impl FontFace {
+    pub(super) fn latin_glyphs(&self) -> Result<&[u16; 256]> {
+        self.0
+            .latin
+            .get_or_init(|| self.simple_latin_table())
+            .as_deref()
+            .map_err(|e| *e)
+    }
     pub(super) fn colors(&self) -> Result<&super::color::Colors> {
         self.0
             .colors
@@ -202,6 +211,7 @@ impl FontFace {
             metrics,
             colors: Default::default(),
             shaper,
+            latin: Default::default(),
         })))
     }
     pub fn unicode_ranges(&self) -> Vec<std::ops::RangeInclusive<u32>> {

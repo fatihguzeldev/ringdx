@@ -24,13 +24,13 @@ impl From<ReadError> for Error {
     }
 }
 
-struct Selection {
-    scripts: harfrust::ScriptTags,
-    languages: harfrust::LanguageTags,
+pub(super) struct Selection {
+    pub(super) scripts: harfrust::ScriptTags,
+    pub(super) languages: harfrust::LanguageTags,
 }
 
 impl Selection {
-    fn new(script: Script, locale: &str) -> Self {
+    pub(super) fn new(script: Script, locale: &str) -> Self {
         let script = harfrust::Script::from_iso15924_tag(Tag::from_be_bytes(
             script.as_iso15924_tag().to_be_bytes(),
         ));
@@ -90,12 +90,12 @@ impl Selection {
         &self,
         scripts: ScriptList<'_>,
         features: FeatureList<'_>,
-        wanted: Tag,
+        wanted: &[Tag],
     ) -> Result<Vec<usize>> {
         // A LangSys may repeat a feature; walk its lookup list only once.
         let mut selected = Vec::new();
         self.visit(scripts, features.clone(), |tag, index| {
-            if tag == wanted {
+            if wanted.contains(&tag) {
                 selected.push(index);
             }
             Ok(())
@@ -199,6 +199,16 @@ impl FontFace {
         tag: [u8; 4],
         glyphs: &[u16],
     ) -> Result<Vec<u8>> {
+        self.feature_coverage(script, locale, &[Tag::new(&tag)], glyphs)
+    }
+
+    pub(super) fn feature_coverage(
+        &self,
+        script: Script,
+        locale: &str,
+        tags: &[Tag],
+        glyphs: &[u16],
+    ) -> Result<Vec<u8>> {
         if glyphs
             .iter()
             .any(|&g| u32::from(g) >= self.metrics().glyph_count)
@@ -206,7 +216,6 @@ impl FontFace {
             return Err(Error::INVALID_ARGUMENT);
         }
         let selection = Selection::new(script, locale);
-        let tag = Tag::new(&tag);
         let font = self.font_ref();
         let mut result = Vec::new();
         result
@@ -247,7 +256,7 @@ impl FontFace {
         }
         if let Ok(gsub) = font.gsub() {
             let list = gsub.lookup_list()?;
-            for i in selection.lookups(gsub.script_list()?, gsub.feature_list()?, tag)? {
+            for i in selection.lookups(gsub.script_list()?, gsub.feature_list()?, tags)? {
                 match list.lookups().get(i)?.subtables()? {
                     Sub::Single(t) => apply!(t, SingleSubst),
                     Sub::Multiple(t) => apply!(t, MultipleSubst, coverage),
@@ -262,7 +271,7 @@ impl FontFace {
         }
         if let Ok(gpos) = font.gpos() {
             let list = gpos.lookup_list()?;
-            for i in selection.lookups(gpos.script_list()?, gpos.feature_list()?, tag)? {
+            for i in selection.lookups(gpos.script_list()?, gpos.feature_list()?, tags)? {
                 match list.lookups().get(i)?.subtables()? {
                     Pos::Single(t) => apply!(t, SinglePos),
                     Pos::Pair(t) => apply!(t, PairPos),

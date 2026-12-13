@@ -1,4 +1,4 @@
-//! Project large Texture2D load ranges onto a 1-based layer map and a
+//! Project large Texture2D ranges onto a 1-based layer map and a
 //! Texture2DArray. Zero means null, including reads past the captured map.
 use super::*;
 
@@ -28,11 +28,36 @@ impl TextureArray {
     }
 }
 
-pub(super) fn load(
+pub(super) struct Access {
+    pub start: usize,
+    layer: u32,
+    dst: [u32; 2],
+}
+
+impl Access {
+    // A null SRV always reads zero, even when a sampler uses border color.
+    pub(super) fn finish(self, body: &mut Vec<u32>) {
+        body.extend([
+            0x0900_0037,
+            self.dst[0],
+            self.dst[1],
+            0x0010_000a,
+            self.layer,
+            0x0010_0e46,
+            self.layer + 2,
+            0x4001,
+            0,
+        ]);
+    }
+}
+
+/// Rewrite up to and including the resource operand. Samplers, LOD and
+/// gradients still go through the ordinary register linker afterwards.
+pub(super) fn prepare(
     body: &mut Vec<u32>,
     start: usize,
     selector: arrays::Selector<'_>,
-) -> Result<(), ShaderError> {
+) -> Result<Access, ShaderError> {
     let invalid = || ShaderError::invalid(selector.at, "invalid SM5.1 texture array load");
     let prefix = body.split_off(start);
     let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
@@ -42,7 +67,8 @@ pub(super) fn load(
     }
     let dst = &prefix[header..d];
     let mask = dst[0] & 0xf0;
-    if prefix[0] & 0x00ff_ffff != 45
+    let opcode = prefix[0] & 0x00ff_ffff;
+    if !matches!(opcode, 45 | 69..=74)
         || mask == 0
         || dst.len() != 2
         || !matches!(dst[0] & !0xf0, 0x0010_0002 | 0x0010_2002)
@@ -78,30 +104,77 @@ pub(super) fn load(
     let layer = selector.temps;
     let coord = layer + 1;
     let value = layer + 2;
-    // Preserve x, y and the original mip in w. Replace z with the layer.
-    op(54, &[&[0x0010_00b2, coord], &prefix[d..]]);
+    // Load uses an integer slice and a mip in w. Sample uses a float
+    // slice and only xy contributes to its spatial gradients.
+    let lanes = if opcode == 45 { 0xb0 } else { 0x30 };
+    op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..]]);
     op(
         30,
         &[&[0x0010_0042, coord, 0x0010_000a, layer, 0x4001, u32::MAX]],
     );
-    let resource = 0x0010_7000 | (selector.operand[0] & 0xfff);
-    op(
-        prefix[0] & 0x80ff_ffff,
-        &[
-            &extensions,
-            &[
-                0x0010_0002 | mask,
-                value,
-                0x0010_0e46,
+    if opcode != 45 {
+        // Null descriptors sample a safe slice before masking their result.
+        op(
+            55,
+            &[&[
+                0x0010_0042,
                 coord,
-                resource,
-                selector.slot + 1,
-            ],
-        ],
-    );
-    op(
-        55,
-        &[dst, &[0x0010_000a, layer, 0x0010_0e46, value, 0x4001, 0]],
-    );
-    Ok(())
+                0x0010_000a,
+                layer,
+                0x0010_002a,
+                coord,
+                0x4001,
+                0,
+            ]],
+        );
+        op(86, &[&[0x0010_0042, coord, 0x0010_002a, coord]]);
+    }
+    let start = body.len();
+    body.push(prefix[0] & 0x80ff_ffff);
+    body.extend(extensions);
+    body.extend([
+        0x0010_0002 | mask,
+        value,
+        0x0010_0e46,
+        coord,
+        0x0010_7000 | (selector.operand[0] & 0xfff),
+        selector.slot + 1,
+    ]);
+    Ok(Access {
+        start,
+        layer,
+        dst: [dst[0], dst[1]],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaders::dxbc::{ComputeShader, TextureDimension};
+
+    #[test]
+    fn layered_samples_keep_the_sampler_selector_independent() {
+        let (tokens, slots) = RegisterLink::default()
+            .shader(
+                include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil"),
+                &|file, _, first| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(first + if file == File::Srv { 999_999 } else { 15 }),
+                },
+            )
+            .unwrap();
+        let shader = ComputeShader::parse_linked(&tokens).unwrap();
+        assert_eq!(shader.textures().len(), 1);
+        assert_eq!(shader.textures()[0].dimension, TextureDimension::D2Array);
+        assert_eq!(slots.texture_array(1), Some((0, 1_000_000)));
+        assert_eq!(shader.samplers().len(), 16);
+        assert_eq!(slots.location(File::Sampler, 15), (18, 6));
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }

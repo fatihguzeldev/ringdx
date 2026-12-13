@@ -330,7 +330,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
                     // Residency feedback needs the original per-view mapping.
-                    if file == File::Srv && !matches!(opcode, 45 | 121 | 165 | 167) {
+                    if file == File::Srv && !matches!(opcode, 45 | 69..=74 | 121 | 165 | 167) {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
                             return Err(invalid());
@@ -544,7 +544,8 @@ fn lower_linked(
             body.extend_from_slice(packet);
             continue;
         }
-        let start = body.len();
+        let mut start = body.len();
+        let mut texture = None;
         let mut selectors = Vec::new();
         let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
         body.extend_from_slice(&packet[..pos]);
@@ -568,7 +569,7 @@ fn lower_linked(
                 let id = *packet.get(first).ok_or_else(invalid)?;
                 let range = &mut ranges[*ids.get(&(file, id)).ok_or_else(invalid)?];
                 if let Some(Indexed::Texture(array)) = range.array {
-                    if end != length || !selectors.is_empty() {
+                    if texture.is_some() || !selectors.is_empty() {
                         return Err(invalid());
                     }
                     let selector = arrays::Selector {
@@ -579,8 +580,11 @@ fn lower_linked(
                         temps: temps.ok_or_else(invalid)?,
                         at,
                     };
-                    textures::load(&mut body, start, selector)?;
-                    continue 'packets;
+                    let access = textures::prepare(&mut body, start, selector)?;
+                    start = access.start;
+                    texture = Some(access);
+                    pos = end;
+                    continue;
                 }
                 if let Some(Indexed::Buffer(index)) = range.array {
                     // BUFINFO uses only descriptor counts. Do not gather
@@ -655,6 +659,9 @@ fn lower_linked(
         if !selectors.is_empty() {
             let instruction = body.split_off(start);
             uniform_resources::expand_array(&instruction, selectors, at, &mut body)?;
+        }
+        if let Some(access) = texture {
+            access.finish(&mut body);
         }
     }
     let declarations: usize = ranges

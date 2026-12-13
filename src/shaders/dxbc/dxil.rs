@@ -14,7 +14,13 @@ pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -
 
 type Result<T> = std::result::Result<T, ShaderError>;
 
-fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<bitcode::Record>)> {
+#[derive(Clone, Copy)]
+struct Profile {
+    stage: u32,
+    minor: u32,
+}
+
+fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
     let invalid = || ShaderError::invalid(chunk.offset, "invalid DXIL program header");
     let model = chunk.word(0)?;
     if chunk.bytes.get(8..12) != Some(b"DXIL")
@@ -23,7 +29,12 @@ fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<bitcode::Record>)> {
     {
         return Err(invalid());
     }
-    if !matches!(model >> 16, 0..=2 | 5) || model & 0xffff != 0x60 || chunk.word(12)? != 0x100 {
+    let minor = model & 15;
+    if !matches!(model >> 16, 0..=2 | 5)
+        || model & 0xfff0 != 0x60
+        || minor > 5
+        || chunk.word(12)? != 0x100 + minor
+    {
         return Err(ShaderError::unsupported(
             chunk.offset,
             "DXIL stage or version",
@@ -39,7 +50,10 @@ fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     Ok((
-        model >> 16,
+        Profile {
+            stage: model >> 16,
+            minor,
+        },
         bitcode::parse(&chunk.bytes[start..], chunk.offset + start)?,
     ))
 }
@@ -72,7 +86,7 @@ mod tests {
                 offset,
             })
             .unwrap();
-            assert_eq!(kind, stage);
+            assert_eq!(kind.stage, stage);
             assert!(records.iter().any(|r| r.block == 12
                 && r.code == 34
                 && !r.args.is_empty()
@@ -106,6 +120,32 @@ mod tests {
         assert_eq!(shader.max_vertices(), 3);
         assert_eq!(shader.input_read_masks(), &[15, 15]);
         validate(shader.source());
+    }
+
+    #[test]
+    fn feedback_variants_preserve_mip_mode_and_operation() {
+        use crate::shaders::dxbc::{container::Parts, registers};
+        // Feedback shaders use -T <stage>_6_5.
+        for (bytes, expected) in [
+            (fixture!("write_feedback.ps"), 0x700),
+            (fixture!("write_feedback_bias.ps"), 0xf01),
+            (fixture!("write_feedback_level.cs"), 0x702),
+            (fixture!("write_feedback_grad.cs"), 0xf03),
+        ] {
+            let (container, _) = registers(bytes).unwrap();
+            let program = Parts::parse(&container).unwrap().program.unwrap().0;
+            let mut offset = 8;
+            let mut found = vec![];
+            while offset < program.bytes.len() {
+                let token = program.word(offset).unwrap();
+                if (0x700..=0x703).contains(&(token & 0x7ff)) {
+                    found.push(token & 0x00ff_ffff);
+                }
+                assert_ne!(token >> 24, 0);
+                offset += ((token >> 24) & 0x7f) as usize * 4;
+            }
+            assert_eq!(found, [expected]);
+        }
     }
 
     #[test]

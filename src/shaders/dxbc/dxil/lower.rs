@@ -2,6 +2,7 @@
 //! shaders. Descriptor locations stay in their original register spaces until
 //! the common pipeline linker packs them into per-stage backend slots.
 mod buffers;
+mod feedback;
 mod flow;
 mod math;
 mod scalar;
@@ -205,10 +206,22 @@ impl Body {
                 )?;
                 return Ok(None);
             }
-            (57, "createHandle", &[class, id, index, Boolean(flag)]) => Handle {
-                class: class.number(at)?,
-                index: self.handle_index(id.number(at)?, index, flag)?,
-            },
+            (57, "createHandle", &[class, id, index, Boolean(flag)]) => {
+                let class = class.number(at)?;
+                let id = id.number(at)?;
+                let index = self.handle_index(id, index, flag)?;
+                if class == 1
+                    && let Some(&region_used) = self.sig.feedback.get(&id)
+                {
+                    Feedback { index, region_used }
+                } else {
+                    Handle { class, index }
+                }
+            }
+            (174..=177, _, _) => {
+                self.write_feedback(op, name, args)?;
+                return Ok(None);
+            }
             (
                 59,
                 "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32",
@@ -651,14 +664,14 @@ impl Body {
 
 pub(super) fn program(
     parts: &Parts<'_>,
-    stage: u32,
+    profile: super::Profile,
     records: &[Record],
     at: usize,
 ) -> Result<Vec<u32>> {
     let mut values = Values::parse(records, at)?;
     let md = Metadata::new(records, &values.values, at)?;
-    let mut words = vec![stage << 16 | 0x51, 0];
-    let sig = declarations::declarations(&mut words, parts, &md, stage, at)?;
+    let mut words = vec![profile.stage << 16 | 0x51, 0];
+    let sig = declarations::declarations(&mut words, parts, &md, profile, at)?;
     let mut body = Body {
         code: vec![],
         sig,

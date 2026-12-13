@@ -38,6 +38,10 @@ pub(super) enum Value {
         mask: u8,
         float: bool,
     },
+    Feedback {
+        index: HandleIndex,
+        region_used: bool,
+    },
     Handle {
         class: u32,
         index: HandleIndex,

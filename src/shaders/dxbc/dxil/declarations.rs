@@ -6,6 +6,7 @@ pub(super) struct Signatures {
     pub threads: u32,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
+    pub feedback: std::collections::BTreeMap<u32, bool>,
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
 
@@ -42,9 +43,13 @@ pub(super) fn declarations(
     words: &mut Vec<u32>,
     parts: &Parts<'_>,
     md: &Metadata<'_>,
-    stage: u32,
+    profile: super::Profile,
     at: usize,
 ) -> Result<Signatures> {
+    let super::Profile {
+        stage,
+        minor: version,
+    } = profile;
     let invalid = || ShaderError::invalid(at, "DXIL declaration disagrees with container");
     let [kind, major, minor] = *md.named("dx.shaderModel")? else {
         return Err(invalid());
@@ -59,8 +64,8 @@ pub(super) fn declarations(
             2 => "gs",
             _ => "cs",
         }
-        || [md.number(major)?, md.number(minor)?] != [6, 0]
-        || [md.number(dx_major)?, md.number(dx_minor)?] != [1, 0]
+        || [md.number(major)?, md.number(minor)?] != [6, version]
+        || [md.number(dx_major)?, md.number(dx_minor)?] != [1, version]
     {
         return Err(invalid());
     }
@@ -176,6 +181,7 @@ pub(super) fn declarations(
             }
         }
     }
+    let mut feedback = std::collections::BTreeMap::new();
     let mut typed_buffers = std::collections::BTreeMap::new();
     if resources != 0 {
         let classes = md.node(resources)?;
@@ -218,6 +224,26 @@ pub(super) fn declarations(
                             Some(texture_component(md, *component, at)?),
                         )
                     }
+                    (1, 17, [coherent, counter, rov, layout])
+                        if version >= 5
+                            && [
+                                md.number(*coherent)?,
+                                md.number(*counter)?,
+                                md.number(*rov)?,
+                            ] == [0; 3] =>
+                    {
+                        let [tag, mode] = *md.node(*layout)? else {
+                            return Err(invalid());
+                        };
+                        let mode = md.number(mode)?;
+                        if md.number(tag)? != 2
+                            || mode > 1
+                            || feedback.insert(md.number(id)?, mode == 1).is_some()
+                        {
+                            return Err(invalid());
+                        }
+                        (157, 0x1e000, None)
+                    }
                     (1, 11, [coherent, counter, rov, _])
                         if [
                             md.number(*coherent)?,
@@ -258,6 +284,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        feedback,
         geometry_width,
         typed_buffers,
         input,

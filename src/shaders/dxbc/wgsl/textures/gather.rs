@@ -119,12 +119,7 @@ pub(super) fn emit(
     let binding = texture.binding();
     let sampler = gather.sampler;
     let (_, settings, state) = super::sampler_parameters(sampler, gather.indexed);
-    let border = sampler_texture_settings(result, binding, sampler, helpers, gather.indexed);
-    let color = if gather.indexed {
-        format!("clamp(state_color, {border}_lo, {border}_hi)")
-    } else {
-        border.clone()
-    };
+    let border = sampler_texture_settings(result, texture, sampler, helpers, gather.indexed);
     let comparison = inst.operation.comparison_sample();
     let comparison_control = if comparison {
         format!("DxSamplerComparison({settings}.x, reference, {border}_unorm, channel)")
@@ -167,6 +162,12 @@ pub(super) fn emit(
             "textureNumLevels"
         };
         let tex = atlas::view(texture, virtualized, "view_layer");
+        let color = super::sampler_border(
+            &border,
+            gather.indexed,
+            virtualized && texture.indexed,
+            &tex,
+        );
         writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32, mapping: u32{state}{view_param}) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{

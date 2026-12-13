@@ -133,6 +133,7 @@ struct SamplerTexture {
     sampler: u32,
     bound: bool,
     indexed_format: Option<PixelFormat>,
+    local_border: bool,
     color: [u32; 4],
     unorm: u32,
 }
@@ -227,9 +228,19 @@ impl SamplerSettings {
         }
         let textures = (texture_slots != 0 || overflow).then(|| {
             // An indexed SRV can pair with an ordinary sampler and vice versa.
-            let indexed_views = views
-                .filter(|v| v.indexed)
-                .fold(0u128, |mask, v| mask | (1u128 << v.slot));
+            let mut indexed_views = 0u128;
+            let mut mixed_views = 0u128;
+            for texture in views.filter(|v| v.indexed) {
+                let bit = 1u128 << texture.slot;
+                indexed_views |= bit;
+                if atlas
+                    && (border_slots != 0 || indexed_slots != 0 || overflow)
+                    && let Some(Some(view)) = bindings.textures.get(texture.slot as usize)
+                    && atlas::mixed_borders(texture, view)
+                {
+                    mixed_views |= bit;
+                }
+            }
             pairs
                 .filter(|pair| {
                     let bit = native_bit(pair.sampler_slot);
@@ -257,10 +268,19 @@ impl SamplerSettings {
                                 let d = s.desc();
                                 [d.u, d.v, d.w].contains(&AddressMode::Border)
                             });
+                    let indexed =
+                        indexed_slots.checked_shr(pair.sampler_slot).unwrap_or(0) & 1 != 0;
+                    let local_border =
+                        (border || indexed) && mixed_views & (1u128 << pair.texture_slot) != 0;
                     let color = if border {
                         format.map_or([0; 4], |format| {
                             let input = state.map_or([0.; 4], SamplerBinding::border_color);
-                            border::color(format, input).map(f32::to_bits)
+                            if local_border {
+                                input
+                            } else {
+                                border::color(format, input)
+                            }
+                            .map(f32::to_bits)
                         })
                     } else {
                         [0; 4]
@@ -269,14 +289,8 @@ impl SamplerSettings {
                         texture: pair.texture_binding(),
                         sampler: SamplerUse::binding_for(pair.stage, pair.sampler_slot),
                         bound: format.is_some(),
-                        indexed_format: if indexed_slots.checked_shr(pair.sampler_slot).unwrap_or(0)
-                            & 1
-                            != 0
-                        {
-                            format
-                        } else {
-                            None
-                        },
+                        indexed_format: format.filter(|_| indexed && !local_border),
+                        local_border,
                         color,
                         unorm: if pair.comparison {
                             view.and_then(comparison_bits).unwrap_or(0)
@@ -288,7 +302,11 @@ impl SamplerSettings {
                 // Identical to the generated defaults; avoid searching and
                 // rebuilding a large source string for each ordinary pair.
                 .filter(|t| {
-                    !t.bound || t.unorm != 0 || t.indexed_format.is_some() || t.color != [0; 4]
+                    !t.bound
+                        || t.unorm != 0
+                        || t.local_border
+                        || t.indexed_format.is_some()
+                        || t.color != [0; 4]
                 })
                 .collect()
         });
@@ -416,6 +434,15 @@ impl SamplerSettings {
         }
         for border in self.textures.iter().flat_map(|textures| textures.iter()) {
             let name = format!("dx_sampler_border_{}_{}", border.texture, border.sampler);
+            if border.local_border {
+                let declaration = format!("const {name}_local = false;");
+                if let Some(start) = source.find(&declaration) {
+                    source.to_mut().replace_range(
+                        start..start + declaration.len(),
+                        &format!("const {name}_local = true;"),
+                    );
+                }
+            }
             if let Some(format) = border.indexed_format {
                 let bounds =
                     format!("const {name}_lo = vec4<f32>(0.0);\nconst {name}_hi = vec4<f32>(1.0);");
@@ -856,6 +883,30 @@ fn comparison_bits(view: &TextureView) -> Option<u32> {
     }
 }
 
+fn validate_sample_format(
+    component: TextureComponent,
+    format: PixelFormat,
+    filter: bool,
+    features: wgpu::Features,
+) -> Result<()> {
+    if let PixelFormat::Typed(format) = format {
+        let layout = crate::webgpu::typed::Layout::select(format, features)
+            .ok_or(RenderError::Unsupported)?;
+        let actual = layout.format().sample_type(None, Some(features));
+        match (component, actual) {
+            (TextureComponent::Float, Some(wgpu::TextureSampleType::Float { filterable }))
+                if !filter || filterable => {}
+            (TextureComponent::Uint, Some(wgpu::TextureSampleType::Uint))
+            | (TextureComponent::Sint, Some(wgpu::TextureSampleType::Sint))
+                if !filter => {}
+            _ => return Err(RenderError::InvalidCall),
+        }
+    } else if component != TextureComponent::Float {
+        return Err(RenderError::InvalidCall);
+    }
+    Ok(())
+}
+
 fn validate_view(
     binding: TextureUse,
     view: &TextureView,
@@ -882,27 +933,15 @@ fn validate_view(
     {
         return Err(RenderError::InvalidCall);
     }
-    if let PixelFormat::Typed(format) = view.levels[0].format() {
-        let layout = crate::webgpu::typed::Layout::select(format, features)
-            .ok_or(RenderError::Unsupported)?;
-        let actual = layout.format().sample_type(None, Some(features));
-        match (binding.component, actual) {
-            (TextureComponent::Float, Some(wgpu::TextureSampleType::Float { filterable }))
-                if !filter || filterable => {}
-            (TextureComponent::Uint, Some(wgpu::TextureSampleType::Uint))
-            | (TextureComponent::Sint, Some(wgpu::TextureSampleType::Sint))
-                if !filter => {}
-            _ => return Err(RenderError::InvalidCall),
-        }
-    } else if binding.component != TextureComponent::Float {
-        return Err(RenderError::InvalidCall);
-    }
+    validate_sample_format(binding.component, first.format(), filter, features)?;
     for level in view.levels.iter() {
-        if binding.indexed && !first.format().shares_indexed_sampling(level.format())
-            || array
-                && (level.sample_count() != first.sample_count()
-                    || !binding.indexed
-                        && (level.format() != first.format() || level.bounds() != first.bounds()))
+        if binding.indexed && !first.format().shares_indexed_sampling(level.format()) {
+            validate_sample_format(binding.component, level.format(), filter, features)?;
+        }
+        if array
+            && (level.sample_count() != first.sample_count()
+                || !binding.indexed
+                    && (level.format() != first.format() || level.bounds() != first.bounds()))
         {
             return Err(RenderError::InvalidCall);
         }
@@ -1780,9 +1819,10 @@ impl Renderer {
                             << (16 * (view_slot % 2));
                 }
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
+                // Indexed selectors supply missing channels per descriptor.
                 if loads
                     && (view.aspect != TextureAspect::Color
-                        || missing_alpha(format.sampling_format(binding.indexed)))
+                        || !binding.indexed && missing_alpha(format))
                 {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }

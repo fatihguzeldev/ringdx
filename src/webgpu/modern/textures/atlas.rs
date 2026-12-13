@@ -89,11 +89,20 @@ fn mixed_layers<T: PartialEq>(
     binding.indexed
         && view.levels.first().is_some_and(|first| {
             let original = key(first);
+            let count = if binding.dimension == TextureDimension::D3 {
+                view.levels.len()
+            } else {
+                view.depth_or_array_layers as usize
+            };
             view.levels
                 .iter()
-                .take(view.depth_or_array_layers as usize)
+                .take(count)
                 .any(|image| key(image) != original)
         })
+}
+
+pub(super) fn mixed_borders(binding: TextureUse, view: &TextureView) -> bool {
+    mixed_layers(binding, view, |image| image.format().sampling_format(true))
 }
 
 fn requires_atlas(binding: TextureUse, view: &TextureView, layers: u32) -> bool {
@@ -770,7 +779,7 @@ impl<'a> Plan<'a> {
             let samples = first.sample_count();
             rows[slot] = [first_row as u32, first.width(), first.height(), depth];
             let alpha = if view.aspect != TextureAspect::Color
-                || super::missing_alpha(first.format().sampling_format(binding.indexed))
+                || !binding.indexed && super::missing_alpha(first.format())
             {
                 match binding.component {
                     TextureComponent::Float => 1.0f32.to_bits(),
@@ -780,14 +789,20 @@ impl<'a> Plan<'a> {
                 0
             };
             rows[slot + 1] = [mips, samples, alpha, 0];
-            if volume || layer_mips.is_some() || mixed_layers(binding, view, Image::bounds) {
+            let borders = mixed_borders(binding, view);
+            if volume
+                || borders
+                || layer_mips.is_some()
+                || mixed_layers(binding, view, Image::bounds)
+            {
                 // Each local header addresses the original shared plane rows.
                 rows.try_reserve(2 * depth as usize + 1)
                     .map_err(|_| RenderError::OutOfMemory)?;
                 if !rows.len().is_multiple_of(2) {
                     rows.push([0; 4]);
                 }
-                rows[slot + 1][3] = (rows.len() / 2) as u32;
+                let headers = rows.len();
+                rows[slot + 1][3] = (headers / 2) as u32;
                 if volume {
                     volume_headers(view, first_row, alpha, max, &mut rows)?;
                 } else {
@@ -796,6 +811,9 @@ impl<'a> Plan<'a> {
                         rows.push([first_row as u32, image.width(), image.height(), depth]);
                         rows.push([mips, samples, alpha, 0]);
                     }
+                }
+                if borders {
+                    border_rows(view, headers, first_row, &mut rows)?;
                 }
             }
             let visible = (0..slots).filter(|&slot| {
@@ -918,6 +936,40 @@ impl<'a> Plan<'a> {
             extents,
         })
     }
+}
+
+// Each distinct range costs just two rows. The fourth word of each
+// local header is free after layer selection.
+fn border_rows(
+    view: &TextureView,
+    headers: usize,
+    first_row: usize,
+    rows: &mut Vec<[u32; 4]>,
+) -> Result<()> {
+    let volume = view.dimension == TextureDimension::D3;
+    let mut ranges = HashMap::new();
+    for (layer, header) in (headers..rows.len()).step_by(2).enumerate() {
+        let plane = if volume {
+            rows[header][0] as usize - first_row
+        } else {
+            layer
+        };
+        let format = view.levels[plane].format().sampling_format(true);
+        let offset = match ranges.entry(format) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let offset = rows.len() as u32;
+                rows.try_reserve(2).map_err(|_| RenderError::OutOfMemory)?;
+                rows.extend(
+                    [f32::MIN, f32::MAX]
+                        .map(|value| super::border::color(format, [value; 4]).map(f32::to_bits)),
+                );
+                *entry.insert(offset)
+            }
+        };
+        rows[header + 1][3] = offset;
+    }
+    Ok(())
 }
 
 // Texture3D chains are contiguous and shrink in Z at each mip. Validate

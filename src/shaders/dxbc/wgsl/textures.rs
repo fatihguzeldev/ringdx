@@ -330,18 +330,23 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str, vi
 
 fn sampler_texture_settings(
     result: &mut String,
-    binding: u32,
+    texture: TextureUse,
     sampler: u32,
     helpers: &mut HashSet<String>,
     indexed_border: bool,
 ) -> String {
+    let binding = texture.binding();
     let border = format!("dx_sampler_border_{binding}_{sampler}");
     if helpers.insert(border.clone()) {
         writeln!(
             result,
-            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\nconst {border}_unorm = 0u;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\nconst {border}_unorm = 0u;"
         )
         .unwrap();
+        if texture.indexed {
+            writeln!(result, "const {border}_local = false;").unwrap();
+        }
+        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
     }
     if indexed_border && helpers.insert(format!("{border}_bounds")) {
         writeln!(
@@ -350,6 +355,20 @@ fn sampler_texture_settings(
         ).unwrap();
     }
     border
+}
+
+fn sampler_border(border: &str, indexed: bool, local: bool, tex: &str) -> String {
+    let color = if indexed {
+        format!("clamp(state_color, {border}_lo, {border}_hi)")
+    } else {
+        border.to_owned()
+    };
+    if local {
+        let raw = if indexed { "state_color" } else { border };
+        format!("dx_atlas_border({tex}, {border}_local, {raw}, {color})")
+    } else {
+        color
+    }
 }
 
 fn sampler_parameters(sampler: u32, indexed: bool) -> (String, String, &'static str) {
@@ -449,7 +468,7 @@ fn emit_sample(
     let offset = offset_argument(texture.dimension, inst.texture_offset);
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
     let indexed = shader.program.indexed_sampler(slot);
-    let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
+    let border = sampler_texture_settings(result, texture, sampler, helpers, indexed);
     let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
     let (view_param, minimum) = view_parameters(texture);
     let compare_args = if comparison {
@@ -563,11 +582,7 @@ fn emit_sample(
             } else {
                 "DX_ORDINARY_SAMPLE".to_owned()
             };
-            let color = if indexed {
-                format!("clamp(state_color, {border}_lo, {border}_hi)")
-            } else {
-                border.clone()
-            };
+            let color = sampler_border(&border, indexed, virtualized && texture.indexed, &tex);
             let options =
                 format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {color}, {filter}");
             let minimum = if inst.min_lod.is_some() {

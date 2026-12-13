@@ -16,6 +16,14 @@ fn dx_atlas_view(tex: DxAtlasTexture, layer: u32) -> DxAtlasTexture {
     return DxAtlasTexture(first + layer, tex.volume);
 }
 
+// The uniform case specializes away. Mixed views point at two shared
+// rows of per-channel bounds through their local header.
+fn dx_atlas_border(tex: DxAtlasTexture, per_view: bool, raw: vec4<f32>, uniform_color: vec4<f32>) -> vec4<f32> {
+    if !per_view { return uniform_color; }
+    let row = dx_atlas_row(tex.slot * 2u + 1u).w;
+    return clamp(raw, bitcast<vec4<f32>>(dx_atlas_row(row)), bitcast<vec4<f32>>(dx_atlas_row(row + 1u)));
+}
+
 fn dx_atlas_levels(tex: DxAtlasTexture) -> u32 {
     return dx_atlas_row(tex.slot * 2u + 1u).x;
 }

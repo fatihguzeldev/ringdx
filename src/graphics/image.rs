@@ -224,12 +224,14 @@ impl PixelFormat {
             Self::Compressed(CompressedFormat::Bc6hSf16) => {
                 (Self::Typed(TypedFormat::Rgba16Float), 7)
             }
+            Self::Compressed(CompressedFormat::Bc6hUf16) | Self::PackedRgb(_) => (self, 7),
             _ => self
                 .unorm8_channels()
                 .map_or((self, 0xf), |channels| (Self::Abgr8888, channels)),
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn sampling_format(self, indexed: bool) -> Self {
         if indexed {
             self.indexed_sampling().0
@@ -238,6 +240,7 @@ impl PixelFormat {
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn shares_indexed_sampling(self, other: Self) -> bool {
         self == other || self.sampling_format(true) == other.sampling_format(true)
     }
@@ -1155,6 +1158,7 @@ mod tests {
             (Typed(Rgba16Float), 7)
         );
         assert!(!Compressed(Bc6hUf16).shares_indexed_sampling(Typed(Rgba16Float)));
+        assert_eq!(Compressed(Bc6hUf16).indexed_sampling().1, 7);
     }
 
     #[test]

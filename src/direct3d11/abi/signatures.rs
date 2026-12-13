@@ -441,6 +441,7 @@ impl Interface {
                 }
             }
             Self::WriteTypography => const { &[h(2).with_wide_argument(1), u(1), h(3)] },
+            Self::WriteNumberSubstitution => &[],
             Self::WriteTextAnalyzer => {
                 const {
                     &[

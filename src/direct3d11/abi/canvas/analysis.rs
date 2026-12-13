@@ -3,6 +3,7 @@
 use super::super::InterfaceRef;
 use super::*;
 mod extended;
+mod numbers;
 mod source;
 
 fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
@@ -132,7 +133,7 @@ impl Process {
                 Ok(0)
             };
         }
-        let text = layout::utf16(host, a[0], len)?;
+        let mut text = layout::utf16(host, a[0], len)?;
         let (face, _) = self.font_face(host, a[if glyphs { 2 } else { 7 }])?;
         let em_size = if glyphs { 1. } else { f32::from_bits(a.u32(8)) };
         let mode = placements(host, a, slot == 9)?;
@@ -150,9 +151,14 @@ impl Process {
         } else {
             fonts::name(host, a[axis + 3])?
         };
-        if glyphs && a[7] != 0 {
-            return Err(NOT_IMPLEMENTED);
-        }
+        let labels = if glyphs && a[7] != 0 {
+            Some(self.substitute_digits(host, a[7], &mut text, rtl)?)
+        } else {
+            if !glyphs {
+                numbers::restore(host, a[2], &mut text)?;
+            }
+            None
+        };
         let f = if glyphs { 8 } else { axis + 4 };
         let count = a.u32(f + 2);
         if count > len {
@@ -235,7 +241,9 @@ impl Process {
             let text_props = binary_u16((0..clusters.len()).map(|i| {
                 let before = i == 0 || clusters[i] != clusters[i - 1];
                 let after = i + 1 == clusters.len() || clusters[i] != clusters[i + 1];
-                u16::from(before && after) | u16::from(after) << 2
+                u16::from(before && after)
+                    | u16::from(after) << 2
+                    | labels.as_ref().map_or(0, |v| v[i])
             }));
             publish(
                 host,
@@ -254,7 +262,6 @@ impl Process {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            host.validate_read(a[2], text.len() * 2)?;
             host.validate_read(a[5], ids.len() * 2)?;
             extended::positions(host, &positions, a[f + 3], a[f + 4])
         }

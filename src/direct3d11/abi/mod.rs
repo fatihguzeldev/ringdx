@@ -142,6 +142,14 @@ pub enum TextAnalysis<'a> {
 }
 
 pub trait Host {
+    /// Resolve the selected virtual culture and its optional user overrides.
+    fn dwrite_digit_preferences(
+        &self,
+        _locale: &str,
+        _ignore_user_override: bool,
+    ) -> Result<Option<crate::directwrite::NumberSubstitution>> {
+        Ok(None)
+    }
     fn dwrite_analysis_attributes(
         &mut self,
         _source: u64,

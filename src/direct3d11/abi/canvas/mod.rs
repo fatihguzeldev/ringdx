@@ -36,6 +36,7 @@ pub(super) struct Bindings {
 pub(super) enum Canvas {
     Drawing(d2::Factory),
     Layers(color::Layers),
+    Numbers(dw::NumberSubstitution, String),
     Analyzer(dw::TextAnalyzer),
     Params(dw::RenderingParams),
     Analysis(dw::GlyphRunAnalysis, dw::TextureType, bool),
@@ -111,6 +112,7 @@ impl Canvas {
 
     pub(super) fn primary(&self) -> I {
         match self {
+            Self::Numbers(..) => I::WriteNumberSubstitution,
             Self::Analyzer(_) => I::WriteTextAnalyzer2,
             Self::Params(_) => I::WriteRenderingParams2,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
@@ -311,6 +313,7 @@ impl Process {
                 }
                 26 | 27 => self.create_fallback(host, factory, slot, args[0]),
                 28 => self.translate_color(host, args),
+                22 => self.create_substitution(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
                 23 | 30 => self.run_analysis(host, slot, args),
                 10..=12 | 25 | 29 => self.rendering_params(host, slot, args),

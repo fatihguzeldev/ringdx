@@ -1069,3 +1069,75 @@ fn analyzer_callbacks_join_fragmented_utf16_and_propagate_the_first_sink_error()
         }
     }
 }
+
+#[test]
+fn number_substitution_survives_release_between_shaping_and_placement() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, factory) = writing(width);
+        let out = h.base + 32;
+        let face = crate::directwrite::FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+        let expected = face.glyph_index('۲');
+        assert_ne!(expected, face.glyph_index('2'));
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace2,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(factory, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        let locale = wide(&mut h, 128, "fa-IR");
+        call!(factory, 22, &[3, locale, 1, out]).unwrap();
+        let subst = memory::pointer(&h, out).unwrap();
+        let text = wide(&mut h, 160, "2");
+        let script = h.base + 184;
+        let map = h.base + 200;
+        let props = map + 8;
+        let ids = props + 8;
+        let flags = ids + 8;
+        let advances = flags + 8;
+        let offsets = advances + 8;
+        call!(
+            analyzer,
+            7,
+            &[
+                text, 1, face, 0, 0, script, locale, subst, 0, 0, 0, 1, map, props, ids, flags, out
+            ]
+        )
+        .unwrap();
+        assert_eq!(u16::from_le_bytes(memory::read(&h, ids).unwrap()), expected);
+        assert_eq!(call!(subst, 2, &[]), Ok(0));
+        let args = [
+            text,
+            map,
+            props,
+            1,
+            ids,
+            flags,
+            1,
+            face,
+            u64::from(16f32.to_bits()),
+            0,
+            0,
+            script,
+            locale,
+            0,
+            0,
+            0,
+            advances,
+            offsets,
+        ];
+        call!(analyzer, 8, &args).unwrap();
+        let saved = memory::read::<4>(&h, advances).unwrap();
+        h.store(208, &[0xff, 0xff]);
+        assert_eq!(call!(analyzer, 8, &args), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(memory::read::<4>(&h, advances).unwrap(), saved);
+    }
+}

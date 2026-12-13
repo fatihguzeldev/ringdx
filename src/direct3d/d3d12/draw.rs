@@ -193,6 +193,12 @@ impl GraphicsTable {
         for (slot, stage) in result[2..].iter_mut().zip(&self.extra) {
             *slot = stage.as_ref().map(&mut bind).transpose()?;
         }
+        let pixel = result[1].as_ref().unwrap().clone();
+        if !pixel.writes.is_empty() {
+            for stage in result.iter_mut().flatten() {
+                *stage = stage.isolate_reads(&pixel)?;
+            }
+        }
         Ok(result)
     }
 }

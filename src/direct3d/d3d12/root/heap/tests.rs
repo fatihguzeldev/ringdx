@@ -79,6 +79,91 @@ fn device(gpu: &Gpu) -> Device {
 }
 
 #[test]
+fn placed_compute_reads_refresh_before_each_dispatch() {
+    let mut gpu = Gpu::default();
+    let device = device(&gpu);
+    let heap = device
+        .create_buffer_heap(HeapType::Default, 131072)
+        .unwrap();
+    let src = device
+        .create_placed_buffer(&heap, 65536, 256, ResourceState::COMMON)
+        .unwrap();
+    let dst = device
+        .create_placed_buffer(&heap, 0, 64, ResourceState::COMMON)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(&crate::test_dxbc::compute_buffer_srv_file(2))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    table.write_srv(0, Some((&src, 4..8))).unwrap();
+    table.write_srv(1, Some((&src, 128..136))).unwrap();
+    table.write_uav(0, Some((&dst, 0..64))).unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.dispatch([1; 3]);
+    list.close().unwrap();
+    device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap()
+        .execute_command_lists(&[&list])
+        .unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.0, 4); // One pair of GPU copies per dispatch.
+    for reads in &gpu.1 {
+        assert_eq!([reads[0].size(), reads[1].size()], [4, 8]);
+        assert!(reads.iter().all(|r| r.id() != dst.memory().id()));
+    }
+}
+
+#[test]
+fn placed_vertex_reads_use_the_pixels_writable_heap_without_masking_overlap() {
+    use crate::{graphics::programmable::Assembly, test_dxbc as dxbc};
+    let device = device(&Gpu::default());
+    let heap = device
+        .create_buffer_heap(HeapType::Default, 131072)
+        .unwrap();
+    let src = device
+        .create_placed_buffer(&heap, 65536, 64, ResourceState::COMMON)
+        .unwrap();
+    let dst = device
+        .create_placed_buffer(&heap, 0, 64, ResourceState::COMMON)
+        .unwrap();
+    let table = device
+        .create_graphics_pipeline(
+            &dxbc::raw_buffer_position_vertex_shader(),
+            &dxbc::pixel_buffer_srv_file(0, true),
+            Assembly::Triangles,
+            &[],
+        )
+        .unwrap()
+        .create_table()
+        .unwrap();
+    table.vertex().write_srv(4, Some((&src, 16..32))).unwrap();
+    for writable in [&dst, &src] {
+        table.pixel().write_uav(1, Some((writable, 0..64))).unwrap();
+        let stages = table.snapshot(&mut Default::default()).unwrap();
+        let vs = stages[0].as_ref().unwrap();
+        let ps = stages[1].as_ref().unwrap();
+        let check = vs.validate_with_uavs(
+            &mut Default::default(),
+            ResourceState::NON_PIXEL_SHADER_RESOURCE,
+            ps,
+        );
+        if writable.same_object(&src) {
+            assert_eq!(check, Err(Error::UNSUPPORTED));
+        } else {
+            check.unwrap();
+            let read = vs.reads[4].as_ref().unwrap();
+            assert_eq!((read.offset, read.size, read.buffer.size()), (0, 16, 16));
+            assert_ne!(read.buffer.id(), dst.memory().id());
+        }
+    }
+}
+
+#[test]
 fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
     use super::super::{Pipeline, Signature, Stage, State};
     use crate::{

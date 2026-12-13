@@ -34,13 +34,28 @@ async fn dispatch_dxil_handles(
     let result = device.create_buffer(HeapType::Readback, 16, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
+    let heap = device.create_buffer_heap(HeapType::Default, 131072)?;
+    let placed = device.create_placed_buffer(&heap, 65536, 8, S::COPY_DEST)?;
     for slot in 0..2u32 {
         let start = slot * 256;
         constants.write(start, &(40 + slot * 40).to_le_bytes())?;
         buffers.write_cbv(slot, Some((&constants, start..start + 256)))?;
         let input = device.create_buffer(HeapType::Upload, 4, S::GENERIC_READ)?;
         input.write(0, &(3 + slot * 13).to_le_bytes())?;
-        buffers.write_srv(slot, Some((&input, 0..4)))?;
+        if slot == 0 {
+            // The first input shares a heap with u13. Its bytes become
+            // available only after the copy and occupy the second word.
+            list.copy_buffer_region(&placed, 4, &input, 0, 4);
+            list.transition_buffer(
+                &placed,
+                S::COPY_DEST,
+                S::NON_PIXEL_SHADER_RESOURCE,
+                Transition::Full,
+            );
+            buffers.write_srv(slot, Some((&placed, 4..8)))?;
+        } else {
+            buffers.write_srv(slot, Some((&input, 0..4)))?;
+        }
 
         let offset = slot * 512;
         let red = if slot == 0 { 255 } else { 0 };
@@ -90,7 +105,11 @@ async fn dispatch_dxil_handles(
     textures.write_cbv(0, Some((&constants, 512..768)))?;
     for (table, base) in [(buffers, 0), (textures, 8)] {
         let outputs = [
-            device.create_buffer(HeapType::Default, 4, S::UNORDERED_ACCESS)?,
+            if base == 0 {
+                device.create_placed_buffer(&heap, 0, 4, S::UNORDERED_ACCESS)?
+            } else {
+                device.create_buffer(HeapType::Default, 4, S::UNORDERED_ACCESS)?
+            },
             device.create_buffer(HeapType::Default, 4, S::UNORDERED_ACCESS)?,
         ];
         for (slot, output) in outputs.iter().enumerate() {

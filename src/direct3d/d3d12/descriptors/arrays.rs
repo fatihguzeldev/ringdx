@@ -51,6 +51,71 @@ impl Gather {
 }
 
 impl Bindings {
+    // WebGPU treats the entire allocation as writable, even when a placed
+    // SRV uses a disjoint interval. Copy only those reads, immediately before
+    // each draw or dispatch. Keep the original Retained::Buffer entries for
+    // state, lifetime and counter checks. Overlaps still fail validation.
+    pub(in crate::direct3d::d3d12) fn isolate_reads(
+        self: &Rc<Self>,
+        uavs: &Self,
+    ) -> Result<Rc<Self>> {
+        let mut result = self.clone();
+        if self.reads.is_empty() || uavs.writes.is_empty() {
+            return Ok(result);
+        }
+        let mut copies = Vec::new();
+        for (&(_, slot), view) in self
+            .resources
+            .range((Register::Resource, 0)..(Register::Unordered, 0))
+        {
+            let Retained::Buffer(source, range) = view else {
+                continue;
+            };
+            if !source.is_placed() {
+                continue;
+            }
+            let Some(write) = uavs
+                .writes
+                .iter()
+                .flatten()
+                .find(|w| w.buffer.id() == source.memory().id())
+            else {
+                continue;
+            };
+            if write.offset < range.end && range.start < write.offset + write.size {
+                continue;
+            }
+            let start = range.start & !3;
+            let end = range
+                .end
+                .checked_next_multiple_of(4)
+                .filter(|&end| end <= source.memory().size())
+                .ok_or(Error::UNSUPPORTED)?;
+            let read = Rc::make_mut(&mut result).reads[slot as usize]
+                .as_mut()
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            let size = end - start;
+            read.buffer = BufferMemory::zeroed(size);
+            read.offset = range.start - start;
+            copies.push(TileBufferCopy {
+                source: source.memory().clone(),
+                source_offset: start,
+                destination: read.buffer.clone(),
+                destination_offset: 0,
+                size,
+                predicates: vec![],
+            });
+        }
+        if !copies.is_empty() {
+            Rc::make_mut(&mut result).arrays.push(Rc::new(Gather {
+                sources: Vec::new(),
+                aliases: Vec::new(),
+                copies,
+            }));
+        }
+        Ok(result)
+    }
+
     pub(in crate::direct3d::d3d12) fn gather_arrays(
         &self,
         renderer: &mut impl Renderer,

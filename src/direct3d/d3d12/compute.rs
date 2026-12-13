@@ -131,9 +131,10 @@ impl ComputeTable {
             table = next;
         }
         shared.begin_table();
+        let views = table.table.snapshot_with_arrays(shared)?;
         Ok(ComputeBindings {
             pipeline: table.pipeline.clone(),
-            views: table.table.snapshot_with_arrays(shared)?,
+            views: views.isolate_reads(&views)?,
         })
     }
 }

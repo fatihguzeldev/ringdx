@@ -277,3 +277,22 @@ fn depth_region_resolve_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn color_region_resolve_validates_with_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/graphics/texel_encoding.wgsl"),
+        include_str!("../src/webgpu/software_raster.wgsl"),
+        include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("../src/graphics/normalized_color.wgsl"),
+        include_str!("../src/webgpu/software_color.wgsl"),
+        include_str!("../src/webgpu/software/resolve.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

@@ -1743,7 +1743,7 @@ impl Render for Renderer {
     ) -> Result<()> {
         use crate::graphics::modern::TextureAspect;
         match request.aspect {
-            TextureAspect::Color => Err(RenderError::Unsupported),
+            TextureAspect::Color => self.resolve_color_region(request, predicate),
             TextureAspect::Depth | TextureAspect::Stencil => {
                 self.resolve_depth_region(request, predicate)
             }

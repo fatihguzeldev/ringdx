@@ -1,17 +1,27 @@
 struct ColorResolve {
     extent: vec4<u32>,
     widths: vec4<u32>,
+    // Words per sample, output format or packed xy offset, source samples.
     shape: vec4<u32>,
+    // Source row stride in pixels, slab-local xy offset and resolve mode.
+    source: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> samples: array<u32>;
 @group(0) @binding(1) var<storage, read_write> output: array<u32>;
 @group(0) @binding(2) var<uniform> params: ColorResolve;
 
+const RESOLVE_DECOMPRESS = 0u;
+const RESOLVE_MAX = 2u;
+const RESOLVE_AVERAGE = 3u;
+
 fn resolve_bits(pixel: vec2u) -> vec4u {
     let count = params.shape.w;
-    let base = (pixel.x + pixel.y * params.extent.x) * count;
+    let p = pixel + params.source.yz;
+    let base = (p.x + p.y * params.source.x) * count;
+    let mode = params.source.w;
     let kind = params.extent.w;
+    var selected: vec4u;
     var color: vec4<f32>;
     for (var sample = 0u; sample < count; sample++) {
         let index = (base + sample) * params.shape.x;
@@ -20,8 +30,32 @@ fn resolve_bits(pixel: vec2u) -> vec4u {
             packed[word] = samples[index + word];
         }
         let bits = raster_unpack_color(packed, params.widths);
-        color += raster_decode_float_color(bits, params.widths, kind) / f32(count);
+        if kind == RASTER_COLOR_UINT || kind == RASTER_COLOR_SINT {
+            // Comparing through f32 would collapse distinct 32-bit integers.
+            var greater = bits > selected;
+            if kind == RASTER_COLOR_SINT {
+                greater = raster_decode_sint_color(bits, params.widths)
+                    > raster_decode_sint_color(selected, params.widths);
+            }
+            if sample == 0u {
+                selected = bits;
+            } else {
+                selected = select(selected, bits, greater == vec4<bool>(mode == RESOLVE_MAX));
+            }
+        } else {
+            let value = raster_decode_float_color(bits, params.widths, kind);
+            if mode == RESOLVE_AVERAGE {
+                color += value / f32(count);
+            } else if sample == 0u {
+                color = value;
+            } else {
+                for (var lane = 0u; lane < 4u; lane++) {
+                    color[lane] = raster_extremum(color[lane], value[lane], mode == RESOLVE_MAX);
+                }
+            }
+        }
     }
+    if kind == RASTER_COLOR_UINT || kind == RASTER_COLOR_SINT { return selected; }
     return raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
 }
 
@@ -29,6 +63,8 @@ fn resolve_color(pixel: vec2u) -> vec4u {
     let bits = resolve_bits(pixel);
     let kind = params.extent.w;
     if params.shape.z == 2u {
+        if kind == RASTER_COLOR_UINT { return raster_decode_uint_color(bits, params.widths); }
+        if kind == RASTER_COLOR_SINT { return bitcast<vec4u>(raster_decode_sint_color(bits, params.widths)); }
         return bitcast<vec4<u32>>(raster_decode_float_color(bits, params.widths, kind));
     }
     if params.shape.z == 1u {
@@ -67,8 +103,18 @@ fn resolve_samples(@builtin(global_invocation_id) id: vec3<u32>) {
 fn resolve_packed(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= params.extent.xy) { return; }
     let words = params.shape.x;
-    let value = raster_pack_color(resolve_bits(id.xy + vec2u(0u, params.shape.y)), params.widths);
-    let address = (id.y + params.shape.z) * params.extent.z + id.x * words;
+    let copy = params.source.w == RESOLVE_DECOMPRESS;
+    let stride = words * select(1u, params.shape.w, copy);
+    let address = (id.y + params.shape.z) * params.extent.z + (id.x + params.shape.y) * stride;
+    if copy {
+        let p = id.xy + params.source.yz;
+        let base = (p.x + p.y * params.source.x) * stride;
+        for (var i = 0u; i < stride; i++) {
+            output[address + i] = samples[base + i];
+        }
+        return;
+    }
+    let value = raster_pack_color(resolve_bits(id.xy), params.widths);
     for (var word = 0u; word < words; word++) {
         output[address + word] = value[word];
     }

@@ -497,6 +497,26 @@ mod tests {
     }
 
     #[test]
+    fn tier_one_register_files_are_simultaneously_live() {
+        let bytes = crate::test_dxbc::compute_tier_one_registers();
+        let (normalized, slots) = registers(&bytes).unwrap();
+        let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
+        assert_eq!(shader.constant_buffers().len(), 14);
+        assert_eq!(shader.textures().len(), 128);
+        assert_eq!(shader.samplers().len(), 16);
+        assert_eq!(shader.storage_buffers().len(), 8);
+        assert_eq!(slots.location(File::Srv, 127), (127, 7));
+        assert_eq!(slots.location(File::Uav, 7), (7, 9));
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    #[test]
     fn mixed_static_and_per_lane_arrays_preserve_spaces_and_reach_wgsl() {
         use crate::shaders::dxbc::ComputeShader;
         // Read b22 first, then dynamically choose b21..22. The sampler and

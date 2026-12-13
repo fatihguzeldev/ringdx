@@ -1,4 +1,5 @@
 use super::*;
+use d2::ColorProfileSource;
 use d2::effects::{Effect, Input, Kind, Value as Property};
 
 impl Process {
@@ -106,6 +107,27 @@ impl Process {
                 5 => Ok(context.profile().len() as u64),
                 6 if a[1] >= context.profile().len() as u64 => {
                     memory::bytes(host, a[0], context.profile())
+                }
+                7 => Ok(match context.source() {
+                    ColorProfileSource::Icc => 0,
+                    ColorProfileSource::Simple(_) => 1,
+                    ColorProfileSource::Dxgi(_) => 2,
+                }),
+                8 => Ok(match context.source() {
+                    ColorProfileSource::Dxgi(code) => code,
+                    _ => u32::MAX,
+                }
+                .into()),
+                9 => {
+                    let ColorProfileSource::Simple(desc) = context.source() else {
+                        return Err(d2::Error::UNSUPPORTED.into());
+                    };
+                    let mut bytes = [0u8; 36];
+                    let points = [desc.red, desc.green, desc.blue, desc.white_xz]
+                        .map(|p| p.map(f32::to_le_bytes));
+                    bytes[..32].copy_from_slice(points.as_flattened().as_flattened());
+                    bytes[32..].copy_from_slice(&(desc.gamma as u32).to_le_bytes());
+                    memory::bytes(host, a[0], &bytes)
                 }
                 _ => Err(Error::INVALID_ARGUMENT),
             },
@@ -320,6 +342,34 @@ impl Process {
     ) -> Result<u64> {
         let ctx = &mut target.context;
         match slot {
+            117 | 118 => {
+                let context = if slot == 117 {
+                    ctx.device().create_dxgi_color_context(a.u32(0))?
+                } else {
+                    let [rx, ry, gx, gy, bx, by, x, z, gamma] = words(host, a[0])?;
+                    ctx.device()
+                        .create_simple_color_context(d2::SimpleColorProfile {
+                            red: [rx, ry].map(f32::from_bits),
+                            green: [gx, gy].map(f32::from_bits),
+                            blue: [bx, by].map(f32::from_bits),
+                            white_xz: [x, z].map(f32::from_bits),
+                            gamma: match gamma {
+                                0 => d2::Gamma1::G22,
+                                1 => d2::Gamma1::G10,
+                                2 => d2::Gamma1::G2084,
+                                _ => return Err(Error::INVALID_ARGUMENT),
+                            },
+                        })?
+                };
+                self.canvas_output(
+                    host,
+                    a[1],
+                    Canvas::Color {
+                        factory: target.device.factory()?.clone(),
+                        context,
+                    },
+                )
+            }
             99 => {
                 memory::validate_output(host, a[5], memory::pointer_bytes(host))?;
                 let size = a.u32(3) as usize;

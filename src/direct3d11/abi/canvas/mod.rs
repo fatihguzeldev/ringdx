@@ -274,6 +274,9 @@ impl Canvas {
             Self::BitmapTarget(_) => I::D2dBitmapRenderTarget,
             Self::Layer { .. } => I::D2dLayer,
             Self::Commands { .. } => I::D2dCommandList,
+            Self::Color { factory, .. } if factory.primary().derives(I::D2dFactory5) => {
+                I::D2dColorContext1
+            }
             Self::Color { .. } => I::D2dColorContext,
             Self::Properties { .. } => I::D2dProperties,
             Self::Effect { .. } => I::D2dEffect,
@@ -529,7 +532,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 | 27..=30 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27..=31 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),

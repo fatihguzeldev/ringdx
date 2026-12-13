@@ -397,7 +397,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15 | 16) => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15 | 16 | 19) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -1096,7 +1096,7 @@ impl Process {
                 };
                 ctx.draw_gdi_metafile(file, placement);
             }
-            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 => {
+            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 | 117 | 118 => {
                 return self.context_effect_call(host, target, slot, a);
             }
             67 => {

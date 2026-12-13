@@ -3,7 +3,10 @@ mod qualification;
 use super::{Device, Error, Result, texture::layout::Layout};
 use crate::graphics::{
     PixelFormat, TypedFormat,
-    modern::{pixel_format, stages::stream_output_format, vertex_format_for_dxgi},
+    modern::{
+        ColorFamily, TextureSupport, pixel_format, stages::stream_output_format,
+        vertex_format_for_dxgi,
+    },
 };
 pub(super) use qualification::Capabilities;
 pub use qualification::Qualification;
@@ -12,7 +15,16 @@ pub(crate) fn valid_format(format: u32) -> bool {
     matches!(format, 0..=115 | 130..=132 | 189..=191)
 }
 
+const CAST_WITHIN_BIT_LAYOUT: u32 = 0x10_0000;
 const FORMAT_SUPPORT2_TILED: u32 = 0x200;
+
+fn resource_roles(t: TextureSupport, depth: bool) -> u32 {
+    u32::from(t.texture_1d) << 4
+        | u32::from(t.texture_2d) << 5
+        | u32::from(t.texture_3d && !depth) << 6
+        | u32::from(t.texture_cube && !depth) << 7
+        | u32::from(t.mip) << 12
+}
 
 fn tiled_flag(caps: &Capabilities, pixel: PixelFormat) -> u32 {
     u32::from(caps.supports_tiled(pixel, 1)) * FORMAT_SUPPORT2_TILED
@@ -66,6 +78,18 @@ impl Device {
             roles |= 5;
         }
         let caps = self.capabilities();
+        // Typeless color storage can be allocated and cast. Shader, attachment
+        // and UAV operations are queried on the selected typed view instead.
+        // R32 and R16 also support a separate depth backing.
+        let mut storage = 0;
+        if let Some(family) = ColorFamily::from_dxgi(format) {
+            let pixel = family.storage_format();
+            let t = self.texture_support(pixel);
+            if t.texture_2d {
+                roles |= CAST_WITHIN_BIT_LAYOUT | resource_roles(t, false);
+                storage |= tiled_flag(caps, pixel);
+            }
+        }
         if caps.depth_views && matches!(format, 19 | 21 | 22 | 39 | 44 | 46 | 47 | 53) {
             let physical = match format {
                 19 | 21 | 22 => 20,
@@ -76,13 +100,7 @@ impl Device {
             let pixel = pixel_format(physical).ok_or(Error::INVALID_ARGUMENT)?;
             let t = self.texture_support(pixel);
             if t.texture_2d && t.depth_stencil {
-                roles |= 0x100020;
-                if t.texture_1d {
-                    roles |= 0x10;
-                }
-                if t.mip {
-                    roles |= 0x1000;
-                }
+                roles |= CAST_WITHIN_BIT_LAYOUT | resource_roles(t, true);
                 if matches!(format, 21 | 22 | 46 | 47) {
                     roles |= 0x100;
                     if t.multisampled() {
@@ -93,14 +111,14 @@ impl Device {
                     }
                     roles |= self.sampler_roles(format, roles);
                 }
-                return Ok([roles, tiled_flag(caps, pixel)]);
+                storage |= tiled_flag(caps, pixel);
             }
-            return Ok([roles, 0]);
+            return Ok([roles, storage]);
         }
         let Some(pixel) = pixel_format(format)
             .filter(|p| p.block_bytes() != 0 && !matches!(p, PixelFormat::Video(_)))
         else {
-            return Ok([roles, 0]);
+            return Ok([roles, storage]);
         };
         let t = self.texture_support(pixel);
         // D3D12_FORMAT_SUPPORT1 and SUPPORT2 are separate masks. Never copy
@@ -113,12 +131,8 @@ impl Device {
         {
             roles |= 1;
         }
+        roles |= resource_roles(t, pixel.is_depth());
         for (available, flag) in [
-            (t.texture_1d, 0x10),
-            (t.texture_2d, 0x20),
-            (t.texture_3d && !pixel.is_depth(), 0x40),
-            (t.texture_cube && !pixel.is_depth(), 0x80),
-            (t.mip, 0x1000),
             (t.shader_load, 0x100),
             (t.shader_sample, 0x200),
             (t.render_target, 0x4000),

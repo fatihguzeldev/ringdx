@@ -33,6 +33,27 @@ fn device_queries_preserve_padding_and_report_only_qualified_contracts() {
         let data = memory::read::<12>(&h, p).unwrap();
         assert_eq!(memory::at_u32(&data, 0), 28);
         assert_ne!(memory::at_u32(&data, 4) & 0x4000, 0);
+        for (format, roles) in [
+            (27u32, 0x10_0060),
+            (90, 0x10_0060),
+            (39, 0x10_1030),
+            (70, 0),
+        ] {
+            h.store(128, &format.to_le_bytes());
+            assert_eq!(query!(3, 12), Ok(0));
+            let data = memory::read::<12>(&h, p).unwrap();
+            assert_eq!(memory::at_u32(&data, 4), roles);
+            assert_eq!(memory::at_u32(&data, 8), 0);
+        }
+        for (dimension, supported) in [(2, 0), (3, 1), (4, 1)] {
+            let words = [27u32, dimension, 1, 0, 0, 1, 1, u32::MAX].map(u32::to_le_bytes);
+            h.store(128, words.as_flattened());
+            assert_eq!(query!(51, 32), Ok(0));
+            assert_eq!(
+                memory::at_u32(&memory::read::<32>(&h, p).unwrap(), 28),
+                supported
+            );
+        }
         h.store(128, &[45, 0, 0, 0, 0xa5, 0xa5, 0xa5, 0xa5]);
         assert_eq!(query!(5, 8), Ok(0));
         assert_eq!(memory::read::<4>(&h, p + 4).unwrap(), [2, 0xa5, 0xa5, 0xa5]);

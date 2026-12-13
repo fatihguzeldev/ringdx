@@ -506,6 +506,9 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
     for code in [29, 91, 93] {
         assert_eq!(d.format_support(code).unwrap()[0] & 2, 0);
     }
+    for family in [1, 9, 23, 27, 39, 53, 60, 70, 90, 97] {
+        assert_eq!(d.format_support(family).unwrap(), [0x10_1020, 0]);
+    }
     assert_eq!(d.format_support(28).unwrap()[0] & 0xf0, 0x20);
     assert_eq!(d.format_support(71).unwrap()[0] & 0x1030, 0x1020);
     assert_eq!(d.multisample_quality_levels(71, 1, 0).unwrap(), 1);

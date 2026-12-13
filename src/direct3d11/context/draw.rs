@@ -1005,6 +1005,15 @@ impl PreparedDraw {
                 .any(|(used, bound)| {
                     used.is_some() && bound.as_ref().is_some_and(|v| v.resource.is_offered())
                 })
+            || self.geometry.as_ref().is_some_and(|geometry| {
+                geometry
+                    .stream_outputs
+                    .iter()
+                    .zip(&bindings.stream_outputs)
+                    .any(|(used, bound)| {
+                        used.is_some() && bound.as_ref().is_some_and(|v| v.is_offered())
+                    })
+            })
             || indexed
                 && bindings
                     .index
@@ -1014,7 +1023,10 @@ impl PreparedDraw {
             return Err(Error::INVALID_CALL);
         }
         for (stage, views) in bindings.resources.views.iter().enumerate() {
-            for (slot, view) in views.iter().enumerate() {
+            let used = self.textures[stage]
+                .len()
+                .max(self.shader_resources[stage].len());
+            for (slot, view) in views.iter().take(used).enumerate() {
                 if (self.textures[stage].get(slot).is_some_and(Option::is_some)
                     || self.shader_resources[stage]
                         .get(slot)

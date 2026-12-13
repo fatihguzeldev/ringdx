@@ -1,6 +1,6 @@
 //! One state per D3D12 subresource. A volume mip has several image planes,
 //! all sharing the same state, while array layers transition independently.
-use super::{Color, Device, Error, ResourceState, Result, Texture, layout::Layout};
+use super::{Allocation, Color, Device, Error, ResourceState, Result, Texture, layout::Layout};
 use crate::graphics::modern::pixel_format;
 use std::rc::{Rc, Weak};
 
@@ -54,7 +54,50 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
-        self.allocate_texture(layout, samples, flags, initial, None)
+        self.allocate_texture(layout, samples, flags, initial, Allocation::Committed)
+    }
+
+    pub(crate) fn create_reserved_texture(
+        &self,
+        layout: Layout,
+        samples: u32,
+        flags: u32,
+        initial: ResourceState,
+    ) -> Result<Texture> {
+        use crate::graphics::{
+            modern::TextureDimension,
+            tiled::{TileLayout, TileMemory},
+        };
+        let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
+        let storage = if flags & 2 != 0 {
+            shape.depth_format()
+        } else {
+            shape.format
+        };
+        let format = pixel_format(storage).ok_or(Error::UNSUPPORTED)?;
+        let (dimension, layers) = match shape.dimension {
+            3 if shape.layers > 1 => (TextureDimension::D2Array, shape.layers),
+            3 => (TextureDimension::D2, 1),
+            4 => (TextureDimension::D3, 1),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let layout = TileLayout::texture(
+            shape.extent(0),
+            shape.mips,
+            layers,
+            dimension,
+            format,
+            samples,
+        )
+        .ok_or(Error::UNSUPPORTED)?;
+        let memory = TileMemory::reserved(layout);
+        self.allocate_texture(
+            shape,
+            samples,
+            flags,
+            initial,
+            Allocation::Reserved(&memory, 0, 0),
+        )
     }
 
     pub(super) fn allocate_texture(
@@ -63,7 +106,7 @@ impl Device {
         samples: u32,
         flags: u32,
         initial: ResourceState,
-        placement: Option<&super::placement::Placement>,
+        allocation: Allocation,
     ) -> Result<Texture> {
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
         let storage_format = if flags & 2 != 0 {
@@ -87,7 +130,7 @@ impl Device {
                 samples,
                 flags,
                 initial,
-                placement,
+                allocation,
             );
         }
         if shape.dimension == 2 && !caps.texture_1d
@@ -106,8 +149,17 @@ impl Device {
         for mip in 0..shape.mips {
             let [width, height, _] = shape.extent(mip);
             for z in 0..shape.depth(mip) {
+                let allocation = match allocation {
+                    Allocation::Reserved(memory, ..) if shape.dimension == 4 => {
+                        Allocation::Reserved(memory, mip, z)
+                    }
+                    Allocation::Reserved(memory, ..) => {
+                        Allocation::Reserved(memory, z * shape.mips + mip, 0)
+                    }
+                    other => other,
+                };
                 let mut plane = self
-                    .create_plane([width, height], format, samples, flags, initial, placement)?
+                    .create_plane([width, height], format, samples, flags, initial, allocation)?
                     .color;
                 if shape.dimension == 4 && z != 0 {
                     Rc::get_mut(&mut plane).unwrap().tracking =

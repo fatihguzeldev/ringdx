@@ -25,6 +25,7 @@ pub struct TextureHeap {
     charge: Rc<AllocationCharge>,
     aliases: Rc<alias::Heap>,
     registry: Rc<Registry>,
+    tiles: super::super::tiled::HeapTiles,
     alignment: u64,
     flags: u32,
 }
@@ -91,9 +92,28 @@ impl TextureHeap {
             charge: Rc::new(charge),
             aliases: Rc::default(),
             registry: Rc::default(),
+            tiles: Default::default(),
             alignment,
             flags,
         })
+    }
+
+    pub(in crate::direct3d::d3d12) fn tile_pool(
+        &self,
+        device: &Device,
+        flags: u32,
+    ) -> Result<crate::graphics::tiled::TilePool> {
+        let denied = if flags & 3 != 0 { 0x40 } else { 0x80 };
+        if !self.device.same_device(device.dxgi_device()) || self.flags & denied != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !self.registry.borrow().is_empty() {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.tiles
+            .pool(self.size, || crate::graphics::tiled::TileLease::Texture {
+                _charge: self.charge.clone(),
+            })
     }
 
     /// Place a single-sample Texture2D with one mip, using the heap's category.
@@ -139,6 +159,7 @@ impl TextureHeap {
             return Err(Error::INVALID_ARGUMENT);
         }
         let shape = shape.normalized().ok_or(Error::INVALID_ARGUMENT)?;
+        self.tiles.prepare_placement()?;
         let key = Key {
             offset,
             shape,
@@ -164,6 +185,12 @@ impl TextureHeap {
             charge: &self.charge,
             next: Cell::new(0),
         };
-        d.allocate_texture(shape, samples, flags, initial, Some(&placement))
+        d.allocate_texture(
+            shape,
+            samples,
+            flags,
+            initial,
+            super::Allocation::Placed(&placement),
+        )
     }
 }

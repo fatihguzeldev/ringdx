@@ -45,6 +45,7 @@ struct Allocation {
     address: u64,
     placements: Option<Rc<super::state::alias::Heap>>,
     mappings: OnceCell<Box<mapping::Mappings>>,
+    tiles: super::tiled::HeapTiles,
 }
 
 #[derive(Clone)]
@@ -57,6 +58,31 @@ impl BufferHeap {
 
     pub fn kind(&self) -> HeapType {
         self.0.kind
+    }
+
+    pub(super) fn tile_pool(&self, device: &Device) -> Result<crate::graphics::tiled::TilePool> {
+        if !self.0.device.same_device(device.dxgi_device()) || self.kind() != HeapType::Default {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let start = self.0.address;
+        let end = start + u64::from(self.size());
+        if self
+            .0
+            .device
+            .addresses()
+            .0
+            .borrow()
+            .range((start, 0)..(end, 0))
+            .next()
+            .is_some()
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.0.tiles.pool(self.size().into(), || {
+            crate::graphics::tiled::TileLease::Buffer {
+                _memory: self.0.memory.clone(),
+            }
+        })
     }
 
     fn place(
@@ -75,6 +101,7 @@ impl BufferHeap {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut tracking = Tracking::new(self.kind().class(), initial)?;
+        self.0.tiles.prepare_placement()?;
         tracking.placement = self
             .0
             .placements
@@ -209,6 +236,7 @@ impl Device {
             address: self.reserve_gpu_address(u64::from(size))?,
             placements: placed.then(Rc::default),
             mappings: OnceCell::new(),
+            tiles: Default::default(),
         })))
     }
 
@@ -219,6 +247,29 @@ impl Device {
         if size == 0 || u64::from(size).next_multiple_of(4) > self.buffer_limit() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.bind_memory(memory, ResourceState::COMMON, true)
+    }
+
+    pub fn create_reserved_buffer(
+        &self,
+        size: u32,
+        initial: ResourceState,
+        allow_uav: bool,
+    ) -> Result<Buffer> {
+        use crate::graphics::tiled::{TileLayout, TileMemory};
+        self.validate_buffer_size(size)?;
+        let layout = TileLayout::buffer(size).ok_or(Error::INVALID_ARGUMENT)?;
+        let memory = BufferMemory::with_tiled_resource(size, TileMemory::reserved(layout), true);
+        self.bind_memory(memory, initial, allow_uav)
+    }
+
+    fn bind_memory(
+        &self,
+        memory: BufferMemory,
+        initial: ResourceState,
+        allow_uav: bool,
+    ) -> Result<Buffer> {
+        let size = memory.size();
         BufferHeap(Rc::new(Allocation {
             device: self.owner(),
             kind: HeapType::Default,
@@ -228,8 +279,9 @@ impl Device {
             address: self.reserve_gpu_address(u64::from(size))?,
             placements: None,
             mappings: OnceCell::new(),
+            tiles: Default::default(),
         }))
-        .place(0, size, ResourceState::COMMON, true)
+        .place(0, size, initial, allow_uav)
     }
 
     pub fn create_buffer_heap(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {

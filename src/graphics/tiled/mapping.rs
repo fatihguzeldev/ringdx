@@ -26,7 +26,19 @@ pub struct TileRange {
 #[derive(Clone)]
 pub(crate) struct TilePool(Rc<Pool>);
 
+/// Reserved-resource pages keep the heap's existing allocation alive without
+/// retaining its public views or charging the page a second time.
+pub(crate) enum TileLease {
+    Buffer {
+        _memory: BufferMemory,
+    },
+    Texture {
+        _charge: Rc<crate::graphics::AllocationCharge>,
+    },
+}
+
 struct Pool {
+    _lease: Option<TileLease>,
     capacity: Cell<u32>,
     revision: Rc<Cell<u64>>,
     pages: RefCell<HashMap<u32, PoolSlot>>,
@@ -39,12 +51,21 @@ enum PoolSlot {
 
 impl TilePool {
     pub(crate) fn new(bytes: u64) -> Option<Self> {
+        Self::with_lease(bytes, None)
+    }
+
+    pub(crate) fn with_lease(bytes: u64, lease: Option<TileLease>) -> Option<Self> {
         let capacity = pages_for_bytes(bytes)?;
         Some(Self(Rc::new(Pool {
             capacity: Cell::new(capacity),
+            _lease: lease,
             revision: Rc::default(),
             pages: RefCell::default(),
         })))
+    }
+
+    pub(crate) fn has_bindings(&self) -> bool {
+        Rc::strong_count(&self.0) > 1
     }
 
     pub(crate) fn size(&self) -> u64 {
@@ -402,6 +423,9 @@ struct Resource {
 
 #[derive(Default)]
 struct Mappings {
+    // D3D11 changes the pool for the entire resource. D3D12 reserves an
+    // address space whose pages may come from independent heaps.
+    independent: bool,
     revision: u64,
     pool: Option<PoolBinding>,
     pages: HashMap<u32, Address>,
@@ -412,6 +436,16 @@ impl TileMemory {
         Self(Rc::new(Resource {
             layout,
             mappings: RefCell::default(),
+        }))
+    }
+
+    pub(crate) fn reserved(layout: TileLayout) -> Self {
+        Self(Rc::new(Resource {
+            layout,
+            mappings: RefCell::new(Mappings {
+                independent: true,
+                ..Default::default()
+            }),
         }))
     }
 
@@ -670,7 +704,9 @@ impl Mappings {
         pool: Option<PoolBinding>,
         predicate: Option<&Predicate>,
     ) -> Result<(), RenderError> {
-        if !PoolBinding::same_selection(self.pool.as_ref(), pool.as_ref()) {
+        let single_pool =
+            self.pages.is_empty() || PoolBinding::same_selection(self.pool.as_ref(), pool.as_ref());
+        if !self.independent && !single_pool {
             let distinct_fixed_pools = matches!(
                 (&self.pool, &pool),
                 (Some(PoolBinding::Value(_)), Some(PoolBinding::Value(_)))
@@ -708,7 +744,17 @@ impl Mappings {
                 }
             }
         }
-        self.pool = PoolBinding::select(predicate, pool, self.pool.clone());
+        // A single heap revision can validate cached bindings only while all
+        // pages agree. Mixed heaps fall back to uncached bindings.
+        self.pool = if self.independent {
+            if self.pages.is_empty() || !single_pool {
+                None
+            } else {
+                pool
+            }
+        } else {
+            PoolBinding::select(predicate, pool, self.pool.clone())
+        };
         if changed {
             if self.pages.is_empty() {
                 self.pages = HashMap::new();

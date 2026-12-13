@@ -24,6 +24,14 @@ struct Gpu {
 }
 
 impl Renderer for Gpu {
+    fn modern_texture_support(&self, format: PixelFormat) -> modern::TextureSupport {
+        modern::TextureSupport {
+            texture_2d: format == PixelFormat::Abgr8888,
+            mip: format == PixelFormat::Abgr8888,
+            ..Default::default()
+        }
+    }
+
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> std::result::Result<(), RenderError> {
         self.draw_inputs.push([
             draw.constants[0].iter().flatten().count(),
@@ -924,3 +932,6 @@ fn structured_counter_ranges_are_validated_before_dispatch() {
     execute(&mut gpu).unwrap();
     assert_eq!(gpu.dispatches, [(output.memory().id(), 0, 16)]);
 }
+
+#[path = "tiled/tests.rs"]
+mod tiled;

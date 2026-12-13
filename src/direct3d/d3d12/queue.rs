@@ -82,6 +82,7 @@ impl Retirement {
 // Queued records retain the underlying allocation or timeline, never the scheduler.
 enum Record {
     Commands(Group),
+    Mapping(Box<super::tiled::Mapping>),
     Signal(Timeline, u64),
     Wait(Timeline, u64, Option<BlitCompletion>),
     Checkpoint(BlitCompletion),
@@ -157,6 +158,10 @@ impl CommandQueue {
     }
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.lane, &other.lane)
+    }
+
+    pub(super) fn enqueue_mapping(&self, mapping: super::tiled::Mapping) -> Result<()> {
+        self.enqueue(Record::Mapping(Box::new(mapping)))
     }
 
     fn enqueue(&self, record: Record) -> Result<()> {
@@ -389,7 +394,7 @@ impl Scheduler {
                 q.records
                     .borrow()
                     .iter()
-                    .any(|(_, record)| matches!(record, Record::Commands(_)))
+                    .any(|(_, record)| matches!(record, Record::Commands(_) | Record::Mapping(_)))
             })
     }
 
@@ -546,6 +551,10 @@ impl Device {
                 self.check_live()?;
                 match record {
                     Record::Commands(group) => batch.encode(lane, group, renderer)?,
+                    Record::Mapping(mapping) => {
+                        renderer.submit_pending()?;
+                        mapping.apply()?;
+                    }
                     Record::Signal(timeline, value) => {
                         timeline.signal_after(value, batch.marker(self, renderer, &lane)?)?;
                     }

@@ -1,0 +1,207 @@
+use super::*;
+use crate::{
+    direct3d::d3d12::{Reserved, TextureHeap, TileHeap, texture::layout::Layout},
+    graphics::tiled::{
+        TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind as Kind, TileRegion,
+    },
+};
+
+fn at(x: u32) -> TileCoordinate {
+    TileCoordinate {
+        x,
+        ..Default::default()
+    }
+}
+
+fn span(tiles: u32) -> TileRegion {
+    TileRegion {
+        tiles,
+        box_size: None,
+    }
+}
+
+fn page_ids(buffer: &crate::direct3d::d3d12::Buffer) -> Vec<Option<u64>> {
+    let tiles = buffer.memory().tiled_resource().unwrap();
+    (0..tiles.layout().total_tiles())
+        .map(|i| {
+            tiles
+                .accesses(i)
+                .into_iter()
+                .next()
+                .unwrap()
+                .memory
+                .map(|m| m.id())
+        })
+        .collect()
+}
+
+fn usage(device: &Device) -> u64 {
+    device
+        .dxgi_device()
+        .adapter()
+        .query_video_memory_info(device.process(), 0, 0)
+        .unwrap()
+        .current_usage
+}
+
+#[test]
+fn queued_mappings_pin_heaps_only_through_the_last_page_and_copy_overlaps_atomically() {
+    let (mut gpu, device, _) = setup();
+    let queue = device.create_command_queue(QueueType::Copy, 0, 0).unwrap();
+    let buffer = device
+        .create_reserved_buffer(4 * PAGE, S::COMMON, false)
+        .unwrap();
+    let reserved = Reserved::Buffer(&buffer);
+    assert_eq!(usage(&device), 0);
+    let first = device
+        .create_buffer_heap(HeapType::Default, 2 * PAGE)
+        .unwrap();
+    let second = device.create_buffer_heap(HeapType::Default, PAGE).unwrap();
+    let map = |heap: Option<TileHeap<'_>>, x, n, kind| {
+        queue.update_tile_mappings(
+            reserved,
+            &[(at(x), span(n))],
+            heap,
+            vec![TileRange { count: n, kind }],
+        )
+    };
+    let fence = device.create_fence(0, 0).unwrap();
+    queue.wait(&fence, 1).unwrap();
+    assert_eq!(
+        map(
+            Some(TileHeap::Buffers(&first)),
+            0,
+            3,
+            Kind::Sequential { first_tile: 0 }
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    map(
+        Some(TileHeap::Buffers(&first)),
+        0,
+        2,
+        Kind::Sequential { first_tile: 0 },
+    )
+    .unwrap();
+    map(
+        Some(TileHeap::Buffers(&second)),
+        2,
+        2,
+        Kind::Reuse { tile: 0 },
+    )
+    .unwrap();
+    assert!(
+        device
+            .create_placed_buffer(&first, 0, 4, S::COMMON)
+            .is_err()
+    );
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(page_ids(&buffer), vec![None; 4]);
+    fence.signal(1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    let ids = page_ids(&buffer);
+    assert!(ids.iter().all(Option::is_some));
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2]);
+    assert_eq!(ids[2], ids[3]);
+    queue
+        .copy_tile_mappings(reserved, at(1), reserved, at(0), span(3))
+        .unwrap();
+    drop(second);
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(page_ids(&buffer), [ids[0], ids[0], ids[1], ids[2]]);
+    assert_eq!(usage(&device), u64::from(3 * PAGE));
+    queue
+        .update_tile_mappings(
+            reserved,
+            &[(at(0), span(4))],
+            None,
+            vec![
+                TileRange {
+                    count: 3,
+                    kind: Kind::Skip,
+                },
+                TileRange {
+                    count: 1,
+                    kind: Kind::Null,
+                },
+            ],
+        )
+        .unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(usage(&device), u64::from(2 * PAGE));
+    assert_eq!(page_ids(&buffer), [ids[0], ids[0], ids[1], None]);
+    map(None, 0, 3, Kind::Null).unwrap();
+    device.submit(&mut gpu).unwrap();
+    device
+        .create_placed_buffer(&first, 0, 4, S::COMMON)
+        .unwrap();
+    drop(first);
+    assert_eq!(usage(&device), 0);
+}
+
+#[test]
+fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
+    let (mut gpu, device, _) = setup();
+    let texture = device
+        .create_reserved_texture(
+            Layout {
+                dimension: 3,
+                width: 256,
+                height: 128,
+                layers: 2,
+                mips: 2,
+                format: 28,
+            },
+            1,
+            0,
+            S::COMMON,
+        )
+        .unwrap();
+    let reserved = Reserved::Texture(&texture);
+    let layout = reserved.layout().unwrap();
+    assert_eq!(layout.total_tiles(), 6);
+    assert_eq!(layout.packed_mips().first_tile, 2);
+    assert_eq!(layout.subresource_tiling(2).unwrap().first_tile, 3);
+    assert_eq!(usage(&device), 0);
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let coordinates = TileCoordinate {
+        subresource: 2,
+        ..at(0)
+    };
+    let map = |heap: &TextureHeap| {
+        queue.update_tile_mappings(
+            reserved,
+            &[(coordinates, span(3))],
+            Some(TileHeap::Textures(heap)),
+            vec![TileRange {
+                count: 3,
+                kind: Kind::Reuse { tile: 0 },
+            }],
+        )
+    };
+    let wrong = TextureHeap::new(&device, PAGE.into(), PAGE.into(), 0x84).unwrap();
+    assert_eq!(map(&wrong), Err(Error::INVALID_ARGUMENT));
+    drop(wrong);
+    let heap = TextureHeap::new(&device, PAGE.into(), PAGE.into(), 0x44).unwrap();
+    map(&heap).unwrap();
+    drop(heap);
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(usage(&device), u64::from(PAGE));
+    let image = texture.subresource(3).unwrap();
+    let memory = &image.color.image.tiled_resource().unwrap().memory;
+    assert!(
+        memory
+            .accesses(5)
+            .into_iter()
+            .next()
+            .unwrap()
+            .memory
+            .is_some()
+    );
+    drop(texture);
+    drop(image);
+    assert_eq!(usage(&device), 0);
+}

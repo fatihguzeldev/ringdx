@@ -15,6 +15,7 @@ mod resources;
 pub(crate) mod root;
 mod state;
 pub(crate) mod texture;
+mod tiled;
 
 use crate::{dxgi, graphics::RenderError};
 pub use commands::{CommandAllocator, CommandList};
@@ -32,6 +33,7 @@ pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};
 pub(crate) use state::BackBufferState;
 pub use state::{ResourceState, Transition};
 pub use texture::{Texture, TextureHeap};
+pub use tiled::{Reserved, TileHeap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueType {

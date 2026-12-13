@@ -15,6 +15,13 @@ use crate::{
 };
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
+enum Allocation<'a> {
+    Committed,
+    Placed(&'a placement::Placement<'a>),
+    Reserved(&'a crate::graphics::tiled::TileMemory, u32, u32),
+}
+
 pub(super) struct Color {
     pub device: super::device::Owner,
     pub image: Image,
@@ -70,7 +77,7 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
-        self.create_plane(size, format, samples, flags, initial, None)
+        self.create_plane(size, format, samples, flags, initial, Allocation::Committed)
     }
 
     fn create_plane(
@@ -80,7 +87,7 @@ impl Device {
         samples: u32,
         flags: u32,
         initial: ResourceState,
-        placement: Option<&placement::Placement>,
+        allocation: Allocation,
     ) -> Result<Texture> {
         self.check_live()?;
         if width == 0
@@ -130,15 +137,29 @@ impl Device {
                     .map_err(dxgi::Error::from)?,
             )
         };
-        let image = if let Some(p) = placement {
-            tracking.placement = Some(p.range.clone());
-            p.image(allocate)?
-        } else {
-            let image = allocate()?;
-            image.set_charge(Some(
-                self.dxgi_device().adapter().charge(self.process(), bytes)?,
-            ));
-            image
+        let (image, planes) = match allocation {
+            Allocation::Placed(p) => {
+                tracking.placement = Some(p.range.clone());
+                (p.image(allocate)?, Some(p.planes.clone()))
+            }
+            Allocation::Committed => {
+                let image = allocate()?;
+                image.set_charge(Some(
+                    self.dxgi_device().adapter().charge(self.process(), bytes)?,
+                ));
+                (image, None)
+            }
+            Allocation::Reserved(memory, subresource, z) => {
+                let mut image = allocate()?;
+                image
+                    .attach_tiles(crate::graphics::tiled::TileImage {
+                        memory: memory.clone(),
+                        subresource,
+                        z,
+                    })
+                    .map_err(dxgi::Error::from)?;
+                (image, None)
+            }
         };
         Ok(Texture {
             storage: None,
@@ -146,7 +167,7 @@ impl Device {
                 device: self.owner(),
                 image,
                 tracking,
-                planes: placement.map(|p| p.planes.clone()),
+                planes,
             }),
             lease: None,
         })

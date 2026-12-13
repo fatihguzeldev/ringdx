@@ -17,6 +17,12 @@ struct Declaration {
 }
 
 impl Usage {
+    pub(super) fn is_texture(&self, id: u32) -> bool {
+        self.declarations
+            .get(&(File::Srv, id))
+            .is_some_and(|d| textures::shape(d.token).is_some())
+    }
+
     pub(super) fn declare(&mut self, packet: &[u32], at: usize) -> Result<(), ShaderError> {
         let Some(&token) = packet.get(1) else {
             return Ok(());

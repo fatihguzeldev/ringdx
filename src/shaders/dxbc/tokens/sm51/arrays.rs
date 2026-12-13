@@ -237,7 +237,7 @@ impl Load<'_> {
 #[test]
 fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
     use crate::shaders::dxbc::ComputeShader;
-    for feedback in [false, true] {
+    for feedback in [None, Some(226), Some(223)] {
         #[rustfmt::skip]
         let mut words = vec![
             0x0005_0051, 0,
@@ -248,8 +248,12 @@ fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
             0x0400_009b, 1, 1, 1,
             0x0400_0036, 0x0010_0012, 0, 0x0002_000a,
         ];
-        if feedback {
-            words.extend([0x0d00_00e2, 0x0010_0012, 1, 0x0010_0012, 2, IMM, 0]);
+        if let Some(code) = feedback {
+            if code == 223 {
+                // LD_S shares an opcode with texture loads.
+                words.splice(2..8, [0x0700_0858, 0x0030_7000, 7, 17, u32::MAX, 0x4444, 5]);
+            }
+            words.extend([0x0d00_0000 | code, 0x0010_0012, 1, 0x0010_0012, 2, IMM, 0]);
         } else {
             words.extend([0x0900_0079, 0x0010_0012, 1]);
         }
@@ -269,7 +273,7 @@ fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
             })
             .unwrap();
         let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
-        let slot = if feedback {
+        let slot = if feedback.is_some() {
             assert_eq!(regs.projection(File::Srv, 0), Some(126));
             assert_eq!(shader.storage_buffers().len(), 128);
             126

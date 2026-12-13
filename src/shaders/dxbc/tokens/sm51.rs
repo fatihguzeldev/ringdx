@@ -368,7 +368,8 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         let invalid = || ShaderError::invalid(offset + 4 * cursor, "malformed SM5.1 index");
         let length = instruction_length(words, cursor).ok_or_else(invalid)?;
         let packet = &words[cursor..cursor + length];
-        let opcode = textures::operation(packet[0] & 2047);
+        let code = packet[0] & 2047;
+        let opcode = textures::operation(code);
         if matches!(opcode, 88..=90 | 156..=158 | 161..=162) {
             usage.declare(packet, offset + 4 * cursor)?;
         } else if !matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206)
@@ -378,10 +379,12 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                 if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
-                    // Keep unsupported operations in their original register file.
+                    // LD_S also reads typed buffers. Gathering buffers into
+                    // one payload would lose per-source page residency.
                     if file == File::Srv
-                        && !matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
-                        && !samplers::supports(opcode)
+                        && ((code == 223 && !usage.is_texture(id))
+                            || (!matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
+                                && !samplers::supports(opcode)))
                     {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {

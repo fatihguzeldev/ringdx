@@ -68,6 +68,21 @@ impl Body {
         })
     }
 
+    fn vector(&mut self, lanes: &[Value], float: bool) -> Result<u32> {
+        let index = self.temp()?;
+        for (i, value) in lanes.iter().enumerate() {
+            if value.float(self.at)? != float {
+                return Err(invalid(self.at));
+            }
+            self.instruction(
+                54,
+                &[0x0010_0002 | (16 << i), index],
+                std::slice::from_ref(value),
+            )?;
+        }
+        Ok(index)
+    }
+
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>> {
         use Value::*;
         let at = self.at;
@@ -165,12 +180,7 @@ impl Body {
                     (62, "sampleLevel.f32", v) if v.float(at)? => (72, std::slice::from_ref(&lod)),
                     _ => return Err(bad()),
                 };
-                if !u.float(at)? || !v.float(at)? {
-                    return Err(bad());
-                }
-                let uv = self.temp()?;
-                self.instruction(54, &[0x0010_0012, uv], &[u])?;
-                self.instruction(54, &[0x0010_0022, uv], &[v])?;
+                let uv = self.vector(&[u, v], true)?;
                 let dst = self.temp()?;
                 self.instruction(
                     opcode,
@@ -193,6 +203,79 @@ impl Body {
                     lanes: 4,
                     float: true,
                 }
+            }
+            (
+                66,
+                "textureLoad.i32" | "textureLoad.f32",
+                &[
+                    Handle {
+                        class: class @ (0 | 1),
+                        id,
+                        index,
+                    },
+                    mip,
+                    x,
+                    y,
+                    Undef,
+                    Undef | Constant(0, false),
+                    Undef | Constant(0, false),
+                    Undef,
+                ],
+            ) => {
+                let zero = Constant(0, false);
+                let (op, reg, level) = match (class, mip) {
+                    (0, _) => (45, 0x0020_7e46, mip),
+                    (1, Undef) => (163, 0x0021_ee46, zero),
+                    _ => return Err(bad()),
+                };
+                let coords = self.vector(&[x, y, zero, level], false)?;
+                let dst = self.temp()?;
+                self.instruction(
+                    op,
+                    &[0x0010_00f2, dst, 0x0010_0e46, coords, reg, id, index],
+                    &[],
+                )?;
+                Vector {
+                    index: dst,
+                    lanes: 4,
+                    float: name.ends_with("f32"),
+                }
+            }
+            (
+                67,
+                "textureStore.i32" | "textureStore.f32",
+                &[
+                    Handle {
+                        class: 1,
+                        id,
+                        index,
+                    },
+                    x,
+                    y,
+                    Undef,
+                    r,
+                    g,
+                    b,
+                    a,
+                    Constant(15, false),
+                ],
+            ) => {
+                let coords = self.vector(&[x, y], false)?;
+                let color = self.vector(&[r, g, b, a], name.ends_with("f32"))?;
+                self.instruction(
+                    164,
+                    &[
+                        0x0021_e0f2,
+                        id,
+                        index,
+                        0x0010_0046,
+                        coords,
+                        0x0010_0e46,
+                        color,
+                    ],
+                    &[],
+                )?;
+                return Ok(None);
             }
             (
                 70,

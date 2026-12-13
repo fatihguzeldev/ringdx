@@ -129,6 +129,7 @@ mod tests {
             fixture!("choose.cs"),
             fixture!("branch.cs"),
             fixture!("loop.cs"),
+            fixture!("typed.cs"),
         ] {
             let (tokens, _) = registers(bytes).unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();

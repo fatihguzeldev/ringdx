@@ -6,6 +6,20 @@ pub(super) struct Signatures {
     pub output: Vec<Input>,
 }
 
+fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
+    if let [key, kind] = *md.node(node)?
+        && md.number(key)? == 0
+    {
+        match md.number(kind)? {
+            4 => return Ok(0x3333), // i32
+            5 => return Ok(0x4444), // u32
+            9 => return Ok(0x5555), // f32
+            _ => {}
+        }
+    }
+    Err(ShaderError::unsupported(at, "DXIL texture component"))
+}
+
 fn structure_stride(md: &Metadata<'_>, layout: u64, at: usize) -> Result<u32> {
     if let [tag, stride] = *md.node(layout)?
         && md.number(tag)? == 1
@@ -143,8 +157,23 @@ pub(super) fn declarations(
                         .ok_or_else(invalid)?
                 };
                 let (opcode, reg, param) = match (class, kind, extra) {
-                    (0, 2, [_, component]) if matches!(md.node(*component)?,[_,t] if md.number(*t)?==9) => {
-                        (88 | 3 << 11, 0x7000, Some(0x5555))
+                    (0, 2, [samples, component]) if md.number(*samples)? == 0 => (
+                        88 | 3 << 11,
+                        0x7000,
+                        Some(texture_component(md, *component, at)?),
+                    ),
+                    (1, 2, [coherent, counter, rov, component])
+                        if [
+                            md.number(*coherent)?,
+                            md.number(*counter)?,
+                            md.number(*rov)?,
+                        ] == [0; 3] =>
+                    {
+                        (
+                            156 | 3 << 11,
+                            0x1e000,
+                            Some(texture_component(md, *component, at)?),
+                        )
                     }
                     (1, 11, [coherent, counter, rov, _])
                         if [

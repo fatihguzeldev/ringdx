@@ -165,7 +165,10 @@ async fn verify_dxil_control_flow(
     for i in 0..8 {
         expected.push(input[..i].iter().sum());
     }
-    if bytes.as_slice() != bytemuck::cast_slice::<u32, u8>(&expected)
+    let (scalars, texture) = bytes.split_at(512);
+    let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
+    if &scalars[..96] != bytemuck::cast_slice::<u32, u8>(&expected)
+        || texture != bytemuck::cast_slice::<u32, u8>(&typed)
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!(
@@ -183,7 +186,7 @@ async fn dispatch_dxil_control_flow(
     let upload = device.create_buffer(HeapType::Upload, 32, S::GENERIC_READ)?;
     upload.write(0, bytemuck::cast_slice(input))?;
     let source = device.create_buffer(HeapType::Default, 32, S::COMMON)?;
-    let result = device.create_buffer(HeapType::Readback, 96, S::COPY_DEST)?;
+    let result = device.create_buffer(HeapType::Readback, 544, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Compute)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.copy_buffer_region(&source, 0, &upload, 0, 32);
@@ -215,12 +218,51 @@ async fn dispatch_dxil_control_flow(
         );
         list.copy_buffer_region(&result, i as u32 * 32, &output, 0, 32);
     }
+    use ringdx::graphics::{BufferImageCopy, PixelFormat, Rect, TypedFormat};
+    let format = PixelFormat::Typed(TypedFormat::R32Uint);
+    let src = device.create_texture_2d([8, 1], format, 1, 0, S::COPY_DEST)?;
+    let dst = device.create_texture_2d([8, 1], format, 1, 4, S::UNORDERED_ACCESS)?;
+    let row = BufferImageCopy {
+        offset: 0,
+        pitch: 256,
+        region: Rect {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 1,
+        },
+        to_image: true,
+    };
+    list.copy_buffer_texture(&upload, &src, row);
+    list.transition_texture(
+        &src,
+        S::COPY_DEST,
+        S::NON_PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    let table = device
+        .create_compute_pipeline(include_bytes!("../support/dxil/typed.cs.dxil"))?
+        .create_table()?;
+    table.write_texture_srv(0, Some(&src))?;
+    table.write_texture_uav(0, Some(&dst))?;
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.transition_texture(&dst, S::UNORDERED_ACCESS, S::COPY_SOURCE, Transition::Full);
+    list.copy_buffer_texture(
+        &result,
+        &dst,
+        BufferImageCopy {
+            offset: 512,
+            to_image: false,
+            ..row
+        },
+    );
     list.close()?;
     device
         .create_command_queue(QueueType::Compute, 0, 0)?
         .execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    result.readback(renderer, 0, 96).await
+    result.readback(renderer, 0, 544).await
 }
 
 async fn structured_counts(

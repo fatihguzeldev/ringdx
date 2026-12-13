@@ -195,7 +195,7 @@ impl UavBinding {
 
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Buffer(a), Self::Buffer(b)) => Rc::ptr_eq(&a.storage, &b.storage),
+            (Self::Buffer(a), Self::Buffer(b)) => a.storage.same_backing(&b.storage),
             (Self::Texture(a), Self::Texture(b)) => a.overlaps(b),
             _ => false,
         }
@@ -205,7 +205,7 @@ impl UavBinding {
         match self {
             Self::Buffer(view) => attachment
                 .buffer()
-                .is_some_and(|target| Rc::ptr_eq(&view.storage, &target.owner)),
+                .is_some_and(|target| view.storage.same_backing(&target.owner)),
             Self::Texture(view) => view.overlaps_attachment(attachment),
         }
     }
@@ -323,7 +323,7 @@ impl ComputeBindings {
 
     pub(super) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) {
         for input in &mut self.resources {
-            if matches!(input, Some(ShaderResource::Buffer(view)) if Rc::ptr_eq(&view.storage, resource))
+            if matches!(input, Some(ShaderResource::Buffer(view)) if view.storage.same_backing(resource))
             {
                 *input = None;
             }
@@ -331,7 +331,7 @@ impl ComputeBindings {
         for output in self.outputs.iter_mut() {
             if output
                 .as_ref()
-                .is_some_and(|view| Rc::ptr_eq(&view.storage, resource))
+                .is_some_and(|view| view.storage.same_backing(resource))
             {
                 *output = None;
             }
@@ -398,7 +398,7 @@ impl ComputeBindings {
         self.outputs
             .iter()
             .flatten()
-            .any(|out| Rc::ptr_eq(&out.storage, resource))
+            .any(|out| out.storage.same_backing(resource))
     }
 }
 
@@ -777,7 +777,7 @@ impl ImmediateContext {
         }
         let compute = &mut state.compute;
         if let Some(view) = view {
-            let overlaps = |other: &Rc<View>| Rc::ptr_eq(&view.1.storage, &other.storage);
+            let overlaps = |other: &Rc<View>| view.1.storage.same_backing(&other.storage);
             for input in &mut compute.resources {
                 if matches!(input, Some(ShaderResource::Buffer(buffer)) if overlaps(buffer)) {
                     *input = None;

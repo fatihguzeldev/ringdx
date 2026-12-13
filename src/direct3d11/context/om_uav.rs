@@ -71,7 +71,7 @@ impl OutputUavs {
             if slot
                 .as_ref()
                 .and_then(UavBinding::buffer_storage)
-                .is_some_and(|buffer| Rc::ptr_eq(buffer, resource))
+                .is_some_and(|buffer| buffer.same_backing(resource))
             {
                 *slot = None;
                 changed = true;
@@ -137,7 +137,7 @@ impl OutputUavs {
             .iter()
             .flatten()
             .filter_map(UavBinding::buffer_storage)
-            .any(|bound| Rc::ptr_eq(bound, resource))
+            .any(|bound| bound.same_backing(resource))
     }
 
     pub(in crate::direct3d11) fn writes_texture(&self, resource: &ViewState) -> bool {

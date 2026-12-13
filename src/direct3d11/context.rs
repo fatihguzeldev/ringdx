@@ -138,7 +138,7 @@ impl ContextState {
             for slot in state.constants.iter_mut().flatten() {
                 if slot
                     .as_ref()
-                    .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+                    .is_some_and(|binding| binding.resource.same_backing(resource))
                 {
                     *slot = None;
                 }
@@ -154,17 +154,17 @@ impl ContextState {
                     .vertex
                     .iter()
                     .flatten()
-                    .any(|bound| Rc::ptr_eq(&bound.resource, resource))
+                    .any(|bound| bound.resource.same_backing(resource))
                 || bindings
                     .index
                     .as_ref()
-                    .is_some_and(|bound| Rc::ptr_eq(&bound.resource, resource))
+                    .is_some_and(|bound| bound.resource.same_backing(resource))
                 || bindings
                     .constants
                     .iter()
                     .flatten()
                     .flatten()
-                    .any(|bound| Rc::ptr_eq(&bound.resource, resource))
+                    .any(|bound| bound.resource.same_backing(resource))
         });
     }
 }
@@ -289,7 +289,7 @@ impl Bindings {
         self.stream_outputs
             .iter()
             .flatten()
-            .any(|target| Rc::ptr_eq(target, resource))
+            .any(|target| target.same_backing(resource))
     }
 
     pub(super) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
@@ -299,7 +299,7 @@ impl Bindings {
             || self.targets.iter().flatten().any(|target| {
                 target
                     .buffer()
-                    .is_some_and(|target| Rc::ptr_eq(&target.owner, resource))
+                    .is_some_and(|target| target.owner.same_backing(resource))
             })
     }
 
@@ -309,7 +309,7 @@ impl Bindings {
             if target
                 .as_ref()
                 .and_then(|target| target.buffer())
-                .is_some_and(|target| Rc::ptr_eq(&target.owner, resource))
+                .is_some_and(|target| target.owner.same_backing(resource))
             {
                 *target = None;
                 changed = true;
@@ -325,7 +325,7 @@ impl Bindings {
         for stream in &mut self.stream_outputs {
             if stream
                 .as_ref()
-                .is_some_and(|buffer| Rc::ptr_eq(buffer, resource))
+                .is_some_and(|buffer| buffer.same_backing(resource))
             {
                 *stream = None;
                 changed = true;
@@ -341,7 +341,7 @@ impl Bindings {
         for vertex in &mut self.vertex {
             if vertex
                 .as_ref()
-                .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+                .is_some_and(|binding| binding.resource.same_backing(resource))
             {
                 *vertex = None;
                 changed = true;
@@ -350,7 +350,7 @@ impl Bindings {
         if self
             .index
             .as_ref()
-            .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+            .is_some_and(|binding| binding.resource.same_backing(resource))
         {
             self.index = None;
             changed = true;

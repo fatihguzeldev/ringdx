@@ -22,7 +22,7 @@ impl Attachment {
     }
 
     pub(super) fn overlaps(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.owner, &other.owner) && {
+        self.owner.same_backing(&other.owner) && {
             let a = self.bytes();
             let b = other.bytes();
             a.start < b.end && b.start < a.end

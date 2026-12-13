@@ -1293,11 +1293,29 @@ fn wrapped_stream_output_preserves_append_cursor_and_placement() {
     let alias = wrap();
     assert!(!first.same_object(&alias));
     assert_eq!(alias.1.base(), 65536);
+    ctx.set_vertex_buffer(0, Some(&alias), 16, 0).unwrap();
+    assert_eq!(
+        ctx.set_stream_output_targets(&[
+            Some(StreamOutputTarget {
+                buffer: &first,
+                offset: 0
+            }),
+            Some(StreamOutputTarget {
+                buffer: &alias,
+                offset: 0
+            }),
+        ]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(ctx.vertex_buffer(0).unwrap().0.same_object(&alias));
     ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
         buffer: &first,
         offset: 16,
     })])
     .unwrap();
+    assert!(ctx.vertex_buffer(0).is_none());
+    ctx.set_vertex_buffer(0, Some(&alias), 16, 0).unwrap();
+    assert!(ctx.vertex_buffer(0).is_none());
     ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
         buffer: &alias,
         offset: STREAM_OUTPUT_APPEND,

@@ -54,7 +54,7 @@ impl Device {
                 || requested[..slot]
                     .iter()
                     .flatten()
-                    .any(|other| other.buffer.same_object(target.buffer))
+                    .any(|other| other.buffer.1.same_backing(&target.buffer.1))
             {
                 return Err(Error::INVALID_ARGUMENT);
             }

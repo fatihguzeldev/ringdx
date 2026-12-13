@@ -106,6 +106,13 @@ pub(super) struct BufferStorage {
 }
 
 impl BufferStorage {
+    // Alias wrappers share a single lease on their backing. A
+    // placed heap can hold several disjoint resources with separate leases.
+    pub(super) fn same_backing(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || matches!((&self.on12, &other.on12), (Some(a), Some(b)) if Rc::ptr_eq(a, b))
+    }
+
     pub(super) fn binding(&self) -> &BufferMemory {
         self.read_view.as_ref().unwrap_or(&self.memory)
     }

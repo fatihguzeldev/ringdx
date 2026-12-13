@@ -46,7 +46,7 @@ impl ResourceBindings {
     }
 
     pub(super) fn unbind_buffer(&mut self, storage: &Rc<BufferStorage>) -> bool {
-        self.unbind_matching(|resource| matches!(resource, ShaderResource::Buffer(view) if Rc::ptr_eq(&view.storage, storage)))
+        self.unbind_matching(|resource| matches!(resource, ShaderResource::Buffer(view) if view.storage.same_backing(storage)))
     }
 
     pub(super) fn uses_texture(&self, image: &Image) -> bool {
@@ -59,7 +59,7 @@ impl ResourceBindings {
 
     pub(super) fn uses_buffer(&self, storage: &Rc<BufferStorage>) -> bool {
         self.views.iter().flatten().flatten().any(
-            |resource| matches!(resource, ShaderResource::Buffer(view) if Rc::ptr_eq(&view.storage, storage)),
+            |resource| matches!(resource, ShaderResource::Buffer(view) if view.storage.same_backing(storage)),
         )
     }
 

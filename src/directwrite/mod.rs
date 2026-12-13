@@ -39,10 +39,12 @@ pub use gdi::{BitmapRenderTarget, GdiHost};
 mod face;
 pub(crate) use face::WeakFontFile;
 mod raster;
+mod remote;
 pub use face::{
     DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, MetricGrid,
 };
 pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
+pub use remote::{FontDownloads, RemoteFont, RemoteMetadata, RemoteSource};
 pub use skrifa::outline::OutlineGlyphFormat;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +56,10 @@ impl Error {
     pub const NOT_IMPLEMENTED: Self = Self(0x8000_4001);
     pub const NO_INTERFACE: Self = Self(0x8000_4002);
     pub const FILE_FORMAT: Self = Self(0x8898_5000);
+    pub const REMOTE_FONT: Self = Self(0x8898_500d);
+    pub const DOWNLOAD_CANCELLED: Self = Self(0x8898_500e);
+    pub const DOWNLOAD_FAILED: Self = Self(0x8898_500f);
+    pub const TOO_MANY_DOWNLOADS: Self = Self(0x8898_5010);
     pub const NO_COLOR: Self = Self(0x8898_500c);
     pub const NO_FONT: Self = Self(0x8898_5002);
     pub const FILE_NOT_FOUND: Self = Self(0x8898_5003);

@@ -50,6 +50,39 @@ fn stream(g: &Geometry, sink: &mut GeometrySink) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn tessellation_call(
+    host: &impl Host,
+    state: &RefCell<d2::geometry::TessellationSink>,
+    slot: u32,
+    a: Arguments<'_>,
+) -> Result<u64> {
+    let mut sink = state.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
+    match slot {
+        3 => {
+            let count = a.u32(1) as usize;
+            if count == 0 {
+                return Ok(0);
+            }
+            let bytes = memory::read_vec(
+                host,
+                a[0],
+                count.checked_mul(24).ok_or(Error::INVALID_ARGUMENT)?,
+            )?;
+            sink.extend(bytes.chunks_exact(24).map(|data| {
+                std::array::from_fn(|i| {
+                    [memory::at_u32(data, i * 8), memory::at_u32(data, i * 8 + 4)]
+                        .map(f32::from_bits)
+                })
+            }));
+        }
+        4 => {
+            sink.close()?;
+        }
+        _ => return Err(NOT_IMPLEMENTED),
+    }
+    Ok(0)
+}
+
 pub(super) fn sink_call(
     host: &impl Host,
     state: &RefCell<GeometrySink>,
@@ -279,6 +312,17 @@ impl Process {
                 memory::bytes(host, a[3], &relation.to_le_bytes())
             }
             9 => send(a[3], &transformed(host, g, a[1])?.simplify(f(2))?),
+            10 => {
+                let target = self.canvas_value(host, a[2], I::D2dTessellationSink)?;
+                let Canvas::Tessellation(sink) = target.as_ref() else {
+                    return Err(NO_INTERFACE);
+                };
+                let mesh = transformed(host, g, a[0])?.tessellate(f(1), None)?;
+                sink.try_borrow_mut()
+                    .map_err(|_| Error::INVALID_CALL)?
+                    .extend(mesh.triangles());
+                Ok(0)
+            }
             11 => {
                 let other = transformed(host, &self.geometry(host, a[0])?, a[2])?;
                 let op = match a.u32(1) {

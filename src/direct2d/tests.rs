@@ -692,3 +692,39 @@ fn alpha_only_bitmaps_copy_padded_rows_and_reject_incompatible_alpha_modes() {
         ));
     }
 }
+
+#[test]
+fn recorded_mesh_keeps_its_closed_triangles_and_validates_the_device_before_drawing() {
+    let (mut gpu, d, mut t) = setup();
+    let other = d.factory().create_device(d.dxgi_device(), &gpu).unwrap();
+    let brush = d.create_solid_color_brush([1., 0., 0., 1.]);
+    let foreign = other.create_mesh();
+    foreign.open().unwrap().close().unwrap();
+    t.set_antialias_mode(Antialias::Aliased);
+    t.begin_draw();
+    t.fill_device_mesh(&foreign, &brush);
+    assert_eq!(
+        t.end_draw(&mut gpu).unwrap_err().error,
+        Error::WRONG_RESOURCE_DOMAIN
+    );
+    let original = t.target().unwrap();
+    let list = Rc::new(d.create_command_list());
+    let mesh = d.create_mesh();
+    let mut sink = mesh.open().unwrap();
+    sink.add_triangles(&[[[1., 2.], [6., 2.], [1., 9.]]]);
+    sink.close().unwrap();
+    t.set_command_target(&list).unwrap();
+    t.begin_draw();
+    t.fill_device_mesh(&mesh, &brush);
+    drop(mesh);
+    brush.set_opacity(0.);
+    t.end_draw(&mut gpu).unwrap();
+    t.set_target(Some(&original));
+    list.close().unwrap();
+    t.begin_draw();
+    t.draw_command_list(&list);
+    t.end_draw(&mut gpu).unwrap();
+    let frame = gpu.frames.last().unwrap();
+    assert_eq!(frame.quads[0].bounds, [1., 2., 6., 9.]);
+    assert_eq!(frame.quads[0].color, [1., 0., 0., 1.]);
+}

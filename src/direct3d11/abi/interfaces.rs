@@ -134,6 +134,8 @@ interfaces! {
     D2dRoundedRectangleGeometry = ("ID2D1RoundedRectangleGeometry", 0x2cd906a3_12e2_11dc_9fed_001143a055f9, 18, D2dGeometry),
     D2dEllipseGeometry = ("ID2D1EllipseGeometry", 0x2cd906a4_12e2_11dc_9fed_001143a055f9, 18, D2dGeometry),
     D2dPathGeometry = ("ID2D1PathGeometry", 0x2cd906a5_12e2_11dc_9fed_001143a055f9, 21, D2dGeometry),
+    D2dMesh = ("ID2D1Mesh", 0x2cd906c2_12e2_11dc_9fed_001143a055f9, 5, D2dResource),
+    D2dTessellationSink = ("ID2D1TessellationSink", 0x2cd906c1_12e2_11dc_9fed_001143a055f9, 5, Unknown),
     D2dGeometryGroup = ("ID2D1GeometryGroup", 0x2cd906a6_12e2_11dc_9fed_001143a055f9, 20, D2dGeometry),
     D2dTransformedGeometry = ("ID2D1TransformedGeometry", 0x2cd906bb_12e2_11dc_9fed_001143a055f9, 19, D2dGeometry),
     D2dSimplifiedGeometrySink = ("ID2D1SimplifiedGeometrySink", 0x2cd9069e_12e2_11dc_9fed_001143a055f9, 10, Unknown),

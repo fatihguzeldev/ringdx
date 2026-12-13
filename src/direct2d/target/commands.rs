@@ -21,6 +21,7 @@ pub enum Command {
     Clear(Color),
     Fill(Rect, Point, Brush),
     Geometry(geometry::Geometry, Brush),
+    Mesh(geometry::DeviceMesh, Brush),
     OpacityGeometry(geometry::Geometry, Brush, Brush),
     Stroke(
         geometry::Geometry,
@@ -41,6 +42,7 @@ impl Command {
         match self {
             Self::Fill(_, _, brush)
             | Self::Geometry(_, brush)
+            | Self::Mesh(_, brush)
             | Self::Stroke(_, brush, ..)
             | Self::ColorGlyphs(_, _, brush, _)
             | Self::Realization(_, brush)
@@ -153,6 +155,9 @@ impl CommandList {
                 if !s.factory().same_object(self.device.factory()) =>
             {
                 return Err(Error::WRONG_FACTORY);
+            }
+            Command::Mesh(mesh, _) => {
+                mesh.validate(&self.device)?;
             }
             Command::Realization(g, _) => self.device.validate(g.device())?,
             Command::PopLayer | Command::PopClip => {
@@ -377,6 +382,7 @@ impl RenderTarget {
                 Command::Clear(color) => self.clear(*color),
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),
                 Command::Geometry(g, b) => self.fill_geometry(g, b),
+                Command::Mesh(mesh, b) => self.fill_device_mesh(mesh, b),
                 Command::OpacityGeometry(g, b, opacity) => {
                     self.fill_geometry_with_opacity(g, b, opacity)
                 }

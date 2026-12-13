@@ -1,4 +1,5 @@
 use super::*;
+use crate::direct2d::Device;
 use crate::graphics::coverage;
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
@@ -63,7 +64,7 @@ impl Mesh {
     pub fn bounds(&self) -> Rect {
         flatten::bounds(self.vertices().iter().copied())
     }
-    pub fn triangles(&self) -> impl Iterator<Item = [Point; 3]> + '_ {
+    pub fn triangles(&self) -> impl ExactSizeIterator<Item = [Point; 3]> + '_ {
         self.indices()
             .chunks_exact(3)
             .map(|tri| [0, 1, 2].map(|i| self.vertices()[tri[i] as usize]))
@@ -260,7 +261,44 @@ impl Geometry {
     }
 }
 
+/// A device mesh has one writer. Its triangle data becomes visible only
+/// after a successful Close, even when the sink outlives the guest handle.
+#[derive(Clone)]
+pub struct DeviceMesh(Rc<MeshState>);
+struct MeshState {
+    device: Device,
+    opened: Cell<bool>,
+    triangles: OnceCell<Mesh>,
+}
+impl Device {
+    pub fn create_mesh(&self) -> DeviceMesh {
+        DeviceMesh(Rc::new(MeshState {
+            device: self.clone(),
+            opened: Cell::new(false),
+            triangles: OnceCell::new(),
+        }))
+    }
+}
+impl DeviceMesh {
+    pub fn open(&self) -> Result<TessellationSink> {
+        if self.0.opened.replace(true) {
+            return Err(Error::WRONG_STATE);
+        }
+        let mut sink = self.0.device.factory().create_tessellation_sink();
+        sink.target = Some(self.clone());
+        Ok(sink)
+    }
+    pub fn mesh(&self) -> Result<&Mesh> {
+        self.0.triangles.get().ok_or(Error::WRONG_STATE)
+    }
+    pub(in super::super) fn validate(&self, device: &Device) -> Result<&Mesh> {
+        device.validate(&self.0.device)?;
+        self.mesh()
+    }
+}
+
 pub struct TessellationSink {
+    target: Option<DeviceMesh>,
     factory: Factory,
     data: Option<VertexBuffers<Point, u32>>,
     error: Option<Error>,
@@ -268,6 +306,7 @@ pub struct TessellationSink {
 impl Factory {
     pub fn create_tessellation_sink(&self) -> TessellationSink {
         TessellationSink {
+            target: None,
             factory: self.clone(),
             data: Some(VertexBuffers::new()),
             error: None,
@@ -276,6 +315,9 @@ impl Factory {
 }
 impl TessellationSink {
     pub fn add_triangles(&mut self, triangles: &[[Point; 3]]) {
+        self.extend(triangles.iter().copied());
+    }
+    pub(crate) fn extend(&mut self, triangles: impl ExactSizeIterator<Item = [Point; 3]>) {
         if self.error.is_some() {
             return;
         }
@@ -297,7 +339,7 @@ impl TessellationSink {
                 return;
             }
             let index = data.vertices.len() as u32;
-            data.vertices.extend_from_slice(tri);
+            data.vertices.extend_from_slice(&tri);
             data.indices.extend([index, index + 1, index + 2]);
         }
     }
@@ -306,6 +348,14 @@ impl TessellationSink {
         if let Some(error) = self.error {
             return Err(error);
         }
-        Mesh::new(&self.factory, data)
+        let mesh = Mesh::new(&self.factory, data)?;
+        if let Some(target) = self.target.take() {
+            target
+                .0
+                .triangles
+                .set(mesh.clone())
+                .map_err(|_| Error::WRONG_STATE)?;
+        }
+        Ok(mesh)
     }
 }

@@ -69,6 +69,19 @@ impl RenderTarget {
         let [l, t, r, b] = self.clip;
         [l.floor(), t.floor(), r.ceil(), b.ceil()].map(|v| v as i32)
     }
+    pub fn fill_device_mesh(&mut self, mesh: &geometry::DeviceMesh, brush: &Brush) {
+        if self.state.antialias != Antialias::Aliased {
+            return self.fail(Error::WRONG_STATE);
+        }
+        if self.capture(|| Command::Mesh(mesh.clone(), brush.clone())) {
+            return;
+        }
+        match mesh.validate(self.device()) {
+            Ok(data) => self.fill_mesh(data, brush),
+            Err(error) => self.fail(error),
+        }
+    }
+
     pub fn fill_mesh(&mut self, mesh: &Mesh, brush: &Brush) {
         if !self.active() {
             return;

@@ -55,6 +55,11 @@ pub(super) enum Canvas {
     Analyzer(dw::TextAnalyzer),
     Params(dw::RenderingParams),
     Analysis(dw::GlyphRunAnalysis, dw::TextureType, bool),
+    Mesh {
+        factory: Rc<Canvas>,
+        mesh: d2::geometry::DeviceMesh,
+    },
+    Tessellation(RefCell<d2::geometry::TessellationSink>),
     Geometry {
         factory: Rc<Canvas>,
         geometry: d2::geometry::Geometry,
@@ -200,6 +205,8 @@ impl Canvas {
             Self::Brush { brush, .. } if brush.is_bitmap_brush() => I::D2dBitmapBrush1,
             Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
+            Self::Mesh { .. } => I::D2dMesh,
+            Self::Tessellation(_) => I::D2dTessellationSink,
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Stroke { .. } => I::D2dStrokeStyle1,
             Self::Sink(_) => I::D2dGeometrySink,
@@ -361,6 +368,19 @@ impl Process {
         let signature = value.primary().signature(slot).ok_or(NO_INTERFACE)?;
         args.count(usize::from(signature.args) - 1)?;
         match value.as_ref() {
+            Canvas::Mesh { factory, mesh } => match slot {
+                3 => self.canvas_reference(host, args[0], factory),
+                4 => {
+                    memory::validate_output(host, args[0], memory::pointer_bytes(host))?;
+                    self.canvas_output(
+                        host,
+                        args[0],
+                        Canvas::Tessellation(RefCell::new(mesh.open()?)),
+                    )
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            Canvas::Tessellation(sink) => geometry::tessellation_call(host, sink, slot, args),
             Canvas::Geometry { .. } => self.geometry_call(host, &value, slot, args),
             Canvas::Stroke { factory, style } => self.stroke_call(host, factory, style, slot, args),
             Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),

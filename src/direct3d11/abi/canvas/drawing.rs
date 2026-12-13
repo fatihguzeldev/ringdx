@@ -681,6 +681,16 @@ impl Process {
                     },
                 );
             }
+            14 => {
+                return self.canvas_output(
+                    host,
+                    a[0],
+                    Canvas::Mesh {
+                        factory: target.device.factory()?.clone(),
+                        mesh: ctx.device().create_mesh(),
+                    },
+                );
+            }
             15 => ctx.draw_line(
                 point(a[0]),
                 point(a[1]),
@@ -737,6 +747,13 @@ impl Process {
                 } else {
                     ctx.fill_geometry_with_opacity(&geometry, &brush, &self.brush(host, a[2])?);
                 }
+            }
+            24 => {
+                let value = self.canvas_value(host, a[0], I::D2dMesh)?;
+                let Canvas::Mesh { mesh, .. } = value.as_ref() else {
+                    return Err(NO_INTERFACE);
+                };
+                ctx.fill_device_mesh(mesh, &self.brush(host, a[1])?);
             }
             25 | 91 => {
                 let source = self.canvas_value(host, a[0], I::D2dBitmap)?;

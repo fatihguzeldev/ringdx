@@ -3016,3 +3016,74 @@ fn geometry_groups_preserve_source_order_identity_and_fill_rule() {
         }
     }
 }
+
+#[test]
+fn mesh_sink_defers_bad_triangles_and_combines_guest_and_geometry_input() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let wrong: Error = crate::direct2d::Error::WRONG_STATE.into();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 14, &[out]).unwrap();
+        let bad = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(bad, 4, &[0]), Err(POINTER));
+        call!(bad, 4, &[out]).unwrap();
+        let sink = memory::pointer(&h, out).unwrap();
+        let invalid = h.store(
+            448,
+            [1f32, 1., 3., 1., 1., 3., f32::NAN, 0., 1., 0., 0., 1.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(sink, 3, &[invalid, 2]).unwrap();
+        assert_eq!(call!(sink, 4, &[]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(call!(sink, 4, &[]), Err(wrong));
+        let color = h.store(352, [0f32, 1., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(ctx, 32, &[1]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 24, &[bad, brush]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(wrong));
+        assert!(gpu.0.is_empty());
+
+        call!(ctx, 14, &[out]).unwrap();
+        let mesh = memory::pointer(&h, out).unwrap();
+        call!(mesh, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        let rect = h.store(400, [0f32, 0., 3., 3.].map(f32::to_le_bytes).as_flattened());
+        call!(factory, 5, &[rect, out]).unwrap();
+        let geometry = memory::pointer(&h, out).unwrap();
+        call!(mesh, 4, &[out]).unwrap();
+        let sink = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(mesh, 4, &[out]), Err(wrong));
+        call!(sink, 3, &[0, 0]).unwrap();
+        call!(sink, 3, &[invalid, 1]).unwrap();
+        let matrix = h.store(
+            544,
+            [1f32, 0., 0., 1., 5., 4.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(geometry, 10, &[matrix, 0.25f32.to_bits().into(), sink]).unwrap();
+        call!(sink, 4, &[]).unwrap();
+        call!(sink, 2, &[]).unwrap();
+        call!(ctx, 32, &[0]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 24, &[mesh, brush]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(wrong));
+        call!(ctx, 32, &[1]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 24, &[mesh, brush]).unwrap();
+        call!(mesh, 2, &[]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+        assert_eq!(gpu.0[0].bounds, [1., 1., 8., 7.]);
+        assert_eq!(gpu.0[0].color, [0., 1., 0., 1.]);
+    }
+}

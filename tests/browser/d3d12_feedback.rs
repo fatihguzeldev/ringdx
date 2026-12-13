@@ -1,6 +1,16 @@
 // The only host-visible operation is the final Map. Every decode, copy,
 // re-encode and shader write shares a single direct command list.
-async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue> {
+async fn record_sampler_feedback(
+    renderer: &mut Renderer,
+) -> Result<
+    (
+        ringdx::direct3d11::abi::Process,
+        mapped_guest::Guest,
+        u64,
+        u64,
+    ),
+    JsValue,
+> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const ALL: u64 = u32::MAX as u64;
     const LEVEL: &[u8] = include_bytes!("../support/dxil/write_feedback_level.cs.dxil");
@@ -10,8 +20,8 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     const BIAS: &[u8] = include_bytes!("../support/dxil/write_feedback_bias.ps.dxil");
     const ANISOTROPIC: &[u8] = include_bytes!("../support/dxil/write_feedback_anisotropic.cs.dxil");
     const DISCARD: &[u8] = include_bytes!("../support/dxil/write_feedback_discard.ps.dxil");
-    let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 160);
+    const TINT: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
+    let mut h = mapped_guest::Guest::new(&[], 176);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(67)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -88,12 +98,21 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         ],
     );
     let root = create!(RootSignature12, 16, 0, 128, 168);
-    let mut pipelines = [0; 7];
+    let mut pipelines = [0; 8];
     let (vs, _) = modern_shader_bytes::graphics_open_textures();
     h.host.memory[1024..1024 + vs.len()].copy_from_slice(&vs);
-    for (i, shader) in [LEVEL, ARRAY, GRAD, IMPLICIT, BIAS, ANISOTROPIC, DISCARD]
-        .into_iter()
-        .enumerate()
+    for (i, shader) in [
+        LEVEL,
+        ARRAY,
+        GRAD,
+        IMPLICIT,
+        BIAS,
+        ANISOTROPIC,
+        DISCARD,
+        TINT,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let address = h.map_shader(shader);
         h.host.memory[256..944].fill(0);
@@ -115,7 +134,35 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             h.host.words(256 + 164, &[15]);
             h.host.words(256 + 448, &[u32::MAX, 3, 1]);
             h.host.words(256 + 476, &[1]);
-            h.host.words(256 + 572, &[3, 1, 28]);
+            let topology = if i == 7 {
+                for (field, code) in [
+                    (
+                        1,
+                        include_bytes!("../support/dxil/write_feedback.vs.dxil").as_slice(),
+                    ),
+                    (
+                        5,
+                        include_bytes!("../support/dxil/write_feedback.ds.dxil").as_slice(),
+                    ),
+                    (
+                        7,
+                        include_bytes!("../support/dxil/write_feedback.hs.dxil").as_slice(),
+                    ),
+                    (
+                        9,
+                        include_bytes!("../support/dxil/write_feedback.gs.dxil").as_slice(),
+                    ),
+                ] {
+                    let ptr = h.map_shader(code);
+                    let start = 256 + field * 8;
+                    h.host.memory[start..start + 16]
+                        .copy_from_slice(bytemuck::cast_slice(&[ptr, code.len() as u64]));
+                }
+                4
+            } else {
+                3
+            };
+            h.host.words(256 + 572, &[topology, 1, 28]);
             h.host.words(256 + 616, &[1]);
             create!(PipelineState12, 10, 256)
         };
@@ -133,7 +180,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             (heap, h.host.pointer(64).map_err(js)?)
         }};
     }
-    let (heap, cpu) = heap!(0, 18, 1);
+    let (heap, cpu) = heap!(0, 20, 1);
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
     let (_, clear) = heap!(0, 1, 0);
@@ -182,7 +229,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             create!(Resource12_2, 69, 384, 0, 416, $state, 0, 0)
         }};
     }
-    let result = buffer!(3, 160, 0x400);
+    let result = buffer!(3, 176, 0x400);
     let one_hit = buffer!(1, 16, 0x400);
     let scratch = buffer!(1, 1024, 0x400);
     let target = texture!(16, 0x10001, 28, 1, 4);
@@ -196,7 +243,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     // Clear values, including non-zero values for region-used, are ignored.
     h.host.words(560, &[37; 4]);
     h.host.words(576, &[0, 0, 1, 1]);
-    for (i, pipeline) in [0, 1, 2, 3, 4, 0, 0, 5, 6].into_iter().enumerate() {
+    for (i, pipeline) in [0, 1, 2, 3, 4, 0, 0, 5, 6, 7].into_iter().enumerate() {
         let slot = 2 * i as u64 * step;
         let side = if i == 0 { 15 } else { 16 };
         let shape = match i {
@@ -224,7 +271,10 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         call!(dev, 71, &[texture, map, clear]);
         call!(list, 49, &[gpu + slot + step, clear, map, 560, 1, 576]);
         call!(list, 25, &[pipelines[pipeline]]);
-        if matches!(i, 3 | 4 | 8) {
+        if matches!(i, 3 | 4 | 8 | 9) {
+            if i == 9 {
+                call!(list, 20, &[35]); // 3-control-point patch list
+            }
             let x = if i == 3 { 3 } else { 9 };
             h.host.words(736, &[x, x, x + 1, x + 1]);
             call!(list, 22, &[1, 736]);
@@ -267,7 +317,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
                 transition!(decoded, 0x800, 0x1000);
                 call!(list, 64, &[decoded, ALL, 0, 0, encoded, ALL, 0, 62, 5]);
                 transition!(decoded, 0x1000, 0x800);
-                call!(list, 15, &[result, 144, decoded, 0, 16]);
+                call!(list, 15, &[result, 160, decoded, 0, 16]);
             }
         } else {
             // Padding leaves four readable bytes in each row at mip one.
@@ -307,12 +357,22 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     }
     call!(list, 9, &[]);
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
-    call!(queue, 10, &[1, 608]);
+    Ok((p, h, queue, result))
+}
+
+async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue> {
+    let before = renderer.statistics().readbacks;
+    let (mut p, mut h, queue, result) = record_sampler_feedback(renderer).await?;
+    p.invoke(&mut h, renderer, queue, 10, &[1, 608])
+        .await
+        .map_err(stage("sampler feedback queue execution"))?;
     if renderer.statistics().readbacks != before {
         return Err(js("sampler feedback required internal GPU readback"));
     }
-    call!(result, 8, &[0, 0, 64]);
-    let mut expected = [255u8; 160];
+    p.invoke(&mut h, renderer, result, 8, &[0, 0, 64])
+        .await
+        .map_err(stage("sampler feedback readback"))?;
+    let mut expected = [255u8; 176];
     expected[..2].fill(0);
     expected[16] = 2;
     expected[32..48].fill(0);
@@ -328,13 +388,17 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     }
     // At (9,9), only the write before discard may reach the feedback map.
     expected[128 + 10] = 0;
-    expected[144..].fill(4);
+    // Vertex, geometry, hull and domain lanes write distinct cells of the same map.
+    expected[156..160].fill(0);
+    expected[160..].fill(4);
     if *h.bytes() != expected {
         return Err(js(format!(
             "sampler feedback decoded {:?}, expected {expected:?}",
             h.bytes()
         )));
     }
-    call!(result, 9, &[0, 0]);
+    p.invoke(&mut h, renderer, result, 9, &[0, 0])
+        .await
+        .map_err(stage("sampler feedback unmap"))?;
     Ok(())
 }

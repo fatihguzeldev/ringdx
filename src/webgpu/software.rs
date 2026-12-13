@@ -8,6 +8,7 @@ mod attachment_arena;
 pub(super) use attachment_arena::supports_ordered_attachments;
 pub(super) mod buffers;
 mod color_layout;
+mod depth_region;
 mod depth_view;
 mod draw;
 pub(super) use draw::{
@@ -48,6 +49,7 @@ pub(super) struct State {
     pub(super) surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
     clear_color: Option<wgpu::ComputePipeline>,
+    depth_region: Option<wgpu::ComputePipeline>,
     mip: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
     resolve_packed: Option<wgpu::ComputePipeline>,

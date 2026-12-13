@@ -1736,6 +1736,19 @@ impl Render for Renderer {
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
         Renderer::resolve_color(self, source, dest)
     }
+    fn resolve_region(
+        &mut self,
+        request: crate::graphics::modern::ResolveRegion<'_>,
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        use crate::graphics::modern::TextureAspect;
+        match request.aspect {
+            TextureAspect::Color => Err(RenderError::Unsupported),
+            TextureAspect::Depth | TextureAspect::Stencil => {
+                self.resolve_depth_region(request, predicate)
+            }
+        }
+    }
     fn generate_mip(
         &mut self,
         source: &Image,

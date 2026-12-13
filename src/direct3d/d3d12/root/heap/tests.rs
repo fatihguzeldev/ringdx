@@ -725,3 +725,82 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
     assert_eq!(&bytes[128 * 4..], 1u32.to_le_bytes());
 }
+
+#[test]
+fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_states() {
+    use super::super::{Pipeline, Program, Signature, State, sampler};
+    let device = device(&Gpu::default());
+    let words = [
+        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104, 0, 1_000_000, 17,
+        5, 0, 3, 2048, 3, 6, 0,
+    ];
+    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let pipeline = Pipeline::new(
+        &device,
+        root.clone(),
+        include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil"),
+    )
+    .unwrap();
+    assert_eq!(pipeline.inputs.len(), 3);
+    let input = pipeline
+        .inputs
+        .iter()
+        .find(|input| root.regions[input.region].file == File::Sampler)
+        .unwrap();
+    let Some(Projection::Samplers { srv, count: 2048 }) = input.projection else {
+        panic!()
+    };
+    let Program::Compute(compute) = &pipeline.program else {
+        panic!()
+    };
+    let table = compute.create_table().unwrap();
+    let heap = Heap::new(true, 2048, None).unwrap();
+    let mut args = State::default();
+    args.compute.signature(Some(root.clone()));
+    args.set_heaps(QueueType::Direct, [None, Some(heap.clone())])
+        .unwrap();
+    assert!(args.table(false, 2, heap.clone(), true, 1).is_err());
+    args.table(false, 2, heap.clone(), true, 0).unwrap();
+    args.compute.apply(input, &root, &table).unwrap();
+
+    let write = |slot, filter, red: f32| {
+        let words = [
+            filter,
+            4,
+            3,
+            3,
+            1.25f32.to_bits(),
+            1,
+            1,
+            red.to_bits(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let state = sampler(words.map(u32::to_le_bytes).as_flattened(), false).unwrap();
+        heap.write(slot, Rc::new(Descriptor::sampler(state)))
+            .unwrap();
+    };
+    write(0, 0, 1.);
+    write(2047, 0, 0.75);
+    let first = ShaderTable::snapshot(&table).unwrap();
+    write(2047, 0, 0.25);
+    let second = ShaderTable::snapshot(&table).unwrap();
+    for (snapshot, red) in [(first, 0.75f32), (second, 0.25)] {
+        let metadata = snapshot.reads[srv as usize].as_ref().unwrap();
+        assert_eq!(metadata.size, 36 * 2048);
+        let bytes = metadata.buffer.cpu_contents().unwrap();
+        assert_eq!(&bytes[16..20], &1f32.to_le_bytes());
+        assert!(bytes[36..36 * 2047].iter().all(|b| *b == 0));
+        let last = &bytes[36 * 2047..];
+        assert_eq!(&last[16..20], &red.to_le_bytes());
+        assert_eq!(&last[32..36], &1.25f32.to_le_bytes());
+    }
+    write(2047, 0x80, 1.);
+    assert!(matches!(
+        ShaderTable::snapshot(&table),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+}

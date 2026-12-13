@@ -199,7 +199,7 @@ impl Pipeline {
             }
         }
         for s in shader.samplers() {
-            inputs.push(link.input(File::Sampler, s.slot, 0)?);
+            inputs.push(link.sampler(s.slot)?);
         }
         Ok(Rc::new(Self {
             program: Program::Compute(compute),
@@ -289,7 +289,7 @@ impl Pipeline {
                 }
             }
             for s in samplers.iter().filter(|s| s.stage == stage) {
-                inputs.push(link.input(File::Sampler, s.slot, 0)?);
+                inputs.push(link.sampler(s.slot)?);
             }
         }
         if inputs
@@ -357,8 +357,19 @@ impl Link<'_> {
             registers.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?,
         )
     }
+    fn sampler(&self, slot: u32) -> Result<Input> {
+        let mut input = self.input(File::Sampler, slot, 0)?;
+        if let Some((srv, count)) = self.registers.sampler_array(slot) {
+            input.projection = Some(heap::Projection::Samplers { srv, count });
+        }
+        Ok(input)
+    }
+
     fn buffers(&self, inputs: &mut Vec<Input>, buffers: &[dxbc::StorageUse]) -> Result<()> {
         for b in buffers {
+            if b.access == StorageAccess::ReadOnly && self.registers.sampler_metadata(b.slot) {
+                continue;
+            }
             let array = if b.access == StorageAccess::ReadOnly {
                 self.registers.buffer_array(b.slot)
             } else {

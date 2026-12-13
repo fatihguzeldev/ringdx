@@ -428,6 +428,7 @@ impl Bound {
 pub(super) enum Projection {
     Tail(u32),
     Layers(u32),
+    Samplers { srv: u32, count: u32 },
 }
 
 pub(in crate::direct3d::d3d12) struct Link {
@@ -485,6 +486,17 @@ impl Link {
                     cache.insert(key, table.array_view(self.slot));
                 }
             }
+        } else if let Some(Projection::Samplers { srv, count }) = self.projection {
+            let live = heap.extent(File::Sampler).saturating_sub(index).min(count);
+            let entries = heap.entries.borrow();
+            let span = entries
+                .get(index as usize..(index + live) as usize)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            let states = span.iter().map(|entry| match &entry.as_ref()?.0 {
+                View::Sampler(state) => Some(*state),
+                _ => unreachable!("sampler heaps only accept samplers"),
+            });
+            table.bind_sampler_array(self.slot, srv, states)?;
         } else if let Some(Projection::Tail(remaining)) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live

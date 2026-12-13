@@ -874,13 +874,63 @@ impl ShaderTable {
         })
     }
 
-    pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
+    fn sampler(&self, slot: u32) -> Result<&SamplerUse> {
         self.0.device.check_live()?;
         let (stage, _, samplers) = self.0.shader.sampled();
-        let declared = samplers
+        samplers
             .iter()
             .find(|v| v.stage == stage && v.slot == slot)
-            .ok_or(Error::INVALID_ARGUMENT)?;
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(super) fn bind_sampler_array(
+        &self,
+        slot: u32,
+        srv: u32,
+        states: impl ExactSizeIterator<Item = Option<SamplerBinding>>,
+    ) -> Result<()> {
+        let declared = self.sampler(slot)?;
+        if !declared.indexed || states.len() > SamplerUse::LINKED_SLOTS {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        // One 36-byte structured record. Format-dependent border conversion
+        // happens at the sampling site so several SRVs can share this table.
+        let mut rows = Vec::new();
+        let size = states.len().max(1) * 36;
+        rows.try_reserve_exact(size)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        rows.resize(size, 0);
+        for (row, state) in rows.chunks_exact_mut(36).zip(states) {
+            let Some(state) = state else { continue };
+            check_sampler(declared, state)?;
+            let desc = state.desc();
+            let [r, g, b, a] = state.border_color().map(f32::to_bits);
+            let words = [
+                state.comparison().map_or(0, |op| op as u32 + 1),
+                state.addressed_modes(),
+                desc.lod_min.to_bits(),
+                desc.lod_max.to_bits(),
+                r,
+                g,
+                b,
+                a,
+                state.lod_bias().to_bits(),
+            ];
+            row.copy_from_slice(words.map(u32::to_le_bytes).as_flattened());
+        }
+        self.bind_synthetic_srv(
+            srv,
+            BufferMemory::new(rows.into()),
+            None,
+            ComponentMapping::default(),
+        )
+    }
+
+    pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
+        let declared = self.sampler(slot)?;
+        if declared.indexed {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if let Some(sampler) = sampler {
             check_sampler(declared, sampler)?;
         }

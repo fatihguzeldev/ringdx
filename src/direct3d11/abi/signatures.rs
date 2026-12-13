@@ -393,6 +393,17 @@ impl Interface {
             Self::WriteFontSetBuilder => const { &[h(4), h(2), h(2), h(2)] },
             Self::WriteFontSetBuilder1 => const { &[h(2)] },
             Self::WriteStringList => const { &[u(1), h(3), h(4), h(3), h(4)] },
+            Self::WriteColorGlyphRunEnumerator1 => const { &[h(2)] },
+            Self::WriteFontFace4 => const { &[h(5), u(1), h(6), v(2)] },
+            Self::WriteFactory4 => {
+                const {
+                    &[
+                        h(9).with_wide_argument(1),
+                        h(4).with_wide_argument(2),
+                        h(6).with_wide_argument(3),
+                    ]
+                }
+            }
             Self::WriteFontFace3 => {
                 const {
                     &[

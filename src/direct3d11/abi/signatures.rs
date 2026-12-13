@@ -636,6 +636,16 @@ impl Interface {
                     ]
                 }
             }
+            Self::Device12_2 => const { &[h(4)] }, // 47 CreatePipelineState
+            Self::Device12_3 => {
+                const {
+                    &[
+                        h(4),                       // 48 OpenExistingHeapFromAddress
+                        h(4),                       // 49 OpenExistingHeapFromFileMapping
+                        h(6).with_wide_argument(5), // 50 EnqueueMakeResident
+                    ]
+                }
+            }
             Self::CommandQueue12 => {
                 const {
                     &[

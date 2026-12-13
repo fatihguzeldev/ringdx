@@ -138,12 +138,27 @@ impl Process {
         host: &impl Host,
         device: &api::Device,
         a: Arguments<'_>,
-        acquire: bool,
+        slot: u32,
     ) -> Result<u64> {
         use crate::graphics::{RenderError, ResidencyBatch};
         device.check_live()?;
+        let completion = if slot == 50 {
+            if a.u32(0) & !1 != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let Object::Fence(fence) = self.explicit_object(host, a[3], Interface::Fence12)? else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            if !device.same_object(fence.device()) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            Some(fence)
+        } else {
+            None
+        };
+        let i = usize::from(completion.is_some());
         let mut batch = ResidencyBatch::default();
-        for pointer in memory::pointers(host, a[1], a.u32(0))? {
+        for pointer in memory::pointers(host, a[i + 1], a.u32(i))? {
             let object = self.explicit_object(host, pointer?, Interface::Pageable12)?;
             if !device.same_object(&object.parent(&self.explicit.devices)?) {
                 return Err(Error::INVALID_ARGUMENT);
@@ -164,10 +179,15 @@ impl Process {
             };
             batch.add(charge).ok_or(Error::OUT_OF_MEMORY)?;
         }
-        batch.apply(acquire).map_err(|e| match e {
+        batch.apply(slot != 35).map_err(|e| match e {
             RenderError::OutOfMemory => Error::OUT_OF_MEMORY,
             _ => Error::INVALID_ARGUMENT,
         })?;
+        // Logical eviction retains the backing. There are no delayed uploads
+        // after budget admission, even when the caller requests a fence.
+        if let Some(fence) = completion {
+            fence.signal(a[4])?;
+        }
         Ok(0)
     }
 

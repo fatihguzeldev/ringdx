@@ -60,7 +60,23 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
         assert_eq!(call!(dev, 35, &[1, list]), Ok(0));
         assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
         assert_eq!(call!(first, 11, &[]), Ok(address));
-        assert_eq!(call!(dev, 34, &[1, list]), Ok(0));
+        let iid = h.store(448, &Interface::Device12_3.iid());
+        call!(dev, 0, &[iid, out]).unwrap();
+        let extended = memory::pointer(&h, out).unwrap();
+        let fiid = h.store(464, &Interface::Fence12.iid());
+        call!(dev, 36, &[3, 0, fiid, out]).unwrap();
+        let fence = memory::pointer(&h, out).unwrap();
+        let target = (1u64 << 39) + 9;
+        for (flags, count) in [(2, 1), (0, 2)] {
+            assert_eq!(
+                call!(extended, 50, &[flags, count, list, fence, target]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(call!(fence, 8, &[]), Ok(3));
+            assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
+        }
+        assert_eq!(call!(extended, 50, &[1, 1, list, fence, target]), Ok(0));
+        assert_eq!(call!(fence, 8, &[]), Ok(target));
         assert_eq!(call!(owner, 2, &[]), Ok(0));
         assert_eq!(
             call!(second, 11, &[]).unwrap(),

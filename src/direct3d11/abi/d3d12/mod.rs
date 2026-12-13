@@ -55,7 +55,7 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_1,
+            Self::Device(_) => Interface::Device12_3,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
             Self::Texture(_) | Self::Buffer(_) => Interface::Resource12,
@@ -163,7 +163,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_1.derives(interface) {
+        if !Interface::Device12_3.derives(interface) {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
@@ -382,7 +382,7 @@ impl Process {
                 let f = d.open_shared_fence(self.fence_broker(), FenceToken(args[0]))?;
                 self.publish12(host, args[1], args[2], Object::Fence(Rc::new(f)))
             }
-            34 | 35 => self.change_residency12(host, &d, args, slot == 34),
+            34 | 35 | 50 => self.change_residency12(host, &d, args, slot),
             36 => {
                 let f = d.create_fence(args[0], args.u32(1))?;
                 self.publish12(host, args[2], args[3], Object::Fence(Rc::new(f)))

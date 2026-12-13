@@ -825,3 +825,6 @@ mod tiled;
 
 #[path = "tests_stream12.rs"]
 mod stream;
+
+#[path = "tests_buffer_rtv12.rs"]
+mod buffer_target;

@@ -2,6 +2,39 @@
 //! mip/layer range. OM and clear commands resolve the range at recording time.
 use super::*;
 
+#[derive(Clone)]
+pub(super) enum View {
+    Texture(api::AttachmentRange),
+    Buffer(api::BufferTargetRange),
+}
+
+pub(super) fn buffer_view(
+    h: &impl Host,
+    d: &api::Device,
+    b: &api::Buffer,
+    address: u64,
+) -> Result<View> {
+    use crate::graphics::TypedFormat;
+    if address == 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let raw = memory::read::<24>(h, address)?;
+    // FirstElement is a UINT64, even for a 32-bit caller.
+    if memory::at_u32(&raw, 4) != 1 || memory::at_u32(&raw, 12) != 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let format = TypedFormat::buffer_format(memory::at_u32(&raw, 0)).ok_or(Error::UNSUPPORTED)?;
+    let first = memory::at_u32(&raw, 8);
+    let end = first
+        .checked_add(memory::at_u32(&raw, 16))
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    Ok(View::Buffer(d.buffer_target_range(
+        b,
+        format,
+        first..end,
+    )?))
+}
+
 pub(super) fn range(
     h: &impl Host,
     t: &api::Texture,

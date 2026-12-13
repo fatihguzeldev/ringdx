@@ -159,7 +159,7 @@ impl Handles {
             }
         } else {
             for ((dst, to), (src, from)) in slots(&dst).zip(slots(&src)) {
-                let value = src.views.borrow()[&from];
+                let value = src.views.borrow()[&from].clone();
                 dst.views.borrow_mut().insert(to, value);
             }
         }

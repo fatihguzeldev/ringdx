@@ -28,7 +28,7 @@ pub(in crate::direct3d11::abi) struct Descriptors {
     start: u64,
     count: u32,
     desc: [u8; 16],
-    views: RefCell<HashMap<u32, (InterfaceRef, api::AttachmentRange)>>,
+    views: RefCell<HashMap<u32, (InterfaceRef, attachment::View)>>,
     shader: Option<Rc<api::root::Heap>>,
 }
 
@@ -130,16 +130,16 @@ impl Process {
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                let Object::Texture(t) = self.explicit_object(h, a[0], Interface::Resource12)?
-                else {
-                    return Err(Error::INVALID_ARGUMENT);
+                let range = match self.explicit_object(h, a[0], Interface::Resource12)? {
+                    Object::Texture(t)
+                        if t.dxgi_device().same_device(d.dxgi_device())
+                            && t.flags() & (if depth { 2 } else { 1 }) != 0 =>
+                    {
+                        attachment::View::Texture(attachment::range(h, &t, a[1], depth)?)
+                    }
+                    Object::Buffer(b) if !depth => attachment::buffer_view(h, &d, &b, a[1])?,
+                    _ => return Err(Error::INVALID_ARGUMENT),
                 };
-                if !t.dxgi_device().same_device(d.dxgi_device())
-                    || t.flags() & (if depth { 2 } else { 1 }) == 0
-                {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                let range = attachment::range(h, &t, a[1], depth)?;
                 let mut views = heap.value.views.borrow_mut();
                 views.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
                 views.insert(index, (h.interface(a[0])?, range));
@@ -180,15 +180,17 @@ impl Process {
     }
 
     fn attachment_at12(&self, heap: &Descriptors, index: u32) -> Result<api::Attachment> {
-        let (reference, range) = *heap
-            .views
-            .borrow()
-            .get(&index)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        let Public::D3d12(Object::Texture(target)) = self.object(reference)? else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
-        Ok(target.attachment(range)?)
+        let views = heap.views.borrow();
+        let (reference, range) = views.get(&index).ok_or(Error::INVALID_ARGUMENT)?;
+        match (self.object(*reference)?, range) {
+            (Public::D3d12(Object::Texture(t)), attachment::View::Texture(range)) => {
+                Ok(t.attachment(*range)?)
+            }
+            (Public::D3d12(Object::Buffer(b)), attachment::View::Buffer(range)) => {
+                Ok(range.clone().bind(b).into())
+            }
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 }
 

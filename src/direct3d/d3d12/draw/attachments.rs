@@ -129,7 +129,7 @@ impl Attachment {
         self.layers.as_ref().map(|l| l.images.as_slice())
     }
 
-    pub(super) fn image(&self) -> &Image {
+    pub(in crate::direct3d::d3d12) fn image(&self) -> &Image {
         match &self.first {
             Plane::Texture(_, image) => image,
             Plane::Buffer(b) => b.image(),

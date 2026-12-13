@@ -16,6 +16,7 @@ enum Operation {
     Copy,
     Full,
     Resolve(ResolveMode),
+    Pass(ResolveMode, S),
 }
 
 pub(in crate::direct3d::d3d12) struct Resolve {
@@ -145,7 +146,9 @@ impl CommandList {
                         && aspect == TextureAspect::Color
                         && source.extent() == dest.extent()
                 }
-                Operation::Resolve(_) => self.direct_image(source) && self.direct_image(dest),
+                Operation::Resolve(_) | Operation::Pass(..) => {
+                    self.direct_image(source) && self.direct_image(dest)
+                }
                 Operation::Copy => {
                     self.kind() != super::QueueType::Bundle
                         && aspect != TextureAspect::Color
@@ -189,7 +192,7 @@ impl Resolve {
             mode: match self.operation {
                 Operation::Copy => ResolveMode::Decompress,
                 Operation::Full => ResolveMode::Average,
-                Operation::Resolve(mode) => mode,
+                Operation::Resolve(mode) | Operation::Pass(mode, _) => mode,
             },
         }
     }
@@ -203,6 +206,7 @@ impl Resolve {
     ) -> Result<()> {
         let (from, to) = match self.operation {
             Operation::Copy => (S::COPY_SOURCE, S::COPY_DEST),
+            Operation::Pass(_, state) => (state, S::RESOLVE_DEST),
             Operation::Full | Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
         };
         states.access(self.source.tracking_for(self.aspect), from)?;
@@ -247,6 +251,64 @@ impl Resolve {
             }
         } else if self.source.image.id() != self.dest.image.id() {
             renderer.resolve_region(self.request(), predicate)?;
+        }
+        Ok(())
+    }
+}
+
+impl super::super::pass::Resolve {
+    // Resolve the captured view in its attachment state. A pass never
+    // implicitly transitions the source to RESOLVE_SOURCE.
+    pub(in crate::direct3d::d3d12) fn append(
+        self,
+        view: &super::super::Attachment,
+        aspect: TextureAspect,
+        state: S,
+        out: &mut Vec<Command>,
+    ) -> Result<()> {
+        if self.regions.is_empty()
+            || !self
+                .source
+                .dxgi_device()
+                .same_device(self.dest.dxgi_device())
+            || self.source.sample_count() == 1
+            || self.dest.sample_count() != 1
+            || state == S::DEPTH_READ && !self.preserve
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut available: std::collections::HashSet<_> =
+            view.textures().map(|t| Rc::as_ptr(&t.color)).collect();
+        for r in self.regions {
+            let (src, from, format) = self.source.resolve_plane(r.source, self.format)?;
+            let (dst, to, target) = self.dest.resolve_plane(r.dest, self.format)?;
+            if !available.remove(&Rc::as_ptr(&src.color))
+                || from != aspect
+                || to != aspect
+                || format != target
+                || format != view.image().format()
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let op = Resolve {
+                source: src.color.clone(),
+                dest: dst.color.clone(),
+                source_image: src.color.view_image(format)?,
+                dest_image: dst.color.view_image(format)?,
+                region: r.rect,
+                origin: r.origin,
+                aspect,
+                operation: Operation::Pass(self.mode, state),
+            };
+            op.request().extent().ok_or(Error::INVALID_ARGUMENT)?;
+            out.push(Command::ResolveRegion(op));
+            if !self.preserve && aspect == TextureAspect::Depth {
+                out.push(Command::Access(
+                    super::Resource::Color(src.color),
+                    state,
+                    true,
+                ));
+            }
         }
         Ok(())
     }

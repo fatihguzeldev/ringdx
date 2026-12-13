@@ -1,12 +1,30 @@
 use super::*;
-use crate::graphics::{Image, PixelFormat, modern::TextureSupport};
+use crate::graphics::{
+    Image, PixelFormat,
+    modern::{Predicate, ResolveMode, ResolveRegion, TextureAspect, TextureSupport},
+};
 
 #[derive(Default)]
 struct Gpu {
     colors: Vec<(u64, [f32; 4])>,
+    resolved: Vec<(TextureAspect, ResolveMode)>,
     depth: Vec<(Option<f32>, Option<u8>)>,
 }
 impl Renderer for Gpu {
+    fn supports_resolve_region(&self, _: ResolveRegion<'_>) -> bool {
+        true
+    }
+    fn resolve_region(
+        &mut self,
+        r: ResolveRegion<'_>,
+        _: Option<&Predicate>,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!(r.extent(), Some([2, 3]));
+        assert_eq!(r.origin, [1, 0]);
+        assert_eq!(r.region.top, 1);
+        self.resolved.push((r.aspect, r.mode));
+        Ok(())
+    }
     fn clear(&mut self, operation: Clear<'_>) -> std::result::Result<(), RenderError> {
         self.colors
             .push((operation.target.id(), operation.color.unwrap()));
@@ -255,6 +273,83 @@ fn render_pass_only_binds_active_targets_and_preflights_the_last_one() {
                 f.submit(list).unwrap();
                 assert_eq!(f.gpu.colors.len(), 1);
             }
+        }
+    }
+}
+
+#[test]
+fn render_pass_resolve_captures_only_bound_planes_and_preserves_source_state() {
+    use TextureAspect::{Color, Depth, Stencil};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (aspect, invalid) in [
+            (Color, false),
+            (Depth, false),
+            (Stencil, false),
+            (Color, true),
+        ] {
+            let mut f = Fixture::new(width);
+            let list = f.list();
+            let (format, flags, state, kind, mode) = if aspect == Color {
+                (28, 1, 4, 2, 3)
+            } else {
+                (45, 2, 0x10, 3, 2)
+            };
+            let source = f.texture(format, 4, flags, state);
+            let dest = f.texture(format, 1, flags, 0x1000);
+            let view = f.descriptor(source, kind);
+            let descriptor = f.ptr(320, view);
+            let n = f.width;
+            let end_size = if n == 4 { 32 } else { 56 };
+            let mut end = 320 + n + 24;
+            let plane = u32::from(aspect == Stencil);
+            if aspect != Color {
+                end += 24;
+                let other = 1 - plane as usize;
+                f.words(320 + n + other * 24, &[3]);
+                f.words(end + other * end_size, &[3]);
+                end += plane as usize * end_size;
+            }
+            f.words(320 + n + plane as usize * 24, &[1]);
+            f.words(end, &[2]);
+            let src = if invalid {
+                f.texture(format, 4, flags, state)
+            } else {
+                source
+            };
+            f.ptr(end + n, src);
+            f.ptr(end + 2 * n, dest);
+            f.words(end + 3 * n, &[1]);
+            let params = f.words(512, &[plane, plane, 1, 0, 0, 1, 2, 4]);
+            f.ptr(end + 4 * n, params);
+            f.words(end + 5 * n, &[format, mode, 1]);
+            let args = if aspect == Color {
+                [1, descriptor, 0, 0]
+            } else {
+                [0, 0, descriptor, 0]
+            };
+            f.call(list, 68, &args).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            if invalid {
+                assert_eq!(f.call(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+                continue;
+            }
+            f.words(512, &[u32::MAX; 8]);
+            let barrier = f.host.base + 600;
+            f.ptr(608, source);
+            f.words(608 + n, &[plane, state as u32, 0x800]);
+            f.call(list, 26, &[1, barrier]).unwrap();
+            f.submit(list).unwrap();
+            assert_eq!(
+                f.gpu.resolved,
+                [(
+                    aspect,
+                    if aspect == Color {
+                        ResolveMode::Average
+                    } else {
+                        ResolveMode::Max
+                    }
+                )]
+            );
         }
     }
 }

@@ -14,9 +14,26 @@ pub(crate) enum Begin {
 }
 
 pub(crate) enum End {
+    Resolve(Box<Resolve>),
     Discard,
     Preserve,
     NoAccess,
+}
+
+pub(crate) struct Resolve {
+    pub source: Texture,
+    pub dest: Texture,
+    pub format: u32,
+    pub mode: modern::ResolveMode,
+    pub preserve: bool,
+    pub regions: Vec<Region>,
+}
+
+pub(crate) struct Region {
+    pub source: u32,
+    pub dest: u32,
+    pub origin: [u32; 2],
+    pub rect: crate::graphics::Rect,
 }
 
 pub(crate) struct Access {
@@ -161,6 +178,9 @@ impl Plan {
                     ),
                 }),
             );
+        }
+        if let End::Resolve(resolve) = access.end {
+            resolve.append(view, aspect, state, &mut self.end.0)?;
         }
         Ok(true)
     }

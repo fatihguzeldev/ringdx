@@ -147,6 +147,8 @@ fn bitmap_writer_ownership_and_memory_pitch_are_atomic() {
         Err(Error::INVALID_ARGUMENT)
     );
     b.image().try_read(|v| assert_eq!(v, [2; 16])).unwrap();
+    b.image().mark_gpu_write();
+    b.copy_from_memory([0, 0, 2, 2], &[2; 20], 12).unwrap();
     b.copy_from_memory([1, 0, 2, 2], &[4; 8], 4).unwrap();
     b.image()
         .try_read(|v| assert_eq!(v, [2, 2, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4]))

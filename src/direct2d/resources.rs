@@ -351,6 +351,25 @@ impl Bitmap {
             return Err(Error::INVALID_ARGUMENT);
         }
         let stride = self.image().pitch() as usize;
+        // Replacing every pixel never needs a readback of the retired GPU revision.
+        if rect == self.image().bounds() && stride == n {
+            if pitch == n {
+                return self
+                    .image()
+                    .replace_bytes(&bytes[..rows * n])
+                    .map_err(Error::from);
+            }
+            if !self.image().cpu_is_current() {
+                let mut packed = Vec::new();
+                packed
+                    .try_reserve_exact(rows * n)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                for row in bytes.chunks(pitch).take(rows) {
+                    packed.extend_from_slice(&row[..n]);
+                }
+                return self.image().replace_bytes(&packed).map_err(Error::from);
+            }
+        }
         let start = rect.top as usize * stride + rect.left as usize * bpp;
         self.image().write_region(rect, |data| {
             for y in 0..rows {

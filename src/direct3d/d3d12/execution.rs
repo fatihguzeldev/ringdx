@@ -41,12 +41,16 @@ impl Group {
         }
         let mut tables = Vec::new();
         let mut graphics_tables = Vec::new();
+        let mut shared = Default::default();
         let mut capture = |command: &Command| -> Result<()> {
             if let Command::Graphics(Binding::Table(table)) = command {
                 graphics_tables
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
-                graphics_tables.push(table.capture(device)?);
+                graphics_tables.push(table.capture(device, &mut shared)?);
+            } else if let Command::Compute(table) = command {
+                tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                tables.push(table.capture(device, &mut shared)?);
             }
             Ok(())
         };
@@ -61,10 +65,6 @@ impl Group {
                     }
                 } else {
                     capture(command)?;
-                }
-                if let Command::Compute(table) = command {
-                    tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-                    tables.push(table.capture(device)?);
                 }
             }
         }

@@ -122,7 +122,8 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
         .unwrap();
         heap.write(index, Rc::new(descriptor)).unwrap();
     }
-    let views = table.snapshot().unwrap();
+    let mut shared = SharedArrays::default();
+    let views = table.snapshot(&mut shared).unwrap();
     let mut gpu = Gpu::default();
     for stage in views.iter().flatten() {
         assert_eq!(stage.reads[0].as_ref().unwrap().size, 256 * 8);
@@ -130,6 +131,13 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
         stage.gather_arrays(&mut gpu).unwrap();
     }
     assert_eq!(gpu.0, 1);
+    // Another draw in this submission shares both allocations, yet gathers
+    // once again in case an earlier command updated a source.
+    let next = table.snapshot(&mut shared).unwrap();
+    for stage in next.iter().flatten() {
+        stage.gather_arrays(&mut gpu).unwrap();
+    }
+    assert_eq!(gpu.0, 2);
     for slot in 0..2 {
         let ids = [0, 1].map(|stage| {
             views[stage].as_ref().unwrap().reads[slot]
@@ -139,6 +147,14 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
                 .id()
         });
         assert_eq!(ids[0], ids[1]);
+        assert_eq!(
+            ids[0],
+            next[0].as_ref().unwrap().reads[slot]
+                .as_ref()
+                .unwrap()
+                .buffer
+                .id()
+        );
     }
     // Two raw words end the first view. A remapped .z must not fetch
     // the first word of the second view, even with a shared payload.
@@ -153,7 +169,7 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
     )
     .unwrap();
     heap.write(3, Rc::new(remapped)).unwrap();
-    let mixed = table.snapshot().unwrap();
+    let mixed = table.snapshot(&mut Default::default()).unwrap();
     for stage in mixed.iter().flatten() {
         let rows = stage.reads[0]
             .as_ref()
@@ -207,7 +223,12 @@ fn graphics_arrays_link_per_stage_and_check_shared_uavs_before_gather() {
     )
     .unwrap();
     heap.write(3 + 255, Rc::new(replacement)).unwrap();
-    for stage in table.snapshot().unwrap().iter().flatten() {
+    for stage in table
+        .snapshot(&mut Default::default())
+        .unwrap()
+        .iter()
+        .flatten()
+    {
         assert_eq!(
             stage.reads[1].as_ref().unwrap().buffer.id(),
             a.memory().id()
@@ -686,9 +707,9 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     write(1, &b);
     write(128, &a);
     let mut shared = SharedArrays::default();
-    let captured = table.snapshot_with_arrays(Some(&mut shared)).unwrap();
+    let captured = table.snapshot_with_arrays(&mut shared).unwrap();
     let view = captured.textures[1].as_ref().unwrap();
-    let also = table.snapshot_with_arrays(Some(&mut shared)).unwrap();
+    let also = table.snapshot_with_arrays(&mut shared).unwrap();
     assert_eq!(
         also.reads[0].as_ref().unwrap().buffer.id(),
         captured.reads[0].as_ref().unwrap().buffer.id()
@@ -903,21 +924,29 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
     heap.write(3, a.clone()).unwrap();
     heap.write(130, b.clone()).unwrap();
     assert!(!table.exceeds_projection());
-    table.capture(&device).unwrap();
-    draw.capture(&device).unwrap();
+    table.capture(&device, &mut Default::default()).unwrap();
+    draw.capture(&device, &mut Default::default()).unwrap();
     heap.write(131, a.clone()).unwrap();
     assert!(table.exceeds_projection());
-    assert!(matches!(table.capture(&device), Err(Error::UNSUPPORTED)));
-    assert!(matches!(draw.capture(&device), Err(Error::UNSUPPORTED)));
+    assert!(matches!(
+        table.capture(&device, &mut Default::default()),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert!(matches!(
+        draw.capture(&device, &mut Default::default()),
+        Err(Error::UNSUPPORTED)
+    ));
     heap.write(130, a).unwrap();
-    table.capture(&device).unwrap();
-    let accepted = draw.capture(&device).unwrap();
+    let mut shared = SharedArrays::default();
+    table.capture(&device, &mut shared).unwrap();
+    let accepted = draw.capture(&device, &mut shared).unwrap();
+    assert_eq!(shared.views.len(), 1);
     heap.write(131, Rc::new(Descriptor::constant(None).unwrap()))
         .unwrap();
     heap.write(130, b).unwrap();
     assert!(!table.exceeds_projection());
-    table.capture(&device).unwrap();
-    let later = draw.capture(&device).unwrap();
+    table.capture(&device, &mut Default::default()).unwrap();
+    let later = draw.capture(&device, &mut Default::default()).unwrap();
     // A queue wait can delay execution past the next heap mutation.
     use crate::direct3d::d3d12::draw::{Binding, Graphics};
     let binding = Binding::Table(draw);
@@ -990,6 +1019,6 @@ fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
             .write(slot, Rc::new(Descriptor::sampler(state)))
             .unwrap();
         assert_eq!(table.exceeds_projection(), slot >= 16);
-        table.capture(&device).unwrap();
+        table.capture(&device, &mut Default::default()).unwrap();
     }
 }

@@ -67,9 +67,8 @@ impl Bindings {
     }
 }
 
-// A graphics stage can reuse an earlier stage's two physical views.
-// Retain sources in every stage for state validation, but only the stage
-// that created the payload records GPU copies.
+// The descriptor metadata and payload allocation are immutable for the
+// submission. Retain sources in every stage for state validation.
 pub(in crate::direct3d::d3d12) struct ArrayView {
     metadata: StorageView,
     payload: Option<StorageView>,
@@ -95,12 +94,16 @@ impl ShaderTable {
         &self,
         slot: u32,
         array: &ArrayView,
+        first_stage: bool,
     ) -> Result<()> {
         self.update(
             Register::Resource,
             slot + 1,
             array.source.clone(),
             |views| {
+                if first_stage && let Some(Retained::Gather(gather)) = &array.source {
+                    views.arrays.push(gather.clone());
+                }
                 set(&mut views.reads, slot, Some(array.metadata.clone()))?;
                 if let Some(texture) = &array.texture {
                     set(&mut views.textures, slot + 1, Some(texture.clone()))

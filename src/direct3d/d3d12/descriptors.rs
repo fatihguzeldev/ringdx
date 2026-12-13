@@ -388,13 +388,14 @@ impl ShaderTable {
             .any(|link| link.exceeds_projection())
     }
 
+    #[cfg(test)]
     pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
-        self.snapshot_with_arrays(None)
+        self.snapshot_with_arrays(&mut Default::default())
     }
 
     pub(super) fn snapshot_with_arrays(
         &self,
-        mut shared: Option<&mut super::root::heap::SharedArrays>,
+        shared: &mut super::root::heap::SharedArrays,
     ) -> Result<Rc<Bindings>> {
         let links = self.0.links.borrow();
         let views = self.0.views.borrow().clone();
@@ -413,7 +414,7 @@ impl ShaderTable {
             None,
         );
         for link in links.iter() {
-            link.bind(&target, shared.as_deref_mut())?;
+            link.bind(&target, shared)?;
         }
         Ok(target.0.views.borrow().clone())
     }

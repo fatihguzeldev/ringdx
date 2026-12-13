@@ -2,6 +2,7 @@ use super::{
     Buffer, CommandList, Device, Error, QueueType, ResourceState as S, Result,
     commands::Command,
     descriptors::{Bindings, ShaderTable},
+    root::heap::SharedArrays,
     state::GroupStates,
 };
 use crate::{
@@ -115,7 +116,11 @@ impl ComputePipeline {
 }
 
 impl ComputeTable {
-    pub(super) fn capture(&self, device: &Device) -> Result<ComputeBindings> {
+    pub(super) fn capture(
+        &self,
+        device: &Device,
+        shared: &mut SharedArrays,
+    ) -> Result<ComputeBindings> {
         if !device.dxgi_device().same_device(&self.pipeline.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -125,9 +130,10 @@ impl ComputeTable {
         {
             table = next;
         }
+        shared.begin_table();
         Ok(ComputeBindings {
             pipeline: table.pipeline.clone(),
-            views: table.table.snapshot()?,
+            views: table.table.snapshot_with_arrays(shared)?,
         })
     }
 }

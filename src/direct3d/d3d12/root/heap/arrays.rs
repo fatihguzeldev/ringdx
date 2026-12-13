@@ -192,11 +192,8 @@ impl Heap {
         table: &ShaderTable,
         start: u32,
         array: BufferArray,
+        live: u32,
     ) -> Result<()> {
-        let live = self
-            .extent(File::Srv)
-            .saturating_sub(start)
-            .min(array.count);
         let entries = self.entries.borrow();
         let span = entries
             .get(start as usize..(start + live) as usize)

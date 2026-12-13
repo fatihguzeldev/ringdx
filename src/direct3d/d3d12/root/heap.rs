@@ -466,17 +466,27 @@ pub(in crate::direct3d::d3d12) struct Link {
     pub(super) array: Option<crate::shaders::dxbc::BufferArray>,
 }
 
-// Scope the cache to one graphics snapshot. The links keep all heaps alive
-// for its duration; subsequent command submissions must rescan volatile rows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::direct3d::d3d12) enum ArrayKind {
+enum ArrayKind {
     Buffer(crate::shaders::dxbc::StorageKind, bool),
     Texture(crate::shaders::dxbc::ComponentType),
 }
-pub(in crate::direct3d::d3d12) type SharedArrays = std::collections::HashMap<
-    (*const Heap, u32, u32, ArrayKind),
-    super::super::descriptors::ArrayView,
->;
+type ArrayKey = (*const Heap, u32, u32, ArrayKind);
+
+// The accepted streams keep the heap identities live. Reuse their volatile
+// rows only during this one ExecuteCommandLists call. Each bound table still
+// needs its own gather after earlier GPU writes, shared across its stages.
+#[derive(Default)]
+pub(in crate::direct3d::d3d12) struct SharedArrays {
+    views: std::collections::HashMap<ArrayKey, (usize, super::super::descriptors::ArrayView)>,
+    table: usize,
+}
+
+impl SharedArrays {
+    pub(in crate::direct3d::d3d12) fn begin_table(&mut self) {
+        self.table += 1;
+    }
+}
 
 impl Link {
     pub(in crate::direct3d::d3d12) fn exceeds_projection(&self) -> bool {
@@ -487,7 +497,7 @@ impl Link {
     pub(in crate::direct3d::d3d12) fn bind(
         &self,
         table: &ShaderTable,
-        shared: Option<&mut SharedArrays>,
+        shared: &mut SharedArrays,
     ) -> Result<()> {
         let index = self
             .table
@@ -504,18 +514,24 @@ impl Link {
             None
         };
         if let Some((count, kind)) = indexed {
-            let key = (Rc::as_ptr(heap), index, count, kind);
-            if let Some(view) = shared.as_ref().and_then(|cache| cache.get(&key)) {
-                table.share_array(self.slot, view)?;
+            let live = self.table.live(File::Srv, self.offset).min(count);
+            let key = (Rc::as_ptr(heap), index, live, kind);
+            if let Some((previous, view)) = shared.views.get_mut(&key) {
+                table.share_array(self.slot, view, *previous != shared.table)?;
+                *previous = shared.table;
             } else {
                 if let Some(array) = self.array {
-                    heap.bind_array(table, index, array)?;
+                    heap.bind_array(table, index, array, live)?;
                 } else {
-                    heap.bind_texture_array(table, index, self.slot, count)?;
+                    heap.bind_texture_array(table, index, self.slot, live)?;
                 }
-                if let Some(cache) = shared {
-                    cache.insert(key, table.array_view(self.slot));
-                }
+                shared
+                    .views
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                shared
+                    .views
+                    .insert(key, (shared.table, table.array_view(self.slot)));
             }
         } else if let Some(Projection::Samplers { srv, count }) = self.projection {
             let live = self.table.live(File::Sampler, self.offset).min(count);

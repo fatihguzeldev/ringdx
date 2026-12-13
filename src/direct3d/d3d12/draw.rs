@@ -2,6 +2,7 @@ use super::{
     Buffer, CommandList, Device, Error, HeapType, QueueType, ResourceState as S, Result, Texture,
     commands::Command,
     descriptors::{Bindings, ShaderTable},
+    root::heap::SharedArrays,
     state::GroupStates,
 };
 use crate::{
@@ -126,7 +127,11 @@ impl GraphicsTable {
     pub fn pixel(&self) -> &ShaderTable {
         &self.pixel
     }
-    pub(super) fn capture(&self, device: &Device) -> Result<TableSnapshot> {
+    pub(super) fn capture(
+        &self,
+        device: &Device,
+        shared: &mut SharedArrays,
+    ) -> Result<TableSnapshot> {
         if !device.dxgi_device().same_device(&self.pipeline.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -139,7 +144,7 @@ impl GraphicsTable {
             table = next;
         }
         Ok(TableSnapshot {
-            views: table.snapshot()?,
+            views: table.snapshot(shared)?,
             selected: selected.cloned(),
         })
     }
@@ -154,10 +159,10 @@ impl GraphicsTable {
                 .any(ShaderTable::exceeds_projection)
     }
 
-    pub(super) fn snapshot(&self) -> Result<StageViews> {
+    pub(super) fn snapshot(&self, shared: &mut SharedArrays) -> Result<StageViews> {
         let mut result: StageViews = Default::default();
-        let mut shared = Default::default();
-        let mut bind = |table: &ShaderTable| table.snapshot_with_arrays(Some(&mut shared));
+        shared.begin_table();
+        let mut bind = |table: &ShaderTable| table.snapshot_with_arrays(shared);
         result[0] = Some(bind(&self.vertex)?);
         result[1] = Some(bind(&self.pixel)?);
         for (slot, stage) in result[2..].iter_mut().zip(&self.extra) {

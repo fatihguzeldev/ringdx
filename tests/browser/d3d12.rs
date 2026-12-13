@@ -264,6 +264,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/shared_float.cs.dxil"),
     include_bytes!("../support/dxil/shared_wave.cs.dxil"),
     include_bytes!("../support/dxil/classify.cs.dxil"),
+    include_bytes!("../support/dxil/wide_convert.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -460,6 +461,31 @@ async fn verify_dxil_control_flow(
     for (x, class) in input.into_iter().zip(classes) {
         let bits = half::f16::from_f32(x as f32 - 10.).to_bits();
         expected.push(u32::from(bits) | (class << 16) | (1 << 24));
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        let high = match i {
+            0 => 0,
+            1 | 2 => 0x0100_0001,
+            3 => 0x8000_0001,
+            _ => x,
+        };
+        let low = if i == 1 { 0 } else { x * 257 };
+        let f = (u64::from(high) << 32 | u64::from(low)) as f32;
+        let g = ((i64::from(x) - 10) * 0x1_0000_0101) as f32;
+        let (u, s) = (f as u64, g as i64);
+        let words = [
+            f.to_bits(),
+            g.to_bits(),
+            u as u32,
+            (u >> 32) as u32,
+            s as u32,
+            (s >> 32) as u32,
+        ];
+        expected.push(
+            words
+                .into_iter()
+                .fold(0u32, |acc, word| acc.wrapping_mul(31).wrapping_add(word)),
+        );
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

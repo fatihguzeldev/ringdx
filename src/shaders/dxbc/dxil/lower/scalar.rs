@@ -94,7 +94,13 @@ impl Body {
         if values.is_i64(ty) && matches!(kind, 1 | 2) {
             return self.extend(src, kind == 2);
         }
+        if matches!(kind, 3 | 4) && values.is_i64(ty) && src.float(at)? {
+            return self.float_to_wide(src, kind == 4);
+        }
         let float = values.scalar_float(ty, at)?;
+        if matches!(kind, 5 | 6) && float && src.is_wide() {
+            return self.wide_to_float(src, kind == 6);
+        }
         if kind == 0 && !float && src.is_wide() {
             return Ok(src.halves(at)?[0]);
         }

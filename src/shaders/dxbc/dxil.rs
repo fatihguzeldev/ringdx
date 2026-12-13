@@ -367,6 +367,7 @@ mod tests {
         for bytes in [
             fixture!("append.cs"),
             fixture!("classify.cs"),
+            fixture!("wide_convert.cs"),
             fixture!("transform.cs"),
             fixture!("choose.cs"),
             fixture!("branch.cs"),

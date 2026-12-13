@@ -63,6 +63,80 @@ impl Body {
         self.wide([src, hi])
     }
 
+    pub(super) fn wide_to_float(&mut self, src: Value, signed: bool) -> Result<Value> {
+        if let Value::Int64(value) = src {
+            let f = if signed {
+                (value as i64) as f32
+            } else {
+                value as f32
+            };
+            return Ok(Value::Constant(f.to_bits(), true));
+        }
+        let mut pair = src.halves(self.at)?;
+        let sign = if signed {
+            let sign = self.word(1, &[pair[1], bits(0x8000_0000)])?;
+            pair = self.conditional_negate(pair, sign)?;
+            Some(sign)
+        } else {
+            None
+        };
+        // Round only once. Keep the top 32 significant bits and fold every
+        // discarded one into the low bit, distinguishing ties from round-up.
+        let [lo, hi] = pair;
+        let leading = self.word(135, &[hi])?;
+        let shift = self.word(40, &[leading])?;
+        let top = self.word(41, &[hi, leading])?;
+        let bottom = self.word(85, &[lo, shift])?;
+        // Shader shifts wrap at 32, so an already full high word takes no bits.
+        let bottom = self.word(55, &[leading, bottom, bits(0)])?;
+        let discarded = self.word(41, &[lo, leading])?;
+        let sticky = self.word(55, &[discarded, bits(1), bits(0)])?;
+        let top = self.word(60, &[top, bottom])?;
+        let top = self.word(60, &[top, sticky])?;
+        let word = self.word(55, &[hi, top, lo])?;
+        let rounded = self.word(86, &[word])?;
+        // A nonzero high word scales the rounded result by 2^(32 - leading).
+        let power = self.word(30, &[shift, bits(32)])?;
+        let power = self.word(55, &[hi, power, bits(0)])?;
+        let exponent = self.word(41, &[power, bits(23)])?;
+        let magnitude = self.scalar(30, &[rounded, exponent], true)?;
+        match sign {
+            Some(sign) => self.scalar(60, &[magnitude, sign], true),
+            None => Ok(magnitude),
+        }
+    }
+
+    pub(super) fn float_to_wide(&mut self, value: Value, signed: bool) -> Result<Value> {
+        let magnitude = if signed {
+            self.scalar(1, &[value, bits(0x7fff_ffff)], true)?
+        } else {
+            value
+        };
+        // Division by a power of two and the high word's conversion back to
+        // float are exact for every representable in-range integral input.
+        let scale = 4294967296.0f32;
+        let factor = |x: f32| Value::Constant(x.to_bits(), true);
+        let scaled = self.scalar(56, &[magnitude, factor(1. / scale)], true)?;
+        let high = self.word(28, &[scaled])?;
+        let upper = self.scalar(86, &[high], true)?;
+        let remainder = self.scalar(50, &[upper, factor(-scale), magnitude], true)?;
+        let low = self.word(28, &[remainder])?;
+        if !signed {
+            // The largest in-range float has a high word below UINT_MAX.
+            let saturated = self.word(32, &[high, bits(u32::MAX)])?;
+            let low = self.word(60, &[low, saturated])?;
+            return self.wide([low, high]);
+        }
+        let sign = self.word(42, &[value, bits(31)])?;
+        let [lo, hi] = self.conditional_negate([low, high], sign)?;
+        let overflow = self.word(80, &[high, bits(0x8000_0000)])?;
+        let limit = self.word(87, &[sign, bits(0x7fff_ffff)])?;
+        let low_limit = self.word(87, &[sign, bits(u32::MAX)])?;
+        let lo = self.word(55, &[overflow, low_limit, lo])?;
+        let hi = self.word(55, &[overflow, limit, hi])?;
+        self.wide([lo, hi])
+    }
+
     fn two_outputs(&mut self, op: u32, args: Pair) -> Result<Pair> {
         let a = self.temp()?;
         let b = self.temp()?;

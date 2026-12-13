@@ -23,7 +23,6 @@ pub(super) use region::regions_bounds;
 mod sample_planes;
 mod tiled_attachment;
 
-const SAMPLES: u32 = 8;
 const RASTER: &str = concat!(
     include_str!("../graphics/texel_encoding.wgsl"),
     include_str!("software_raster.wgsl"),
@@ -266,7 +265,7 @@ impl State {
 impl Renderer {
     pub(super) fn uses_packed_samples(&self, image: &Image) -> bool {
         match (image.sample_count(), image.format()) {
-            (SAMPLES, _) | (4, PixelFormat::Z24S8) => true,
+            (2 | 8 | 16, _) | (4, PixelFormat::Z24S8) => true,
             (4, _) if image.is_color_typeless() => true,
             (4, PixelFormat::Typed(format)) => {
                 emulates_color(image.format())

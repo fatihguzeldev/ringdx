@@ -896,7 +896,7 @@ impl Render for Renderer {
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
             let emulated = software::emulates_color(PixelFormat::Typed(format));
             let render_target = attachment.is_some() || emulated;
-            let software_eight =
+            let packed_msaa =
                 render_target && software::format_supported(PixelFormat::Typed(format));
             let software_four = render_target && software::packed_four(format, flags);
             return TextureSupport {
@@ -927,12 +927,14 @@ impl Render for Renderer {
                 blendable: emulated && !format.is_integer()
                     || format.packed16_channels().is_some()
                     || flags.contains(Flags::BLENDABLE),
+                sample_count_two: packed_msaa,
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4) || software_four,
-                sample_count_eight: software_eight,
+                sample_count_eight: packed_msaa,
+                sample_count_sixteen: packed_msaa,
                 multisample_resolve: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
-                    || software_eight && !format.is_integer(),
-                multisample_load: flags.contains(Flags::MULTISAMPLE_X4) || software_eight,
+                    || packed_msaa && !format.is_integer(),
+                multisample_load: flags.contains(Flags::MULTISAMPLE_X4) || packed_msaa,
                 cpu_lockable: true,
                 display: color && format.displayable(),
                 ..Default::default()
@@ -969,8 +971,10 @@ impl Render for Renderer {
                 cpu_lockable: true,
                 shader_sample: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
                 depth_stencil: true,
+                sample_count_two: true,
                 sample_count_four: true,
                 sample_count_eight: true,
+                sample_count_sixteen: true,
                 ..Default::default()
             };
         }
@@ -991,13 +995,10 @@ impl Render for Renderer {
                 cpu_lockable: true,
                 shader_sample: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
                 depth_stencil: true,
+                sample_count_two: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
-                sample_count_eight: matches!(
-                    format,
-                    wgpu::TextureFormat::Depth16Unorm
-                        | wgpu::TextureFormat::Depth32Float
-                        | wgpu::TextureFormat::Depth32FloatStencil8
-                ),
+                sample_count_eight: true,
+                sample_count_sixteen: true,
                 ..Default::default()
             };
         }
@@ -1010,6 +1011,7 @@ impl Render for Renderer {
             COLOR
         };
         let color = multisample(color_format);
+        let packed_msaa = software::format_supported(format);
         TextureSupport {
             texture_1d: true,
             texture_2d: true,
@@ -1025,8 +1027,10 @@ impl Render for Renderer {
             render_target: true,
             blendable: true,
             depth_stencil: false,
+            sample_count_two: packed_msaa,
             sample_count_four: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
-            sample_count_eight: software::format_supported(format),
+            sample_count_eight: packed_msaa,
+            sample_count_sixteen: packed_msaa,
             multisample_resolve: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             multisample_load: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             cpu_lockable: true,

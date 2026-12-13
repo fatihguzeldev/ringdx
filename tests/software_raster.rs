@@ -210,6 +210,10 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
                             "const SOFTWARE_CUSTOM_POSITIONS = false;",
                             "const SOFTWARE_CUSTOM_POSITIONS = true;",
                         )
+                        .replace(
+                            "const RASTER_SAMPLE_CAPACITY = 8u;",
+                            "const RASTER_SAMPLE_CAPACITY = 16u;",
+                        )
                         .replace("/* SOFTWARE_SAMPLE_TABLE */", "positions: vec4u,")
                         .replace(
                             "/* RASTER_POSITION_OVERRIDE */",

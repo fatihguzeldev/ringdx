@@ -729,7 +729,7 @@ pub(super) fn validate(
             return Err(RenderError::Unsupported);
         }
         let multisampled = binding.dimension.is_multisampled();
-        if multisampled && !matches!(binding.samples, 0 | 4 | 8) {
+        if multisampled && !matches!(binding.samples, 0 | 2 | 4 | 8 | 16) {
             return Err(RenderError::Unsupported);
         }
         texture_counts[stage_index(binding.stage)] += u32::from(atlas.retains(binding.binding()));
@@ -850,7 +850,8 @@ fn validate_view(
         }
         let samples = level.sample_count();
         let compatible_samples = if multisampled {
-            matches!(samples, 4 | 8) && (binding.samples == 0 || binding.samples == samples)
+            matches!(samples, 2 | 4 | 8 | 16)
+                && (binding.samples == 0 || binding.samples == samples)
         } else {
             samples == 1
         };
@@ -889,7 +890,7 @@ fn validate_depth_view(
         D::Cube => samples == 1 && layers == 6 && first.width() == first.height(),
         D::CubeArray => samples == 1 && layers.is_multiple_of(6) && first.width() == first.height(),
         D::D2Ms | D::D2MsArray => {
-            matches!(samples, 4 | 8)
+            matches!(samples, 2 | 4 | 8 | 16)
                 && (binding.samples == 0 || binding.samples == samples)
                 && binding.uses_array_samples()
                 && view.levels.len() == layers
@@ -1578,7 +1579,8 @@ impl Renderer {
     ) -> Result<Rc<Bindings>> {
         let feature = self.features;
         for &binding in program.textures {
-            if binding.dimension.is_multisampled() && !matches!(binding.samples, 0 | 4 | 8) {
+            if binding.dimension.is_multisampled() && !matches!(binding.samples, 0 | 2 | 4 | 8 | 16)
+            {
                 return Err(RenderError::Unsupported);
             }
             if let Some(view) = view(binding) {

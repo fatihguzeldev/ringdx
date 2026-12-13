@@ -36,7 +36,7 @@ impl OutputState {
             return Err(Error::INVALID_ARGUMENT);
         }
         if self.formats.len() > device.limits().render_targets as usize
-            || !matches!(self.sampling.count, 1 | 4 | 8)
+            || !matches!(self.sampling.count, 1 | 2 | 4 | 8 | 16)
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -135,9 +135,7 @@ impl OutputState {
         }
         for &format in self.formats.iter().chain(&self.depth) {
             let support = device.texture_support(format);
-            if self.sampling.count == 4 && !support.sample_count_four
-                || self.sampling.count == 8 && !support.sample_count_eight
-            {
+            if !support.supports_attachment_count(self.sampling.count) {
                 return Err(Error::UNSUPPORTED);
             }
         }

@@ -7,7 +7,7 @@ impl Layout {
         let shape = self.normalized()?;
         let alignment = match samples {
             1 => u64::from(PLACEMENT_ALIGNMENT),
-            4 | 8 if shape.dimension == 3 && shape.mips == 1 => 4 * 1024 * 1024,
+            2 | 4 | 8 | 16 if shape.dimension == 3 && shape.mips == 1 => 4 * 1024 * 1024,
             _ => return None,
         };
         if requested != 0 && requested != alignment {

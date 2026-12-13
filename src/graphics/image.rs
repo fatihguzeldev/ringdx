@@ -480,7 +480,7 @@ impl Image {
         format: PixelFormat,
         samples: u32,
     ) -> Result<Self, ImageError> {
-        if !matches!(samples, 1 | 4 | 8) || samples != 1 && format.block_extent() != 1 {
+        if !matches!(samples, 1 | 2 | 4 | 8 | 16) || samples != 1 && format.block_extent() != 1 {
             return Err(ImageError::InvalidLayout);
         }
         let pitch = format

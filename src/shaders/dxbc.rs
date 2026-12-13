@@ -914,7 +914,7 @@ impl TextureUse {
     pub(crate) const fn uses_array_samples(self) -> bool {
         matches!(self.dimension, TextureDimension::D2MsArray)
             || matches!(self.dimension, TextureDimension::D2Ms)
-                && (matches!(self.samples, 2 | 8)
+                && (matches!(self.samples, 2 | 8 | 16)
                     || self.array_samples
                     || matches!(
                         self.stage,

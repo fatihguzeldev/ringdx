@@ -130,12 +130,7 @@ impl Device {
             || flags & 1 != 0 && !base_color && !support.render_target
             || flags & 2 != 0 && !support.depth_stencil
             || flags & 4 != 0 && !support.typed_uav_store
-            || !match samples {
-                1 => true,
-                4 => support.sample_count_four,
-                8 => support.sample_count_eight,
-                _ => false,
-            }
+            || !support.supports_attachment_count(samples)
         {
             return Err(Error::UNSUPPORTED);
         }

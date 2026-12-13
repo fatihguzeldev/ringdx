@@ -154,6 +154,7 @@ struct ProgramKey {
     depth_attachment: bool,
     forced_samples: u32,
     custom_positions: bool,
+    sixteen_samples: bool,
     conservative: bool,
     logic: bool,
     dual_source: bool,
@@ -1345,6 +1346,14 @@ fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
         } else {
             source
         };
+        let source = if key.sixteen_samples {
+            source.replace(
+                "const RASTER_SAMPLE_CAPACITY = 8u;",
+                "const RASTER_SAMPLE_CAPACITY = 16u;",
+            )
+        } else {
+            source
+        };
         // The table is dynamic, so changing the coordinates does not require
         // a new shader. Standard draws keep their original uniform layout.
         let source = if key.custom_positions {
@@ -2510,6 +2519,7 @@ impl Renderer {
             depth_attachment: draw.depth.is_some(),
             forced_samples: draw.raster.forced_sample_count,
             custom_positions: draw.raster_regions.sample_positions().is_some(),
+            sixteen_samples: samples == 16,
             conservative: draw.raster.conservative
                 == crate::graphics::programmable::ConservativeRasterizationMode::On,
             logic: draw.raster.logic_op.is_some(),

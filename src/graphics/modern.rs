@@ -993,12 +993,34 @@ pub struct TextureSupport {
     pub render_target: bool,
     pub blendable: bool,
     pub depth_stencil: bool,
+    pub sample_count_two: bool,
     pub sample_count_four: bool,
     pub sample_count_eight: bool,
+    pub sample_count_sixteen: bool,
     pub multisample_resolve: bool,
     pub multisample_load: bool,
     pub cpu_lockable: bool,
     pub display: bool,
+}
+
+impl TextureSupport {
+    pub(crate) fn multisampled(&self) -> bool {
+        self.sample_count_two
+            || self.sample_count_four
+            || self.sample_count_eight
+            || self.sample_count_sixteen
+    }
+
+    pub(crate) fn supports_attachment_count(&self, samples: u32) -> bool {
+        match samples {
+            1 => true,
+            2 => self.sample_count_two,
+            4 => self.sample_count_four,
+            8 => self.sample_count_eight,
+            16 => self.sample_count_sixteen,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -90,7 +90,7 @@ impl Device {
                 }
                 if matches!(format, 21 | 22 | 46 | 47) {
                     roles |= 0x100;
-                    if t.sample_count_four || t.sample_count_eight {
+                    if t.multisampled() {
                         roles |= 0x400000;
                     }
                     if matches!(format, 21 | 46) && t.shader_sample {
@@ -131,7 +131,7 @@ impl Device {
             (t.depth_stencil, 0x10000),
             (t.multisample_resolve, 0x40000),
             (t.display, 0x80000),
-            (t.sample_count_four || t.sample_count_eight, 0x200000),
+            (t.multisampled(), 0x200000),
             (t.multisample_load, 0x400000),
             (t.typed_uav_store, 0x2000000),
         ] {
@@ -175,12 +175,7 @@ impl Device {
             return Ok(0);
         };
         let support = self.texture_support(pixel);
-        let enabled = match samples {
-            1 => support.texture_2d,
-            4 => support.sample_count_four,
-            8 => support.sample_count_eight,
-            _ => false,
-        };
+        let enabled = support.supports_attachment_count(samples);
         let tiled = flags == 1;
         Ok(u32::from(
             enabled

@@ -202,6 +202,7 @@ const RASTER_OFFSETS_16 = array<vec2<i32>, 16>(
 fn raster_sample(pixel: vec2<i32>, count: u32, index: u32) -> vec2<i32> {
     /* RASTER_POSITION_OVERRIDE */
     var offset = vec2<i32>(0);
+    if count == 2u { offset = vec2i(select(4, -4, index == 1u)); }
     if count == 4u { offset = RASTER_OFFSETS_4[index]; }
     if count == 8u { offset = RASTER_OFFSETS_8[index]; }
     if count == 16u { offset = RASTER_OFFSETS_16[index]; }

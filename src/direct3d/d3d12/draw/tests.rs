@@ -55,7 +55,9 @@ impl Renderer for Gpu {
         TextureSupport {
             texture_2d: true,
             mip: true,
+            sample_count_two: true,
             sample_count_four: true,
+            sample_count_sixteen: true,
             shader_sample: true,
             shader_load: !format.is_depth(),
             render_target: !format.is_depth(),
@@ -294,6 +296,45 @@ fn resolve_validates_the_entire_group_before_encoding_msaa_clears() {
             assert!(gpu.events.is_empty());
         }
     }
+}
+
+#[test]
+fn two_and_sixteen_sample_support_agrees_for_formats_allocations_and_images() {
+    use crate::direct3d::d3d12::texture::layout::Layout;
+    let (_, device, _) = setup();
+    let layout = Layout {
+        dimension: 3,
+        width: 512,
+        height: 512,
+        layers: 1,
+        mips: 1,
+        format: 28,
+    };
+    for samples in [2, 16] {
+        assert_eq!(device.multisample_quality_levels(28, samples, 0), Ok(1));
+        assert_eq!(device.multisample_quality_levels(28, samples, 1), Ok(0));
+        assert_eq!(device.multisample_quality_levels(71, samples, 0), Ok(0));
+        let image = device
+            .create_texture_2d(
+                [512, 512],
+                PixelFormat::Abgr8888,
+                samples,
+                1,
+                S::RENDER_TARGET,
+            )
+            .unwrap();
+        assert_eq!(image.sample_count(), samples);
+        let ms_alignment = 4 << 20;
+        assert_eq!(
+            layout.allocation(samples, 0),
+            Some((ms_alignment * u64::from(samples.div_ceil(4)), ms_alignment))
+        );
+    }
+    assert_eq!(device.multisample_quality_levels(28, 8, 0), Ok(0));
+    assert!(matches!(
+        device.create_texture_2d([512, 512], PixelFormat::Abgr8888, 8, 1, S::RENDER_TARGET),
+        Err(Error::UNSUPPORTED)
+    ));
 }
 
 #[test]

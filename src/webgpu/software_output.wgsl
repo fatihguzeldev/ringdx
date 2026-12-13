@@ -111,8 +111,10 @@ fn raster_test_sample(before: RasterDepthStencilSample, depth: f32, state: Raste
     return RasterDepthStencilResult(after, passes);
 }
 
-fn raster_test_fragment(coverage: u32, depth: array<f32, 8>, state: RasterDepthStencil, samples: ptr<function, array<RasterDepthStencilSample, 8>>) -> u32 {
-    var remaining = coverage & 255u;
+// Specialize the larger private state only for physical 16-sample attachments.
+const RASTER_SAMPLE_CAPACITY = 8u;
+fn raster_test_fragment(coverage: u32, depth: array<f32, RASTER_SAMPLE_CAPACITY>, state: RasterDepthStencil, samples: ptr<function, array<RasterDepthStencilSample, RASTER_SAMPLE_CAPACITY>>) -> u32 {
+    var remaining = coverage & ((1u << RASTER_SAMPLE_CAPACITY) - 1u);
     var passed = 0u;
     while remaining != 0u {
         let index = firstTrailingBit(remaining);

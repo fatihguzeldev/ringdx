@@ -48,7 +48,7 @@ struct SoftwareParams {
 @group(0) @binding(1) var<storage, read_write> primitive_page: SoftwarePrimitivePage;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
 var<workgroup> tile_count: atomic<u32>;
-const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
+const SOFTWARE_COLOR_INVOCATIONS = select(1u, RASTER_SAMPLE_CAPACITY, SOFTWARE_SAMPLE_FREQUENCY);
 
 fn software_depth_range(depth: f32, range: vec2<f32>) -> f32 {
     let value = select(depth, range.x, texel_float_nan(depth));
@@ -326,8 +326,8 @@ struct SoftwarePixelState {
     passed: u32,
     color_base: u32,
     depth_base: u32,
-    colors: array<vec4u, 8>,
-    depths: array<RasterDepthStencilSample, 8>,
+    colors: array<vec4u, RASTER_SAMPLE_CAPACITY>,
+    depths: array<RasterDepthStencilSample, RASTER_SAMPLE_CAPACITY>,
 }
 
 fn software_open_pixel(pixel: vec2u, pixel_live: bool) -> SoftwarePixelState {
@@ -339,8 +339,8 @@ fn software_open_pixel(pixel: vec2u, pixel_live: bool) -> SoftwarePixelState {
     let depth_format = draw_params.depth_state.x;
     let has_depth = SOFTWARE_DEPTH_ATTACHMENT && depth_format != RASTER_DEPTH_NONE;
     let depth_words = u32(draw_params.depth_range.z);
-    var colors: array<vec4<u32>, 8>;
-    var depths: array<RasterDepthStencilSample, 8>;
+    var colors: array<vec4<u32>, RASTER_SAMPLE_CAPACITY>;
+    var depths: array<RasterDepthStencilSample, RASTER_SAMPLE_CAPACITY>;
     for (var i = 0u; pixel_live && i < samples; i++) {
         if single_color {
             colors[i] = software_read_color(first_target, color_base + i);
@@ -459,7 +459,7 @@ fn software_shade_primitive(
         bitcast<f32>(software_vertex(row, 2u, position).w)
     );
     var whole_coverage = 0u;
-    var triangle_for_sample: array<u32, 8>;
+    var triangle_for_sample: array<u32, RASTER_SAMPLE_CAPACITY>;
     var representative: RasterTriangle;
     var coverage_alpha = 1.0;
     if SOFTWARE_CONSERVATIVE_RASTER && SOFTWARE_CORNERS == 3u {
@@ -532,7 +532,7 @@ fn software_shade_primitive(
     let stencil = software_stencil(facing);
     let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
     let force_early = !forced && (draw_params.depth_state.w & 2u) != 0u;
-    var incoming_depth: array<f32, 8>;
+    var incoming_depth: array<f32, RASTER_SAMPLE_CAPACITY>;
     var visible = 0u;
     if force_early {
         var early_samples = covered;

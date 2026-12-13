@@ -127,6 +127,8 @@ mod tests {
             fixture!("append.cs"),
             fixture!("transform.cs"),
             fixture!("choose.cs"),
+            fixture!("branch.cs"),
+            fixture!("loop.cs"),
         ] {
             let (tokens, _) = registers(bytes).unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();
@@ -136,6 +138,29 @@ mod tests {
         let shader = ComputeShader::parse(&tokens).unwrap();
         assert_eq!(shader.workgroup_size(), [4, 1, 1]);
         validate(shader.source());
+    }
+
+    #[test]
+    fn malformed_branch_targets_and_phi_inputs_do_not_reach_the_linker() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("branch.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for (code, index, value) in [
+            (1, 0, u64::MAX),
+            (11, 1, 99),
+            (11, 1, 1),
+            (16, 2, 0),
+            (16, 1, u64::MAX),
+            (16, 4, 1),
+        ] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let op = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == code)
+                .unwrap();
+            op.args[index] = value;
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
     }
 
     fn validate(source: &str) {

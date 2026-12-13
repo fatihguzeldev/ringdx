@@ -1,6 +1,7 @@
 //! Lower scalar SSA into the same SM5.1 register representation as tokenized
 //! shaders. Descriptor locations stay in their original register spaces until
 //! the common pipeline linker packs them into per-stage backend slots.
+mod flow;
 use super::{
     Result, ShaderError, Value,
     bitcode::Record,
@@ -463,15 +464,23 @@ pub(super) fn program(
         at,
     };
     let mut ops = records.iter().filter(|r| r.block == 12);
-    if !matches!(ops.next(),Some(r) if r.code==1 && r.args==[1])
-        || !matches!(ops.next_back(),Some(r) if r.code==10 && r.args.is_empty())
-    {
-        return Err(ShaderError::unsupported(at, "DXIL entry control flow"));
-    }
-    for r in ops {
-        if let Some(value) = body.eval(r, &values)? {
-            values.values.push(value)
+    let count = match ops.next() {
+        Some(Record { code: 1, args, .. }) if args.len() == 1 => {
+            usize::try_from(args[0]).map_err(|_| invalid(at))?
         }
+        _ => return Err(invalid(at)),
+    };
+    if count == 1 {
+        if !matches!(ops.next_back(),Some(r) if r.code==10 && r.args.is_empty()) {
+            return Err(invalid(at));
+        }
+        for r in ops {
+            if let Some(value) = body.eval(r, &values)? {
+                values.values.push(value)
+            }
+        }
+    } else {
+        flow::lower(&mut body, &mut values, ops, count)?;
     }
     for (i, mask) in body.thread_mask.into_iter().enumerate() {
         if mask != 0 {

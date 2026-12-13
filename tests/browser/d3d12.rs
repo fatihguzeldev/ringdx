@@ -20,6 +20,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .create(1, adapter, renderer)
         .map_err(js)?;
     nonuniform(renderer, &device).await?;
+    verify_dxil_control_flow(renderer, &device).await?;
     verify_preraster(renderer, &device).await?;
     let before = renderer.statistics().readbacks;
     let inherited = placed_inheritance(renderer, &device).await.map_err(js)?;
@@ -142,6 +143,84 @@ impl d3d12::BufferLease for Readback {
         self.0.borrow_mut()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
+}
+
+async fn verify_dxil_control_flow(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> Result<(), JsValue> {
+    let before = renderer.statistics().readbacks;
+    let input = [3u32, 11, 8, 12, 9, 7, 4, 19];
+    let bytes = dispatch_dxil_control_flow(renderer, device, &input)
+        .await
+        .map_err(js)?;
+    let mut expected = Vec::new();
+    for &x in &input {
+        expected.push(if x < 8 { x * 3 / 2 } else { x >> 1 });
+    }
+    for (i, &x) in input.iter().enumerate() {
+        let value = if x >= 9 { x + input[7 - i] } else { x * 3 + 2 };
+        expected.push(value ^ if i < 4 { 11 } else { 19 });
+    }
+    for i in 0..8 {
+        expected.push(input[..i].iter().sum());
+    }
+    if bytes.as_slice() != bytemuck::cast_slice::<u32, u8>(&expected)
+        || renderer.statistics().readbacks != before + 1
+    {
+        return Err(js(format!(
+            "DXIL compare, branch and loop produced {bytes:?}"
+        )));
+    }
+    Ok(())
+}
+
+async fn dispatch_dxil_control_flow(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    input: &[u32; 8],
+) -> d3d12::Result<std::rc::Rc<[u8]>> {
+    let upload = device.create_buffer(HeapType::Upload, 32, S::GENERIC_READ)?;
+    upload.write(0, bytemuck::cast_slice(input))?;
+    let source = device.create_buffer(HeapType::Default, 32, S::COMMON)?;
+    let result = device.create_buffer(HeapType::Readback, 96, S::COPY_DEST)?;
+    let allocator = device.create_command_allocator(QueueType::Compute)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.copy_buffer_region(&source, 0, &upload, 0, 32);
+    list.transition_buffer(
+        &source,
+        S::COPY_DEST,
+        S::NON_PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    for (i, shader) in [
+        include_bytes!("../support/dxil/choose.cs.dxil").as_slice(),
+        include_bytes!("../support/dxil/branch.cs.dxil"),
+        include_bytes!("../support/dxil/loop.cs.dxil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
+        let table = device.create_compute_pipeline(shader)?.create_table()?;
+        table.write_srv(0, Some((&source, 0..32)))?;
+        table.write_uav(0, Some((&output, 0..32)))?;
+        list.set_compute_table(&table);
+        list.dispatch([1; 3]);
+        list.transition_buffer(
+            &output,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(&result, i as u32 * 32, &output, 0, 32);
+    }
+    list.close()?;
+    device
+        .create_command_queue(QueueType::Compute, 0, 0)?
+        .execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    result.readback(renderer, 0, 96).await
 }
 
 async fn structured_counts(

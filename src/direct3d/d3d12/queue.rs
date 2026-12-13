@@ -463,7 +463,12 @@ struct Batch {
 }
 
 impl Batch {
-    fn encode(&mut self, lane: Rc<Lane>, group: Group, renderer: &mut impl Renderer) -> Result<()> {
+    fn encode(
+        &mut self,
+        lane: Rc<Lane>,
+        mut group: Group,
+        renderer: &mut impl Renderer,
+    ) -> Result<()> {
         self.groups
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -472,7 +477,7 @@ impl Batch {
                 .try_reserve(1)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
         }
-        group.execute_observed(renderer, |receipt| {
+        group.tile_leases = group.execute_observed(renderer, |receipt| {
             lane.retirement.borrow_mut().track(receipt)
         })?;
         self.groups.push(group);

@@ -18,6 +18,7 @@ pub(super) struct Group {
     kind: QueueType,
     lane: u64,
     loss: DeviceLoss,
+    pub(super) tile_leases: Vec<crate::graphics::tiled::TileBindings>,
 }
 
 impl Group {
@@ -74,24 +75,26 @@ impl Group {
             kind,
             lane,
             loss: device.dxgi_device().loss().clone(),
+            tile_leases: Vec::new(),
         })
     }
 
     #[cfg(test)]
     fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
-        self.execute_observed(renderer, |_| {})
+        self.execute_observed(renderer, |_| {}).map(drop)
     }
 
     pub(super) fn execute_observed(
         &self,
         renderer: &mut impl Renderer,
         mut deliver: impl FnMut(BlitCompletion),
-    ) -> Result<()> {
+    ) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
         let mut states = GroupStates::default();
         let mut pending = super::queries::Pending::default();
         self.visit(|command, bindings| {
             command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
         })?;
+        let leases = states.tile_leases()?;
         states.uploads.capture()?;
         if let Err(error) =
             self.visit(|command, bindings| command.encode(renderer, bindings, &mut deliver))
@@ -110,7 +113,7 @@ impl Group {
             return Err(Error::DEVICE_REMOVED);
         }
         states.publish(self.kind);
-        Ok(())
+        Ok(leases)
     }
 
     fn visit<'a>(

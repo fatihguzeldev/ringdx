@@ -426,9 +426,17 @@ struct Mappings {
     // D3D11 changes the pool for the entire resource. D3D12 reserves an
     // address space whose pages may come from independent heaps.
     independent: bool,
+    pins: Option<TileBindings>,
     revision: u64,
     pool: Option<PoolBinding>,
     pages: HashMap<u32, Address>,
+}
+
+/// An in-flight submission only needs one lease per physical heap, independent
+/// of later changes to the virtual mapping.
+#[derive(Clone)]
+pub(crate) struct TileBindings {
+    _pools: Rc<Vec<TilePool>>,
 }
 
 impl TileMemory {
@@ -447,6 +455,38 @@ impl TileMemory {
                 ..Default::default()
             }),
         }))
+    }
+
+    pub(crate) fn pin(&self) -> Result<Option<TileBindings>, RenderError> {
+        let mut mappings = self.0.mappings.borrow_mut();
+        if mappings.pages.is_empty() {
+            return Ok(None);
+        }
+        if let Some(pins) = &mappings.pins {
+            return Ok(Some(pins.clone()));
+        }
+        let mut pools = Vec::new();
+        if let Some(PoolBinding::Value(pool)) = &mappings.pool {
+            pools.push(pool.clone());
+        } else {
+            // Only mixed-heap resources need a scan, once per mapping change.
+            let mut seen = std::collections::HashSet::new();
+            for page in mappings.pages.values() {
+                let Address::Value(page) = page else {
+                    return Err(RenderError::Unsupported);
+                };
+                seen.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+                if seen.insert(Rc::as_ptr(&page.pool.0)) {
+                    pools.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+                    pools.push(page.pool.clone());
+                }
+            }
+        }
+        let pins = TileBindings {
+            _pools: Rc::new(pools),
+        };
+        mappings.pins = Some(pins.clone());
+        Ok(Some(pins))
     }
 
     pub(crate) fn layout(&self) -> &TileLayout {
@@ -756,6 +796,7 @@ impl Mappings {
             PoolBinding::select(predicate, pool, self.pool.clone())
         };
         if changed {
+            self.pins = None;
             if self.pages.is_empty() {
                 self.pages = HashMap::new();
             }

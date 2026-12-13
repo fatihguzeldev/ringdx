@@ -176,6 +176,7 @@ impl BackBufferState {
 pub(super) struct Tracking {
     class: Class,
     pub(super) placement: Option<Rc<alias::Placement>>,
+    pub(super) tiles: Option<crate::graphics::tiled::TileMemory>,
     usage: Rc<Cell<Usage>>,
 }
 
@@ -187,6 +188,7 @@ impl Tracking {
         Ok(Self {
             class,
             placement: None,
+            tiles: None,
             usage: Rc::new(Cell::new(Usage {
                 state,
                 ..Default::default()
@@ -202,6 +204,7 @@ impl Tracking {
             },
             usage: state.0.clone(),
             placement: None,
+            tiles: None,
         }
     }
 
@@ -264,11 +267,28 @@ impl Tracking {
 pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
     aliases: AliasChanges<'a>,
+    has_tiles: bool,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
 
 impl<'a> GroupStates<'a> {
+    pub(super) fn tile_leases(&self) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
+        let mut leases = Vec::new();
+        if self.has_tiles {
+            for (resource, _) in self.touched.values() {
+                if let Some(tiles) = &resource.tiles
+                    && let Some(binding) = tiles.pin()?
+                {
+                    leases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                    leases.push(binding);
+                }
+            }
+        }
+        Ok(leases)
+    }
+
     fn usage(&mut self, resource: &'a Tracking) -> &mut Usage {
+        self.has_tiles |= resource.tiles.is_some();
         &mut self
             .touched
             .entry(Rc::as_ptr(&resource.usage))

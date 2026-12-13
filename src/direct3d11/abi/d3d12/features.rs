@@ -1,7 +1,7 @@
 use super::*;
 
-// All structures except FEATURE_LEVELS have fixed-width fields. Keep input
-// words and ABI padding intact, including the byte-sized PlaneCount output.
+// Keep input words and ABI padding intact, including the byte-sized
+// PlaneCount output and pointer-bearing Agility SDK structures.
 pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>) -> Result<u64> {
     let feature = args.u32(0);
     let address = args[1];
@@ -9,15 +9,18 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
     let width = memory::pointer_bytes(h);
     let expected = match feature {
         0 => 60,
-        1 | 4 | 53 => 16,
+        1 | 4 | 53 | 59 | 65 => 16,
         2 => 3 * width,
-        3 | 20 | 23 | 27 | 41 | 43 => 12,
-        5 | 6 | 10 | 18 | 24 | 25 | 28 | 32 | 33 | 39 | 44..=46 | 49 => 8,
-        7 | 12 | 19 | 22 | 36 | 40 | 47 | 50 | 52 | 54 | 56 | 57 => 4,
+        3 | 20 | 23 | 27 | 41 | 43 | 64 | 71 => 12,
+        5 | 6 | 10 | 18 | 24 | 25 | 28 | 32 | 33 | 39 | 44..=46 | 49 | 68 | 70 => 8,
+        7 | 12 | 19 | 22 | 36 | 40 | 47 | 50 | 52 | 54 | 56 | 57 | 60 | 63 | 67 | 73 | 79 => 4,
         8 | 37 | 42 => 24,
         16 | 21 | 30 => 20,
         48 => 40,
         51 => 32,
+        55 => width + 16,
+        61 => 288,
+        69 => 16 + 4 * width,
         _ => return Err(Error::INVALID_ARGUMENT),
     };
     if size != expected {
@@ -25,6 +28,11 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
     }
     device.check_live()?;
     memory::validate_output(h, address, size)?;
+    if feature == 61 {
+        // No native shader-cache ABI or adapter family. Keep the 128-WCHAR
+        // name and four version fields off the common query's stack.
+        return memory::bytes(h, address, &[0; 288]);
+    }
     let mut bytes = [0u8; 60];
     let data = &mut bytes[..size];
     h.read(address, data)?;
@@ -174,6 +182,48 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             if device.feature_level().is_some() {
                 write(data, 1, 10);
             }
+        }
+        55 => {
+            let desc = memory::at_pointer(h, data, 0);
+            if desc != 0 {
+                let raw = memory::read::<80>(h, desc)?;
+                if !matches!(memory::at_u32(&raw, 0), 2..=4)
+                    || !api::features::valid_format(memory::at_u32(&raw, 32))
+                    || memory::at_u32(&raw, 44) != 4
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                data[width..width + 8].fill(0);
+            }
+            // A tier-only probe leaves Support1 and Support2 untouched.
+            data[width + 8..].fill(0);
+        }
+        59 => {
+            if input != 0 || memory::at_u32(data, 4) > 6 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            data[8..].fill(0);
+        }
+        64 => {
+            if input > 6 || !matches!(memory::at_u32(data, 4), 0..=29 | 31 | u32::MAX) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            write(data, 2, 0);
+        }
+        65 => {
+            // OPTIONS22 defaults to the ordinary per-dimension limits.
+            data[..8].fill(0);
+            write(data, 2, 65535);
+            write(data, 3, 65535);
+        }
+        69 => {
+            // Exchange requires driver-owned MLIR data. No nested buffers
+            // may be read or published when the IR version is unavailable.
+            return Err(if input <= 2 {
+                Error::UNSUPPORTED
+            } else {
+                Error::INVALID_ARGUMENT
+            });
         }
         // Fully output-only option structs. Zero is the documented absence
         // value for DXR, VRS, mesh shaders, sampler feedback and work graphs.

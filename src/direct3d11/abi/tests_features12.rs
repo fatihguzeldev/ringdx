@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn agility_620_distinguishes_tier_probes_from_unavailable_driver_exchanges() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let p = h.base + 128;
+        let n = memory::pointer_bytes(&h);
+        macro_rules! query {
+            ($feature:expr,$len:expr) => {
+                ready(process.invoke(&mut h, &mut Backend, dev, 13, &[$feature, p, $len as u64]))
+            };
+        }
+        for (feature, len) in [
+            (60, 4),
+            (61, 288),
+            (63, 4),
+            (67, 4),
+            (68, 8),
+            (70, 8),
+            (71, 12),
+            (73, 4),
+            (79, 4),
+        ] {
+            h.store(128, &[0xaa; 289]);
+            assert_eq!(query!(feature, len - 1), Err(Error::INVALID_ARGUMENT));
+            assert_eq!(h.memory[128..417], [0xaa; 289]);
+            query!(feature, len).unwrap();
+            assert!(h.memory[128..128 + len].iter().all(|&x| x == 0));
+            assert_eq!(h.memory[128 + len], 0xaa);
+        }
+        query!(65, 16).unwrap();
+        assert_eq!(
+            h.memory[128..144],
+            *[0u32, 0, 65535, 65535].map(u32::to_le_bytes).as_flattened()
+        );
+        for (feature, len, input) in [(59, 16, [0u32, 2]), (64, 12, [3, 29])] {
+            let words = input.map(u32::to_le_bytes);
+            h.store(128, &[0xff; 16]);
+            h.store(128, words.as_flattened());
+            query!(feature, len).unwrap();
+            assert_eq!(&h.memory[128..136], words.as_flattened());
+            assert!(h.memory[136..128 + len].iter().all(|&x| x == 0));
+            h.store(132, &30u32.to_le_bytes());
+            assert_eq!(query!(feature, len), Err(Error::INVALID_ARGUMENT));
+        }
+        h.store(128, &[0xaa; 24]);
+        h.store(128, &0u64.to_le_bytes()[..n]);
+        query!(55, n + 16).unwrap();
+        assert_eq!(h.memory[128 + n..136 + n], [0xaa; 8]);
+        assert_eq!(h.memory[136 + n..144 + n], [0; 8]);
+        let desc = h.store(512, &[0; 80]);
+        h.store(512, &3u32.to_le_bytes());
+        h.store(544, &28u32.to_le_bytes());
+        h.store(556, &4u32.to_le_bytes());
+        h.store(128, &desc.to_le_bytes()[..n]);
+        query!(55, n + 16).unwrap();
+        assert_eq!(memory::pointer(&h, p).unwrap(), desc);
+        assert_eq!(h.memory[128 + n..144 + n], [0; 16]);
+        h.store(128, &[0xaa; 48]);
+        h.store(128, &2u32.to_le_bytes());
+        assert_eq!(query!(69, 16 + 4 * n), Err(Error::UNSUPPORTED));
+        assert_eq!(h.memory[132..176], [0xaa; 44]);
+    }
+}
+
+#[test]
 fn device_queries_preserve_padding_and_report_only_qualified_contracts() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut h = Guest::new(width);

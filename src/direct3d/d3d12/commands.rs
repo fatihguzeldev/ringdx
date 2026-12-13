@@ -99,6 +99,7 @@ pub(super) enum Resource {
     Feedback(super::feedback::Map, usize),
     Buffer(Buffer),
     Color(Rc<Color>),
+    Stencil(Rc<Color>),
 }
 
 impl Resource {
@@ -107,6 +108,7 @@ impl Resource {
             Self::Feedback(map, index) => &map.states()[*index],
             Self::Buffer(b) => b.tracking(),
             Self::Color(c) => &c.tracking,
+            Self::Stencil(c) => c.tracking_for(crate::graphics::modern::TextureAspect::Stencil),
         }
     }
 
@@ -114,7 +116,7 @@ impl Resource {
         match self {
             Self::Feedback(map, _) => map.device(),
             Self::Buffer(b) => b.device(),
-            Self::Color(c) => &c.device,
+            Self::Color(c) | Self::Stencil(c) => &c.device,
         }
     }
 }
@@ -371,8 +373,32 @@ impl CommandList {
     ) {
         for i in 0..texture.subresource_count() {
             let part = texture.subresource(i).expect("bounded subresource");
+            if part.color.stencil.is_some() {
+                self.barrier(
+                    Resource::Stencil(part.color.clone()),
+                    before,
+                    after,
+                    transition,
+                );
+            }
             self.barrier(Resource::Color(part.color), before, after, transition);
         }
+    }
+
+    pub(crate) fn transition_texture_plane(
+        &mut self,
+        texture: Texture,
+        aspect: crate::graphics::modern::TextureAspect,
+        before: ResourceState,
+        after: ResourceState,
+        transition: Transition,
+    ) {
+        let plane = if aspect == crate::graphics::modern::TextureAspect::Stencil {
+            Resource::Stencil(texture.color)
+        } else {
+            Resource::Color(texture.color)
+        };
+        self.barrier(plane, before, after, transition);
     }
 
     pub fn copy_buffer_region(

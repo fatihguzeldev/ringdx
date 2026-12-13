@@ -273,8 +273,16 @@ impl Command {
             }
             Self::ClearBufferTarget(target, ..) => target.validate(states),
             Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),
-            Self::ClearDepth(target, depth, _, rects) => {
-                states.access(&target.tracking, S::DEPTH_WRITE)?;
+            Self::ClearDepth(target, depth, stencil, rects) => {
+                if depth.is_some() {
+                    states.access(&target.tracking, S::DEPTH_WRITE)?;
+                }
+                if stencil.is_some() {
+                    states.access(
+                        target.tracking_for(crate::graphics::modern::TextureAspect::Stencil),
+                        S::DEPTH_WRITE,
+                    )?;
+                }
                 if depth.is_some()
                     && (rects.is_empty()
                         || rects.iter().any(|r| r.left < r.right && r.top < r.bottom))

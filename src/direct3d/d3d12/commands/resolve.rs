@@ -205,7 +205,7 @@ impl Resolve {
             Operation::Copy => (S::COPY_SOURCE, S::COPY_DEST),
             Operation::Full | Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
         };
-        states.access(&self.source.tracking, from)?;
+        states.access(self.source.tracking_for(self.aspect), from)?;
         if self.aspect == TextureAspect::Depth {
             states.check_depth(&self.source, positions)?;
         }
@@ -214,7 +214,7 @@ impl Resolve {
         if self.source.image.id() == self.dest.image.id() {
             return Ok(());
         }
-        states.access(&self.dest.tracking, to)?;
+        states.access(self.dest.tracking_for(self.aspect), to)?;
         let request = self.request();
         if !matches!(self.operation, Operation::Full) && !renderer.supports_resolve_region(request)
         {

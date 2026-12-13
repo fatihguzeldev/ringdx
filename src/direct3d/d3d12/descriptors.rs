@@ -143,8 +143,16 @@ impl Bindings {
                             }
                         }
                     }
+                    let aspect = if register == Register::Resource {
+                        self.textures[slot as usize]
+                            .as_ref()
+                            .ok_or(Error::INVALID_ARGUMENT)?
+                            .aspect
+                    } else {
+                        TextureAspect::Color
+                    };
                     for plane in planes.iter() {
-                        states.access(&plane.tracking, usage)?
+                        states.access(plane.tracking_for(aspect), usage)?
                     }
                 }
             }

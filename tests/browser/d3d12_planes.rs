@@ -91,11 +91,11 @@ async fn verify_depth_planes(renderer: &mut Renderer) -> Result<(), JsValue> {
                 h.host.words(320, &[offset, 0, format, 3, 2, 1, 512]);
                 let (dst, src) = if to_image { (256, 304) } else { (304, 256) };
                 call!(list, 16, &[dst, 0, 0, 0, src, 0]);
-            }
-            if to_image {
-                h.host.memory[360..368].copy_from_slice(&target.to_le_bytes());
-                h.host.words(368, &[u32::MAX, 0x400, 0x800]);
-                call!(list, 26, &[1, 352]);
+                if to_image {
+                    h.host.memory[360..368].copy_from_slice(&target.to_le_bytes());
+                    h.host.words(368, &[plane, 0x400, 0x800]);
+                    call!(list, 26, &[1, 352]);
+                }
             }
         }
     }

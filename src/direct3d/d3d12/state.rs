@@ -206,6 +206,15 @@ impl Tracking {
         })
     }
 
+    // A second plane starts in the same state and shares allocation lifetime,
+    // but its barriers, implicit transitions and split state are independent.
+    pub(super) fn sibling_plane(&self) -> Self {
+        Self {
+            usage: Rc::new(Cell::new(self.usage.get())),
+            ..self.clone()
+        }
+    }
+
     pub(super) fn back_buffer(state: &BackBufferState, shader_input: bool) -> Self {
         Self {
             class: Class::Texture {

@@ -231,7 +231,7 @@ fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
         let surface = h.store(368, &target.to_le_bytes()[..n]);
         let barrier = h.base + 520;
         h.store(528, &target.to_le_bytes()[..n]);
-        words(&mut h, 528 + n, &[u32::MAX, 0x400, 0x800]);
+        // The depth plane becomes a source before stencil has been uploaded.
         for (handle, upload) in [(input, true), (output, false)] {
             let linear = h.store(416, &handle.to_le_bytes()[..n]);
             words(&mut h, 416 + n, &[1]);
@@ -248,9 +248,10 @@ fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
                     (linear, surface)
                 };
                 call!(list, 16, &[dst, 0, 0, 0, src, 0]).unwrap();
-            }
-            if upload {
-                call!(list, 26, &[1, barrier]).unwrap();
+                if upload {
+                    words(&mut h, 528 + n, &[plane, 0x400, 0x800]);
+                    call!(list, 26, &[1, barrier]).unwrap();
+                }
             }
         }
         call!(list, 9, &[]).unwrap();

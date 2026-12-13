@@ -171,16 +171,22 @@ impl Attachment {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
-        let read = mask & 1 != 0 && (mask & 2 != 0 || !self.image().format().has_stencil());
+        let usage = |bit| {
+            if mask & bit != 0 {
+                S::DEPTH_READ
+            } else {
+                S::DEPTH_WRITE
+            }
+        };
         for t in self.textures() {
             let history = states.check_depth(&t.color, positions)?;
             if may_write && history == crate::direct3d::d3d12::state::DepthHistory::Unwritten {
                 states.set_depth(&t.color, positions, predicated)?;
             }
-            states.access(
-                &t.color.tracking,
-                if read { S::DEPTH_READ } else { S::DEPTH_WRITE },
-            )?;
+            states.access(&t.color.tracking, usage(1))?;
+            if let Some(stencil) = &t.color.stencil {
+                states.access(stencil, usage(2))?;
+            }
         }
         Ok(())
     }

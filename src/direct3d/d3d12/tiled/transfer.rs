@@ -127,8 +127,8 @@ impl Transfer {
         match &self.target {
             Target::Buffer(b) => states.access_buffer(b, tiled),
             Target::Texture(planes) => {
-                for plane in planes {
-                    states.access(&plane.tracking, tiled)?;
+                for tracker in planes.iter().flat_map(|plane| plane.trackers()) {
+                    states.access(tracker, tiled)?;
                 }
                 Ok(())
             }

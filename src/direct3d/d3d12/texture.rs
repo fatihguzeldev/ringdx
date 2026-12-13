@@ -13,7 +13,7 @@ use crate::{
     dxgi,
     graphics::{
         Image, PixelFormat, Renderer,
-        modern::{SamplePattern, Sampling},
+        modern::{SamplePattern, Sampling, TextureAspect},
     },
 };
 use std::rc::Rc;
@@ -36,8 +36,22 @@ pub(super) struct Color {
     pub image: Image,
     pub sample_pattern: SamplePattern,
     pub tracking: Tracking,
+    pub stencil: Option<Box<Tracking>>,
     pub(super) committed_heap_flags: u32,
     pub planes: Option<Rc<placement::Planes>>,
+}
+
+impl Color {
+    pub(super) fn tracking_for(&self, aspect: TextureAspect) -> &Tracking {
+        match aspect {
+            TextureAspect::Stencil => self.stencil.as_deref().expect("validated stencil aspect"),
+            _ => &self.tracking,
+        }
+    }
+
+    pub(super) fn trackers(&self) -> impl Iterator<Item = &Tracking> {
+        std::iter::once(&self.tracking).chain(self.stencil.as_deref())
+    }
 }
 
 /// Only the public resource retains DXGI's resize lease. Recorded commands keep
@@ -60,6 +74,7 @@ impl Device {
             storage: None,
             color: Rc::new(Color {
                 depth_positions: None,
+                stencil: None,
                 sample_pattern: Default::default(),
                 device: self.owner(),
                 image: buffer.image().clone(),
@@ -201,6 +216,9 @@ impl Device {
                 sample_pattern: sampling.pattern,
                 device: self.owner(),
                 image,
+                stencil: format
+                    .has_stencil()
+                    .then(|| Box::new(tracking.sibling_plane())),
                 tracking,
                 planes,
                 committed_heap_flags: match allocation {

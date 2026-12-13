@@ -24,6 +24,13 @@ fn narrow(n: u64) -> Result<u32> {
 
 enum Barrier {
     Transition(Object, u32, ResourceState, ResourceState, Transition),
+    TexturePlane(
+        api::Texture,
+        crate::graphics::modern::TextureAspect,
+        ResourceState,
+        ResourceState,
+        Transition,
+    ),
     Alias(Option<api::AliasResource>, Option<api::AliasResource>),
     Uav(Option<Object>),
 }
@@ -393,22 +400,34 @@ impl Process {
             batch.push(match word(0) {
                 0 => {
                     let index = word(8 + width);
-                    let resource = match self.explicit_object(h, ptr(8), Interface::Resource12)? {
-                        obj if index == u32::MAX => obj,
-                        Object::Feedback(m) if index < m.description().shape.count() => {
-                            Object::Feedback(m)
+                    let before = ResourceState(word(12 + width));
+                    let after = ResourceState(word(16 + width));
+                    let resource = self.explicit_object(h, ptr(8), Interface::Resource12)?;
+                    let all = index == u32::MAX;
+                    match resource {
+                        Object::Texture(t) if !all => {
+                            let (index, aspect) = t.plane_index(index)?;
+                            Barrier::TexturePlane(
+                                t.subresource(index)?,
+                                aspect,
+                                before,
+                                after,
+                                transition,
+                            )
                         }
-                        Object::Texture(t) => Object::Texture(t.subresource(index)?),
-                        Object::Buffer(b) if index == 0 => Object::Buffer(b),
+                        Object::Feedback(ref m)
+                            if !all && index >= m.description().shape.count() =>
+                        {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        Object::Buffer(_) if !all && index != 0 => {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        Object::Buffer(_) | Object::Texture(_) | Object::Feedback(_) => {
+                            Barrier::Transition(resource, index, before, after, transition)
+                        }
                         _ => return Err(Error::INVALID_ARGUMENT),
-                    };
-                    Barrier::Transition(
-                        resource,
-                        index,
-                        ResourceState(word(12 + width)),
-                        ResourceState(word(16 + width)),
-                        transition,
-                    )
+                    }
                 }
                 1 if transition == Transition::Full => {
                     let resource = |address| -> Result<_> {
@@ -437,6 +456,9 @@ impl Process {
         }
         for barrier in batch {
             match barrier {
+                Barrier::TexturePlane(t, aspect, from, to, flag) => {
+                    list.transition_texture_plane(t, aspect, from, to, flag)
+                }
                 Barrier::Transition(Object::Buffer(b), _, from, to, flag) => {
                     list.transition_buffer(&b, from, to, flag)
                 }

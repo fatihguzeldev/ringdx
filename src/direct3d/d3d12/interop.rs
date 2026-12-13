@@ -98,11 +98,13 @@ impl Resource {
     }
 
     fn trackers(&self) -> impl Iterator<Item = &Tracking> {
-        let rest = match self {
-            Self::Buffer(_) => &[][..],
-            Self::Texture(texture) => &texture.planes()[1..],
+        let (buffer, planes) = match self {
+            Self::Buffer(b) => (Some(b.tracking()), &[][..]),
+            Self::Texture(texture) => (None, texture.planes()),
         };
-        std::iter::once(self.tracking()).chain(rest.iter().map(|plane| &plane.tracking))
+        buffer
+            .into_iter()
+            .chain(planes.iter().flat_map(|p| p.trackers()))
     }
 
     // Placed resources share backing bytes, but have distinct ownership.

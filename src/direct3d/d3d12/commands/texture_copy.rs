@@ -153,7 +153,7 @@ impl Copy {
                     (S::COPY_DEST, S::COPY_SOURCE)
                 };
                 states.access_buffer_range(buffer, b, layout.offset..layout.offset + length)?;
-                states.access(&texture.tracking, t)?;
+                states.access(texture.tracking_for(*aspect), t)?;
                 if *aspect != TextureAspect::Color && !renderer.supports_depth_plane_copy() {
                     return Err(Error::UNSUPPORTED);
                 }
@@ -167,8 +167,12 @@ impl Copy {
                 Ok(())
             }
             Self::Region { src, dst, .. } => {
-                states.access(&src.tracking, S::COPY_SOURCE)?;
-                states.access(&dst.tracking, S::COPY_DEST)?;
+                for tracker in src.trackers() {
+                    states.access(tracker, S::COPY_SOURCE)?;
+                }
+                for tracker in dst.trackers() {
+                    states.access(tracker, S::COPY_DEST)?;
+                }
                 if src.depth_positions.is_some() {
                     states.check_depth(src, positions)?;
                     states.set_depth(dst, positions, predicated)?;

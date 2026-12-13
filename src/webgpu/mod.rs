@@ -36,11 +36,13 @@ mod stream;
 mod tessellation;
 mod tiled;
 mod typed;
+mod uav_budget;
 mod unordered_clear;
 mod video;
 mod window_slices;
 use queue::Queue;
 use stream::Stream;
+use uav_budget::D3D11_MIN_ATOMIC_RESOURCE_BYTES;
 pub use window_slices::{PendingWindowSlice, WindowOutputSlice, WindowSliceFrame};
 
 use crate::graphics::{
@@ -126,7 +128,6 @@ pub struct Statistics {
     pub cached_indexed_bytes: u64,
 }
 
-const D3D11_MIN_ATOMIC_RESOURCE_BYTES: u64 = 128 << 20;
 const D3D11_MIN_ATOMIC_WINDOW_BYTES: u64 = 8 * D3D11_MIN_ATOMIC_RESOURCE_BYTES;
 const D3D11_1_ATOMIC_BANK_LIMIT: u64 = (u32::MAX as u64) & !3;
 
@@ -1208,12 +1209,14 @@ impl Render for Renderer {
     }
 
     fn supports_d3d11_1_unordered_access(&self) -> bool {
-        use crate::{graphics::TypedFormat, shaders::dxbc::UAV_SLOTS};
+        use crate::{graphics::TypedFormat, shaders::dxbc::STORAGE_TEXTURE_METADATA};
 
-        // Leave the other storage bindings available for raster, geometry, and query state.
-        let views_per_bank = self.atomic_storage_binding_size / D3D11_MIN_ATOMIC_RESOURCE_BYTES;
         self.supports_d3d11_resource_limits()
-            && views_per_bank * 3 >= UAV_SLOTS as u64
+            && self.limits.max_bindings_per_bind_group > STORAGE_TEXTURE_METADATA
+            && uav_budget::fits_all_stages(
+                self.atomic_storage_binding_size,
+                self.limits.max_storage_buffers_per_shader_stage,
+            )
             && [
                 TypedFormat::R32Uint,
                 TypedFormat::R32Sint,

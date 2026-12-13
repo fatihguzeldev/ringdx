@@ -24,4 +24,5 @@ mod webgpu {
     #[path = "programmable/rebase.rs"]
     mod rebase;
     mod stream;
+    mod uav_budget;
 }

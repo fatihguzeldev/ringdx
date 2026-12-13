@@ -189,19 +189,7 @@ impl Pipeline {
         for c in shader.constant_buffers() {
             inputs.push(link.constant(c.slot, c.registers)?);
         }
-        for b in shader.storage_buffers() {
-            let array = if b.access == StorageAccess::ReadOnly {
-                registers.buffer_array(b.slot)
-            } else {
-                None
-            };
-            // One heap walk populates both synthetic bindings.
-            if array.is_none_or(|a| a.slot == b.slot) {
-                let mut input = link.buffer(b)?;
-                input.array = array;
-                inputs.push(input);
-            }
-        }
+        link.buffers(&mut inputs, shader.storage_buffers())?;
         for t in shader.storage_textures() {
             inputs.push(link.input(File::Uav, t.slot, 0)?);
         }
@@ -254,17 +242,13 @@ impl Pipeline {
                 for c in producer.constants {
                     inputs.push(link.constant(c.slot, c.registers)?);
                 }
-                for b in producer.buffers {
-                    inputs.push(link.buffer(b)?);
-                }
+                link.buffers(&mut inputs, producer.buffers)?;
                 (producer.textures, producer.samplers)
             } else if let Some(constant) = stage.graphics() {
                 for c in shader.constants.iter().filter(|c| c.stage == constant) {
                     inputs.push(link.constant(c.slot, c.registers)?);
                 }
-                for b in &shader.buffer_srvs[index] {
-                    inputs.push(link.buffer(b)?);
-                }
+                link.buffers(&mut inputs, &shader.buffer_srvs[index])?;
                 (shader.textures(), shader.samplers())
             } else {
                 continue;
@@ -365,6 +349,22 @@ impl Link<'_> {
             slot,
             registers.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?,
         )
+    }
+    fn buffers(&self, inputs: &mut Vec<Input>, buffers: &[dxbc::StorageUse]) -> Result<()> {
+        for b in buffers {
+            let array = if b.access == StorageAccess::ReadOnly {
+                self.registers.buffer_array(b.slot)
+            } else {
+                None
+            };
+            // One heap walk populates both the metadata and payload slots.
+            if array.is_none_or(|a| a.slot == b.slot) {
+                let mut input = self.buffer(b)?;
+                input.array = array;
+                inputs.push(input);
+            }
+        }
+        Ok(())
     }
     fn buffer(&self, b: &dxbc::StorageUse) -> Result<Input> {
         let file = match b.access {

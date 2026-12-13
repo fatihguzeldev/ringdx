@@ -1,4 +1,4 @@
-//! Large compute SRV ranges use two ordinary structured SRVs. The first is
+//! Large linked SRV ranges use two ordinary structured SRVs. The first is
 //! an array of (first element, element count), the second is their payload.
 //! No generated instructions depend on the number of descriptors.
 use super::*;
@@ -65,7 +65,7 @@ impl Load<'_> {
             return Err(invalid());
         }
         let dst = &prefix[header..d];
-        if dst.len() != 2 || dst[0] & !0xf0 != WRITE || dst[0] & 0xf0 == 0 {
+        if dst.len() != 2 || !matches!(dst[0] & !0xf0, WRITE | 0x0010_2002) || dst[0] & 0xf0 == 0 {
             return Err(unsupported());
         }
         let token = self.resource[0];
@@ -136,7 +136,7 @@ impl Load<'_> {
                     op(
                         167,
                         &[&[
-                            WRITE | (16 << lane),
+                            (dst[0] & !0xf0) | (16 << lane),
                             dst[1],
                             X | (source << 4),
                             index,

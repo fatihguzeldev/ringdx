@@ -53,12 +53,7 @@ impl Usage {
         Ok(())
     }
 
-    pub(super) fn widths(
-        &self,
-        dynamic: &Dynamic,
-        link: &StageLink<'_>,
-        compute: bool,
-    ) -> [u32; 4] {
+    pub(super) fn widths(&self, dynamic: &Dynamic, link: &StageLink<'_>) -> [u32; 4] {
         let mut reserved = [0u32; 4];
         let mut tails = [0u32; 4];
         let mut occupied = link.shared.occupied;
@@ -103,8 +98,7 @@ impl Usage {
                     .range((file, id, 0)..=(file, id, u32::MAX))
                     .count();
                 reserved[i] = reserved[i].saturating_add(refs.max(1) as u32);
-            } else if compute
-                && buffer
+            } else if buffer
                 && matches!(binding, BindingRange::Root { .. })
                 && dynamic.pack_buffer(id, low, end)
             {

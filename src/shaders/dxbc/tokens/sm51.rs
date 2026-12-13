@@ -344,7 +344,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         cursor += length;
     }
     if let Some(usage) = usage {
-        dynamic.widths = usage.widths(&dynamic, link, words[0] >> 16 == 5);
+        dynamic.widths = usage.widths(&dynamic, link);
     }
     Ok(dynamic)
 }
@@ -438,8 +438,7 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
-                if words[0] >> 16 == 5
-                    && matches!(opcode, 161 | 162)
+                if matches!(opcode, 161 | 162)
                     && matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low

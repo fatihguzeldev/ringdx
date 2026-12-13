@@ -41,7 +41,7 @@ impl Process {
         list: &mut api::CommandList,
         a: Arguments<'_>,
     ) -> Result<()> {
-        use crate::graphics::modern::{ResolveMode, TextureAspect};
+        use crate::graphics::modern::ResolveMode;
         let mode = match a.u32(8) {
             0 => ResolveMode::Decompress,
             1 => ResolveMode::Min,
@@ -55,19 +55,7 @@ impl Process {
             else {
                 return Err(Error::INVALID_ARGUMENT);
             };
-            let count = t.subresource_count();
-            let aspect = if subresource >= count && t.format().has_stencil() {
-                TextureAspect::Stencil
-            } else if t.format().is_depth() {
-                TextureAspect::Depth
-            } else {
-                TextureAspect::Color
-            };
-            let index = if aspect == TextureAspect::Stencil {
-                subresource - count
-            } else {
-                subresource
-            };
+            let (index, aspect) = t.plane_index(subresource)?;
             let format = a.u32(7);
             if t.layout().dimension != 3
                 || format == 0

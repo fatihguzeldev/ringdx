@@ -7,13 +7,21 @@ use crate::{
     },
 };
 
+// A depth/stencil plane copy preserves every sample like DECOMPRESS,
+// but it requires COPY states and never permits an in-place operation.
+#[derive(Clone, Copy)]
+enum Operation {
+    Copy,
+    Resolve(ResolveMode),
+}
+
 pub(in crate::direct3d::d3d12) struct Resolve {
     source: Rc<Color>,
     dest: Rc<Color>,
     region: Rect,
     origin: [u32; 2],
     aspect: TextureAspect,
-    mode: ResolveMode,
+    operation: Operation,
 }
 
 impl CommandList {
@@ -26,9 +34,48 @@ impl CommandList {
         aspect: TextureAspect,
         mode: ResolveMode,
     ) {
+        self.record_region(
+            dest,
+            origin,
+            source,
+            region.unwrap_or_else(|| source.color.image.bounds()),
+            aspect,
+            Operation::Resolve(mode),
+        );
+    }
+
+    pub fn copy_depth_stencil_plane(
+        &mut self,
+        dest: &Texture,
+        origin: [u32; 2],
+        source: &Texture,
+        region: Rect,
+        aspect: TextureAspect,
+    ) {
+        self.record_region(dest, origin, source, region, aspect, Operation::Copy);
+    }
+
+    fn record_region(
+        &mut self,
+        dest: &Texture,
+        origin: [u32; 2],
+        source: &Texture,
+        region: Rect,
+        aspect: TextureAspect,
+        operation: Operation,
+    ) {
         self.record((|| {
-            if !self.direct_image(source)
-                || !self.direct_image(dest)
+            let permitted = match operation {
+                Operation::Resolve(_) => self.direct_image(source) && self.direct_image(dest),
+                Operation::Copy => {
+                    self.kind() != super::QueueType::Bundle
+                        && aspect != TextureAspect::Color
+                        && source.color.image.id() != dest.color.image.id()
+                        && self.device().same_device(source.dxgi_device())
+                        && self.device().same_device(dest.dxgi_device())
+                }
+            };
+            if !permitted
                 || source.layout().dimension != 3
                 || dest.layout().dimension != 3
                 || source.format().block_extent() != 1
@@ -39,10 +86,10 @@ impl CommandList {
             let resolve = Resolve {
                 source: source.color.clone(),
                 dest: dest.color.clone(),
-                region: region.unwrap_or_else(|| source.color.image.bounds()),
+                region,
                 origin,
                 aspect,
-                mode,
+                operation,
             };
             resolve.request().extent().ok_or(Error::INVALID_ARGUMENT)?;
             Ok(Command::ResolveRegion(resolve))
@@ -58,7 +105,10 @@ impl Resolve {
             region: self.region,
             origin: self.origin,
             aspect: self.aspect,
-            mode: self.mode,
+            mode: match self.operation {
+                Operation::Copy => ResolveMode::Decompress,
+                Operation::Resolve(mode) => mode,
+            },
         }
     }
 
@@ -68,7 +118,11 @@ impl Resolve {
         positions: Option<&SamplePositions>,
         predicated: bool,
     ) -> Result<()> {
-        states.access(&self.source.tracking, S::RESOLVE_SOURCE)?;
+        let (from, to) = match self.operation {
+            Operation::Copy => (S::COPY_SOURCE, S::COPY_DEST),
+            Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
+        };
+        states.access(&self.source.tracking, from)?;
         if self.aspect == TextureAspect::Depth {
             states.check_depth(&self.source, positions)?;
         }
@@ -77,9 +131,9 @@ impl Resolve {
         if self.source.image.id() == self.dest.image.id() {
             return Ok(());
         }
-        states.access(&self.dest.tracking, S::RESOLVE_DEST)?;
+        states.access(&self.dest.tracking, to)?;
         if self.aspect == TextureAspect::Depth {
-            let next = if self.mode == ResolveMode::Decompress {
+            let next = if self.request().mode == ResolveMode::Decompress {
                 positions
             } else {
                 None

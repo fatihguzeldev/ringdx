@@ -16,6 +16,25 @@ pub(crate) struct SampleRange {
 }
 
 impl Texture {
+    /// D3D12 numbers all depth subresources first, then the stencil plane.
+    pub(crate) fn plane_index(&self, index: u32) -> Result<(u32, TextureAspect)> {
+        let count = self.subresource_count();
+        if index < count {
+            Ok((
+                index,
+                if self.format().is_depth() {
+                    TextureAspect::Depth
+                } else {
+                    TextureAspect::Color
+                },
+            ))
+        } else if self.format().has_stencil() && index - count < count {
+            Ok((index - count, TextureAspect::Stencil))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        }
+    }
+
     pub(crate) fn aspect(&self, format: u32) -> Result<TextureAspect> {
         match (self.dxgi_format(), format) {
             (19, 21) | (39, 41) | (44, 46) | (53, 56) => Ok(TextureAspect::Depth),

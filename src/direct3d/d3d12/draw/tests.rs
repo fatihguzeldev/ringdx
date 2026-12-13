@@ -1081,3 +1081,36 @@ fn identical_depth_aliases_share_history_but_not_state() {
         .check_depth(&second.color, Some(&pattern))
         .unwrap();
 }
+
+#[test]
+fn partial_stencil_copy_ignores_depth_pattern_and_requires_copy_states() {
+    use modern::TextureAspect::{Depth, Stencil};
+    let (mut gpu, device, mut list) = setup();
+    let make = |state| {
+        device
+            .create_texture_2d([8, 8], PixelFormat::Z24S8, 4, 2, state)
+            .unwrap()
+    };
+    let source = make(S::COPY_SOURCE);
+    let dest = make(S::COPY_DEST);
+    let rect = Rect {
+        left: 1,
+        top: 2,
+        right: 4,
+        bottom: 4,
+    };
+    list.set_sample_positions(4, 1, &[[2, 3]; 4]);
+    list.copy_depth_stencil_plane(&dest, [2, 1], &source, rect, Stencil);
+    list.set_sample_positions(0, 0, &[]);
+    list.copy_depth_stencil_plane(&dest, [2, 1], &source, rect, Depth);
+    list.close().unwrap();
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.events, ["decompress", "decompress"]);
+    assert_eq!(dest.color.depth_positions.as_ref().unwrap().get(), None);
+    let (_, _, mut bad) = setup();
+    bad.copy_depth_stencil_plane(&dest, [2, 1], &source, rect, Depth);
+    assert_eq!(bad.close(), Err(Error::INVALID_ARGUMENT));
+}

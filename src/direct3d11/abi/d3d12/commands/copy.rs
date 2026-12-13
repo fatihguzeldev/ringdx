@@ -1,8 +1,8 @@
 use super::*;
-use crate::graphics::{BufferImageCopy, Rect};
+use crate::graphics::{BufferImageCopy, Rect, modern::TextureAspect};
 
 enum Location {
-    Texture(api::Texture, u32),
+    Texture(api::Texture, u32, TextureAspect),
     Linear {
         buffer: api::Buffer,
         offset: u32,
@@ -14,13 +14,13 @@ enum Location {
 impl Location {
     fn extent(&self) -> [u32; 3] {
         match self {
-            Self::Texture(t, i) => t.layout().extent(*i),
+            Self::Texture(t, i, _) => t.layout().extent(*i),
             Self::Linear { extent, .. } => *extent,
         }
     }
     fn format(&self) -> u32 {
         match self {
-            Self::Texture(t, _) => t.dxgi_format(),
+            Self::Texture(t, _, _) => t.dxgi_format(),
             Self::Linear { format, .. } => *format,
         }
     }
@@ -44,8 +44,9 @@ impl Process {
         let obj =
             self.explicit_object(h, memory::at_pointer(h, &desc, 0), Interface::Resource12)?;
         match (obj, memory::at_u32(&desc, width)) {
-            (Object::Texture(t), 0) if value(0) < t.subresource_count() => {
-                Ok(Location::Texture(t, value(0)))
+            (Object::Texture(t), 0) => {
+                let (index, aspect) = t.plane_index(value(0))?;
+                Ok(Location::Texture(t, index, aspect))
             }
             (Object::Buffer(buffer), 1) if value(4) == 0 => {
                 let (format, offset, pitch) = (value(8), value(0), value(24));
@@ -150,8 +151,27 @@ impl Process {
         }
         let to_image = matches!(dst, Location::Texture(..));
         match (dst, src) {
-            (Location::Texture(dst, di), Location::Texture(src, si)) => {
-                if (src.format().is_depth() || src.sample_count() != 1) && a[5] != 0 {
+            (Location::Texture(dst, di, to), Location::Texture(src, si, from)) => {
+                if from != to || src.sample_count() != dst.sample_count() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                if from != TextureAspect::Color
+                    && (src.format().has_stencil()
+                        || a[5] != 0
+                        || [x, y] != [0, 0]
+                        || sw != dw
+                        || sh != dh)
+                {
+                    list.copy_depth_stencil_plane(
+                        &dst.subresource(di)?,
+                        [x, y],
+                        &src.subresource(si)?,
+                        region,
+                        from,
+                    );
+                    return Ok(());
+                }
+                if src.sample_count() != 1 && a[5] != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 for i in 0..depth {
@@ -164,7 +184,7 @@ impl Process {
                 }
             }
             (
-                Location::Texture(texture, index),
+                Location::Texture(texture, index, TextureAspect::Color),
                 Location::Linear {
                     buffer,
                     offset,
@@ -181,7 +201,7 @@ impl Process {
                     extent,
                     ..
                 },
-                Location::Texture(texture, index),
+                Location::Texture(texture, index, TextureAspect::Color),
             ) => {
                 let ([bx, by, bz], image_z) = if to_image {
                     ([region.left, region.top, front], z)

@@ -13,7 +13,7 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
     let mut h = mapped_guest::Guest::new(&[], 1024);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(54)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
-    let (queue, result) = record_pass(renderer, &mut p, &mut h, split).await?;
+    let (queue, result, completion) = record_pass(renderer, &mut p, &mut h, split).await?;
     p.invoke(
         &mut h,
         renderer,
@@ -23,6 +23,18 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
     )
     .await
     .map_err(stage("execute render pass"))?;
+    if let Some(fence) = completion {
+        p.invoke(&mut h, renderer, fence, 9, &[PASS_COMPLETE, 0])
+            .await
+            .map_err(stage("wait for readback signal"))?;
+        if p.invoke(&mut h, renderer, fence, 8, &[])
+            .await
+            .map_err(js)?
+            != PASS_COMPLETE
+        {
+            return Err(js("D3D12 external signal lost high fence bits"));
+        }
+    }
     p.invoke(&mut h, renderer, result, 8, &[0, 0, 64])
         .await
         .map_err(stage("map render pass"))?;
@@ -47,12 +59,14 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
     Ok(())
 }
 
+const PASS_COMPLETE: u64 = 0x1234_5678_9abc_def0;
+
 async fn record_pass(
     renderer: &mut Renderer,
     p: &mut ringdx::direct3d11::abi::Process,
     h: &mut mapped_guest::Guest,
     split: bool,
-) -> Result<(u64, u64), JsValue> {
+) -> Result<(u64, u64, Option<u64>), JsValue> {
     use ringdx::direct3d11::abi::Interface;
     let device = h.host.pointer(64).map_err(js)?;
     macro_rules! call {
@@ -80,7 +94,7 @@ async fn record_pass(
     }
     let queue = create!(CommandQueue12, 8, 128);
     let allocator = create!(CommandAllocator12, 9, 0);
-    let list = create!(GraphicsCommandList12_7, 12, 0, 0, allocator, 0);
+    let list = create!(GraphicsCommandList12_11, 12, 0, 0, allocator, 0);
     h.host.words(160, &[3]);
     h.host
         .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1]);
@@ -131,7 +145,17 @@ async fn record_pass(
         h.host.words(464, &[u32::MAX, 4, 0x1000]);
         call!(list, 26, &[1, 448]);
     } else {
-        barrier!([0x40, 0x400, 8, 0x1000, 2, 10]);
+        // Complete the render-target layout transition at SignalBarrier.
+        // The matching wait names both old and new caches without redoing it.
+        let fence = create!(Fence12, 36, 0, 8);
+        h.host.words(704, &[0x40, 0, 8, 0x1000, 2, 10]);
+        call!(list, 87, &[1, 680, fence, PASS_COMPLETE]);
+        h.host
+            .words(704, &[0, 0x400, 8, 0x1000, u32::MAX, u32::MAX]);
+        h.host.memory[768..776].copy_from_slice(&fence.to_le_bytes());
+        h.host.memory[776..784].copy_from_slice(&PASS_COMPLETE.to_le_bytes());
+        call!(list, 86, &[1, 680, 1, 768, 776]);
+        call!(fence, 2, &[]);
     }
 
     call!(device, 20, &[source, 0, rtv]);
@@ -161,8 +185,17 @@ async fn record_pass(
         barrier!([0x200, 0x200, 0xc00, 0x800, 0, 7]);
         record_buffer_self_copy(renderer, p, h, device, list, result).await?;
     }
+    let completion = if split {
+        None
+    } else {
+        let fence = create!(Fence12, 36, 0, 24);
+        h.host.words(680, &[0, 1, 704, 0]);
+        h.host.words(704, &[0x200, 0, 0x400, 0x4000_0000]);
+        call!(list, 87, &[1, 680, fence, PASS_COMPLETE]);
+        Some(fence)
+    };
     call!(list, 9, &[]);
-    Ok((queue, result))
+    Ok((queue, result, completion))
 }
 
 // The texture copy put a center pixel in the top-left corner. Copy its bytes

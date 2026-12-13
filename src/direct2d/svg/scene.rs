@@ -26,7 +26,15 @@ impl SvgDocument {
         context: Option<&SvgGlyphStyle>,
         palette: &[Color],
     ) -> Result<(CommandList, usize)> {
-        let root = &self.elements[0];
+        let Some(index) = self.root else {
+            if glyph.is_some() {
+                return Err(INVALID);
+            }
+            let empty = self.device.create_command_list();
+            empty.close()?;
+            return Ok((empty, 0));
+        };
+        let root = &self.elements[index];
         let (viewport, base) = root.viewbox(self.viewport)?;
         let mut scene = Scene {
             doc: self,
@@ -53,7 +61,7 @@ impl SvgDocument {
             ))?;
             None
         };
-        scene.visit(0, base, Style::default(), selected)?;
+        scene.visit(index, base, Style::default(), selected)?;
         if glyph.is_none() {
             scene.commands.record(Command::PopClip)?
         }

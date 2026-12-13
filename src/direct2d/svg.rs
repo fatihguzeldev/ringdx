@@ -6,6 +6,7 @@ mod glyph;
 pub use glyph::SvgGlyphStyle;
 mod paint;
 mod scene;
+mod tree;
 use scene::Scene;
 use std::{collections::HashMap, io::Read};
 
@@ -16,7 +17,10 @@ const INVALID: Error = Error::INVALID_ARGUMENT;
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
+#[derive(Default)]
 struct Element {
+    parent: Option<usize>,
+    text: String,
     name: String,
     attrs: Vec<(String, String)>,
     children: Vec<usize>,
@@ -46,6 +50,7 @@ impl Element {
             .map(|(k, v)| k.len() + v.len() + 4)
             .sum::<usize>()
             + self.name.len() * 2
+            + self.text.len()
             + 5
     }
 }
@@ -53,6 +58,7 @@ impl Element {
 pub struct SvgDocument {
     device: Device,
     viewport: Point,
+    root: Option<usize>,
     elements: Vec<Element>,
     ids: HashMap<String, usize>,
     bytes: usize,
@@ -79,7 +85,11 @@ fn document_bytes(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
 
 impl Device {
     pub fn create_svg_document(&self, bytes: &[u8], viewport: Point) -> Result<SvgDocument> {
+        self.parse_svg(bytes, viewport, false)
+    }
+    fn parse_svg(&self, bytes: &[u8], viewport: Point, fragment: bool) -> Result<SvgDocument> {
         let mut doc = SvgDocument {
+            root: Some(0),
             device: self.clone(),
             viewport,
             elements: vec![],
@@ -112,12 +122,13 @@ impl Device {
         )
         .map_err(|_| INVALID)?;
         let root = tree.root_element();
-        if root.tag_name().name() != "svg"
+        if (!fragment && root.tag_name().name() != "svg")
+            || !tree::valid_tag(root.tag_name().name())
             || !matches!(root.tag_name().namespace(), Some(SVG) | None)
         {
             return Err(INVALID);
         }
-        doc.append(root, 0)?;
+        doc.append(root, None, 0)?;
         Ok(doc)
     }
 }
@@ -133,20 +144,38 @@ fn valid_attribute(name: &str, value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         && (name != "href" || value.starts_with('#'))
         && (name != "style" || value.len() <= 4096)
-        && !value
-            .chars()
-            .any(|v| v.is_control() && !matches!(v, '\n' | '\r' | '\t'))
+        && xml_text(value)
+}
+fn xml_text(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|v| v.is_control() && !matches!(v, '\n' | '\r' | '\t'))
 }
 
 impl SvgDocument {
-    fn append(&mut self, node: roxmltree::Node<'_, '_>, depth: usize) -> Result<usize> {
+    fn add(&mut self, element: Element) -> Result<usize> {
+        let bytes = self.bytes + element.weight();
+        let index = self.elements.len();
+        if index >= MAX_NODES || bytes > MAX_BYTES {
+            return Err(INVALID);
+        }
+        self.bytes = bytes;
+        self.elements.push(element);
+        Ok(index)
+    }
+    fn append(
+        &mut self,
+        node: roxmltree::Node<'_, '_>,
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<usize> {
         if depth >= MAX_DEPTH || node.attributes().len() > 128 {
             return Err(INVALID);
         }
         let mut element = Element {
             name: node.tag_name().name().to_owned(),
-            attrs: Vec::new(),
-            children: Vec::new(),
+            parent,
+            ..Element::default()
         };
         for a in node.attributes() {
             let attribute = a.name();
@@ -166,22 +195,27 @@ impl SvgDocument {
         {
             return Err(INVALID);
         }
-        self.bytes += element.weight();
-        if self.bytes > MAX_BYTES {
-            return Err(INVALID);
-        }
-        self.elements.push(element);
-        for child in node
-            .children()
-            .filter(|n| n.is_element() && matches!(n.tag_name().namespace(), None | Some(SVG)))
-        {
-            if matches!(
-                child.tag_name().name(),
-                "script" | "animate" | "set" | "foreignObject" | "style"
-            ) {
+        self.add(element)?;
+        for child in node.children() {
+            let child = if child.is_element()
+                && matches!(child.tag_name().namespace(), None | Some(SVG))
+                && tree::valid_tag(child.tag_name().name())
+            {
+                self.append(child, Some(index), depth + 1)?
+            } else if child.is_text()
+                && matches!(node.tag_name().name(), "title" | "desc" | "text" | "tspan")
+            {
+                if depth + 1 >= MAX_DEPTH {
+                    return Err(INVALID);
+                }
+                self.add(Element {
+                    text: child.text().unwrap_or_default().into(),
+                    parent: Some(index),
+                    ..Element::default()
+                })?
+            } else {
                 continue;
-            }
-            let child = self.append(child, depth + 1)?;
+            };
             self.elements[index].children.push(child);
         }
         Ok(index)
@@ -213,14 +247,18 @@ impl SvgDocument {
         if value.len() > MAX_BYTES || !valid_attribute(name, value) {
             return Err(INVALID);
         }
+        let attached = self.attached(index);
         let element = self.elements.get_mut(index).ok_or(INVALID)?;
+        if element.name.is_empty() {
+            return Err(INVALID);
+        }
         let pos = element.attrs.iter().position(|(n, _)| n == name);
         let bytes = self.bytes + value.len() + name.len() + 4
             - pos.map_or(0, |i| name.len() + element.attrs[i].1.len() + 4);
         if bytes > MAX_BYTES || (pos.is_none() && element.attrs.len() >= 128) {
             return Err(INVALID);
         }
-        if name == "id" {
+        if name == "id" && attached {
             if self
                 .ids
                 .get(value.trim())
@@ -242,30 +280,32 @@ impl SvgDocument {
         Ok(())
     }
     pub fn serialize(&self) -> String {
-        let mut xml = String::with_capacity(self.bytes);
-        self.serialize_element(&mut xml, 0);
-        xml
+        self.root
+            .and_then(|i| self.serialize_subtree(i).ok())
+            .unwrap_or_default()
     }
-    fn serialize_element(&self, output: &mut String, index: usize) {
+    pub fn serialize_subtree(&self, index: usize) -> Result<String> {
+        self.elements.get(index).ok_or(INVALID)?;
+        let mut xml = String::new();
+        self.serialize_element(&mut xml, index, true);
+        Ok(xml)
+    }
+    fn serialize_element(&self, output: &mut String, index: usize, root: bool) {
         let element = &self.elements[index];
+        if element.name.is_empty() {
+            escape(output, &element.text);
+            return;
+        }
         output.push('<');
         output.push_str(&element.name);
-        if index == 0 {
+        if root {
             output.push_str(" xmlns=\"http://www.w3.org/2000/svg\"")
         }
         for (name, value) in &element.attrs {
             output.push(' ');
             output.push_str(name);
             output.push_str("=\"");
-            for c in value.chars() {
-                match c {
-                    '<' => output.push_str("&lt;"),
-                    '>' => output.push_str("&gt;"),
-                    '&' => output.push_str("&amp;"),
-                    '"' => output.push_str("&quot;"),
-                    _ => output.push(c),
-                }
-            }
+            escape(output, value);
             output.push('"');
         }
         if element.children.is_empty() {
@@ -274,11 +314,23 @@ impl SvgDocument {
         }
         output.push('>');
         for &child in &element.children {
-            self.serialize_element(output, child);
+            self.serialize_element(output, child, false);
         }
         output.push_str("</");
         output.push_str(&element.name);
         output.push('>');
+    }
+}
+
+fn escape(output: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '&' => output.push_str("&amp;"),
+            '"' => output.push_str("&quot;"),
+            _ => output.push(c),
+        }
     }
 }
 

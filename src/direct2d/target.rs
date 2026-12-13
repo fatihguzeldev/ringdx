@@ -1,5 +1,6 @@
 mod commands;
 pub use commands::{Command, CommandList, CommandSink, StreamError};
+mod gradient;
 mod layer;
 mod opacity;
 use super::{

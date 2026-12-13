@@ -3,6 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 pub mod geometry;
+pub mod gradient_mesh;
 mod matrix;
 pub use matrix::{Matrix, Point, Rect};
 

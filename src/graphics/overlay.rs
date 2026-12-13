@@ -5,6 +5,9 @@ use std::ops::Range;
 mod filter;
 pub use filter::{Curve, Filter, FilterPass};
 
+/// For colored triangles (params.z = -1), rect and inverse.xy hold screen
+/// points A, B and C. offset_radii, color and source hold their straight
+/// RGBA values. params.w packs two bits per AB, BC and CA edge.
 #[repr(C)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
 #[derive(Clone, Copy, Debug, Default)]

@@ -22,6 +22,7 @@ pub enum Command {
     Fill(Rect, Point, Brush),
     Geometry(geometry::Geometry, Brush),
     Mesh(geometry::DeviceMesh, Brush),
+    GradientMesh(gradient_mesh::GradientMesh),
     Ink(ink::Ink, Brush, Option<ink::InkStyle>),
     Sprites(sprites::SpriteBatch, u32, u32, Bitmap, Interpolation, bool),
     OpacityGeometry(geometry::Geometry, Brush, Brush),
@@ -52,6 +53,7 @@ impl Command {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
             }
+            Self::GradientMesh(mesh) => device.validate(mesh.device())?,
             Self::Sprites(batch, start, count, bitmap, ..) => {
                 device.validate(batch.device())?;
                 device.validate(bitmap.device())?;
@@ -247,7 +249,7 @@ impl CommandList {
         for (index, command) in packets.commands.iter().enumerate() {
             let required = match command {
                 Command::Sprites(..) => 3,
-                Command::Ink(..) => 2,
+                Command::Ink(..) | Command::GradientMesh(..) => 2,
                 Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add) => 1,
                 _ => 0,
             };
@@ -412,6 +414,7 @@ impl RenderTarget {
                 Command::Sprites(batch, start, count, bitmap, filter, clamp) => {
                     self.draw_sprite_batch(batch, *start, *count, bitmap, *filter, *clamp)
                 }
+                Command::GradientMesh(mesh) => self.draw_gradient_mesh(mesh),
                 Command::Ink(ink, b, style) => self.draw_ink(ink, b, style.as_ref()),
                 Command::OpacityGeometry(g, b, opacity) => {
                     self.fill_geometry_with_opacity(g, b, opacity)

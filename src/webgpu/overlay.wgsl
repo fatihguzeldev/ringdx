@@ -102,6 +102,38 @@ fn sample_stops(t:f32, dim:vec2u, paint:u32) -> vec4f {
     return clamp(value,vec4f(0),vec4f(1));
 }
 
+// Evaluate a shared edge from the same endpoint in both triangles. Negate
+// only the final value and admit a point exactly on the edge just once.
+fn edge(a: vec2f, b: vec2f, p: vec2f, mode: u32) -> vec2f {
+    let forward = a.y > b.y || (a.y == b.y && a.x < b.x);
+    let ab = select(a-b, b-a, forward);
+    let ap = p-select(b,a,forward);
+    let cross = ab.x*ap.y - ab.y*ap.x;
+    let d = select(-cross, cross, forward);
+    if mode == 0u {
+        return vec2f(d, select(0.,1., d>0 || (d==0 && forward)));
+    }
+    let coverage = clamp(0.5+d/length(ab),0.,1.);
+    return vec2f(d, select(coverage, ceil(coverage), mode==2u));
+}
+
+fn triangle(q: Quad, p: vec2f) -> vec4f {
+    let a=q.rect.xy;
+    let b=q.rect.zw;
+    let c=q.inverse.xy;
+    let modes=u32(q.params.w);
+    let ab=edge(a,b,p,modes & 3u);
+    let bc=edge(b,c,p,(modes >> 2u) & 3u);
+    let ca=edge(c,a,p,(modes >> 4u) & 3u);
+    let coverage=area(p,q.clip)*ab.y*bc.y*ca.y;
+    if coverage<=0 { discard; }
+    // Clamp samples in the antialiased fringe to the boundary colors.
+    let w=max(vec3f(bc.x,ca.x,ab.x),vec3f(0));
+    let color=(q.offset_radii*w.x + q.color*w.y + q.source*w.z)/(w.x+w.y+w.z);
+    let alpha=clamp(color.a,0.,1.);
+    return vec4f(color.rgb*alpha,alpha)*coverage;
+}
+
 fn shade(in: Vertex) -> vec4f {
     let q = quads[in.index];
     let p = in.pos.xy;
@@ -116,6 +148,7 @@ fn shade(in: Vertex) -> vec4f {
     let rounded = all(r>vec2f(0));
     let d = select(max(delta.x,delta.y), length(max(delta+r,vec2f(0))/max(r,vec2f(1e-20)))-1, rounded);
     let band = max(fwidth(d),1e-10);
+    if q.params.z < 0 { return triangle(q,p); }
     var coverage = area(p,q.clip);
     if q.params.w==0 {
         if d>0 || any(local>=q.rect.zw) || any(p<q.clip.xy) || any(p>=q.clip.zw) { discard; }

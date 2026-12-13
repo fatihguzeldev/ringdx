@@ -75,3 +75,76 @@ fn malformed_streams_cannot_publish_a_pipeline_or_touch_nested_pointers() {
         }
     }
 }
+
+#[test]
+fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
+    const MESH: &[u8] = include_bytes!("../../../tests/support/dxil/triangle.ms.dxil");
+    const PIXEL: &[u8] = include_bytes!("../../../tests/support/dxil/tint.ps.dxil");
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        h.memory.resize(8192, 0);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        let root_iid = h.store(96, &Interface::RootSignature12.iid());
+        let pso_iid = h.store(112, &Interface::PipelineState12.iid());
+        let allocator_iid = h.store(128, &Interface::CommandAllocator12.iid());
+        let list_iid = h.store(144, &Interface::GraphicsCommandList12_6.iid());
+        let code = h.store(
+            192,
+            &[
+                u32::from_le_bytes(*b"DXBC"),
+                0,
+                0,
+                0,
+                0,
+                1,
+                68,
+                1,
+                36,
+                u32::from_le_bytes(*b"RTS0"),
+                24,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+        );
+        let mesh = h.store(1024, MESH);
+        let pixel = h.store(4096, PIXEL);
+        p.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let original = memory::pointer(&h, out).unwrap();
+        let device = device2(&mut h, &mut p, &mut Backend, original);
+        macro_rules! create {
+            ($slot:expr,$args:expr) => {{
+                ready(p.invoke(&mut h, &mut Backend, device, $slot, $args)).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let root = create!(16, &[0, code, 68, root_iid, out]);
+        let desc = store(
+            &mut h,
+            &[
+                (0, &[root]),
+                (25, &[mesh, MESH.len() as u64]),
+                (2, &[pixel, PIXEL.len() as u64]),
+                (15, &[28, 0, 0, 0, 0, 0, 0, 0, 1]),
+            ],
+        );
+        let pipeline = create!(47, &[desc, pso_iid, out]);
+        let allocator = create!(9, &[0, allocator_iid, out]);
+        let list = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
+        ready(p.invoke(&mut h, &mut Backend, list, 30, &[root])).unwrap();
+        let dispatch = frame(&mut h, 512, &[list, 2, 1, 1], None);
+        let done = ready(p.invoke_frame(&mut h, &mut Backend, 79, dispatch)).unwrap();
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 16 } else { 0 }
+        );
+        ready(p.invoke(&mut h, &mut Backend, list, 9, &[])).unwrap();
+    }
+}

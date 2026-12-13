@@ -232,7 +232,42 @@ impl Process {
                 }
                 self.compute_descriptor12(h, device, a, &desc)
             }
-            MS => Err(Error::UNSUPPORTED),
+            MS => {
+                let output = graphics::Layout::new(width).output(h, &stream.graphics(width)?)?;
+                let shader = |tag: usize| {
+                    let Some(raw) = stream.0[tag] else {
+                        return Ok(Vec::new());
+                    };
+                    let length = memory::at_pointer(h, raw, width);
+                    if length == 0 {
+                        return Ok(Vec::new());
+                    }
+                    pipeline::bytecode(h, memory::at_pointer(h, raw, 0), length)
+                };
+                let ms = shader(MS)?;
+                let amplification = shader(AS)?;
+                let pixel = shader(2)?;
+                let ptr = stream.0[0].map_or(0, |data| memory::at_pointer(h, data, 0));
+                let root = if ptr == 0 {
+                    api::root::Signature::parse(&device, &ms)?
+                } else {
+                    self.root12(h, &device, ptr)?
+                };
+                let pipeline = api::root::Pipeline::link_mesh(
+                    &device,
+                    root,
+                    &amplification,
+                    &ms,
+                    &pixel,
+                    output,
+                )?;
+                self.publish12(
+                    h,
+                    a[1],
+                    a[2],
+                    Object::Pipeline(Child::new(device, pipeline)),
+                )
+            }
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }

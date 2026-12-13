@@ -168,7 +168,7 @@ impl Process {
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
         let Recording { list, state } = &mut *recording;
-        if matches!(slot, 12..=14)
+        if matches!(slot, 12..=14 | 79)
             && let Err(error) = state.bind(list, slot != 14)
         {
             list.defer_error(error);
@@ -194,6 +194,7 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
+            79 => list.dispatch_mesh([a.u32(0), a.u32(1), a.u32(2)]),
             15 => list.copy_buffer_region(
                 &self.buffer12(h, a[0])?,
                 narrow(a[1])?,

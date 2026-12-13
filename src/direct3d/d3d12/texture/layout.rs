@@ -115,10 +115,15 @@ impl Layout {
     pub fn footprints(self, first: u32, count: u32, base: u64) -> Option<(Vec<Footprint>, u64)> {
         let shape = self.normalized()?;
         let end = first.checked_add(count)?;
-        if end > shape.count() {
+        // D24S8 and D32S8 place each depth plane before all stencil planes.
+        // Both use 512-byte row pitch alignment, even for the R8 stencil rows.
+        let planar = matches!(shape.format, 19 | 20 | 44 | 45);
+        let per_plane = shape.count();
+        let planes = if planar { 2 } else { 1 };
+        if end > per_plane * planes {
             return None;
         }
-        let format = shape.format;
+        let format = if planar { 39 } else { shape.format };
         let pixel = if shape.dimension == 1 {
             None
         } else {
@@ -137,11 +142,18 @@ impl Layout {
             let width = w.next_multiple_of(block);
             let height = h.next_multiple_of(block_height);
             let rows = height / block_height;
-            let row_size = match pixel {
-                Some(pixel) => pixel.row_bytes(width)?,
-                None => width,
+            let (format, row_size) = if index >= per_plane {
+                (60, width)
+            } else {
+                (
+                    format,
+                    match pixel {
+                        Some(pixel) => pixel.row_bytes(width)?,
+                        None => width,
+                    },
+                )
             };
-            let row_pitch = row_size.checked_next_multiple_of(256)?;
+            let row_pitch = row_size.checked_next_multiple_of(256 * planes)?;
             total = total.checked_next_multiple_of(512)?;
             layouts.push(Footprint {
                 offset: base.checked_add(total)?,

@@ -145,3 +145,43 @@ fn copyable_footprints_keep_64_bit_offsets_and_exclude_final_padding() {
         assert_eq!(memory::read::<88>(&h, layouts).unwrap(), bytes[..88]);
     }
 }
+
+#[test]
+fn depth_stencil_footprints_cross_the_last_depth_mip_into_the_first_stencil_layer() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let desc = h.store(128, &[0; 64]);
+        let layout = h.base + 256;
+        for (off, n) in [(0, 3u32), (16, 5), (24, 3), (28, 0x20002), (36, 1), (48, 2)] {
+            h.store(128 + off, &n.to_le_bytes());
+        }
+        for (slot, format) in [(38, 19u32), (72, 20), (38, 44), (72, 45)] {
+            h.store(160, &format.to_le_bytes());
+            let args = [
+                desc,
+                3,
+                2,
+                1024,
+                layout,
+                layout + 64,
+                layout + 72,
+                layout + 88,
+            ];
+            ready(process.invoke(&mut h, &mut Backend, dev, slot, &args)).unwrap();
+            let bytes = memory::read::<96>(&h, layout).unwrap();
+            let wide = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+            let plane = |base: usize| [8, 12, 16, 20, 24].map(|i| memory::at_u32(&bytes, base + i));
+            assert_eq!(plane(0), [39, 2, 1, 1, 512]);
+            assert_eq!(plane(32), [60, 5, 3, 1, 512]);
+            assert_eq!(
+                [wide(0), wide(32), wide(72), wide(80), wide(88)],
+                [1024, 1536, 8, 5, 1541]
+            );
+            assert_eq!(wide(64), 1 + (3 << 32));
+        }
+    }
+}

@@ -236,8 +236,13 @@ impl Values {
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
-                // Internal unnamed_addr constant in address space zero.
-                (8, 7, &[array, 3, init, 3, 0..=3, 0, 0, 0, 1, 0, 0, 0]) => {
+                // Internal constants in address space zero, with optional unnamed_addr.
+                (
+                    8,
+                    7,
+                    &[array, 3, init, 3, 0..=3, 0]
+                    | &[array, 3, init, 3, 0..=3, 0, 0, 0, 1, 0, 0, 0],
+                ) => {
                     let &(element, len) = arrays.get(&array).ok_or_else(bad)?;
                     if types[array as usize].0 != 11
                         || !matches!(
@@ -327,6 +332,10 @@ impl Values {
                         .get(usize::try_from(*t).map_err(|_| bad())?)
                         .ok_or_else(bad)?
                 }
+                (11, 2, []) if ty.0 == 11 && r.function.is_none() => {
+                    literals.fill(values.len(), constant_type, None, r.offset)?;
+                    values.push(Value::Other);
+                }
                 (11, 2, []) if ty == (7, 1) => values.push(Value::Boolean(false)),
                 (11, 2, []) if ty == (7, 64) => values.push(Value::Int64(0)),
                 (11, 2, []) => values.push(Value::Constant(0, ty.0 == 3)),
@@ -354,42 +363,59 @@ impl Values {
                     u32::try_from(*bits).map_err(|_| bad())?,
                     true,
                 )),
-                (11, 12 | 20, &[array, ptr, base, zty, zero, ity, index]) if ty.0 == 8 => {
+                // DXC also uses an immutable zero-initialized array for
+                // control-flow hints. Check GEP types and bounds in both spaces.
+                (11, 12 | 20, &[array, ptr, base, zty, zero, ity, index])
+                    if matches!(ty.0, 8 | 0x10008) =>
+                {
                     let get = |id| values.get(usize::try_from(id).ok()?).copied();
                     let lookup = |id| types.get(usize::try_from(id).ok()?).copied();
-                    let Some(Value::Shared {
-                        slot,
-                        address: Address::Array,
-                        element,
-                    }) = get(base)
-                    else {
-                        return Err(bad());
-                    };
                     let Some(Value::Constant(index, false)) = get(index) else {
                         return Err(bad());
                     };
                     let (declared, len) = arrays.get(&array).copied().ok_or_else(bad)?;
-                    if declared != element
-                        || ty.1 != element
-                        || lookup(ptr) != Some((8, array))
+                    if ty.1 != declared
+                        || lookup(ptr) != Some((ty.0, array))
                         || lookup(zty) != Some((7, 32))
                         || lookup(ity) != Some((7, 32))
                         || !matches!(get(zero), Some(Value::Constant(0, false)))
-                        || shared[slot as usize - 1].0 != array
                         || index >= len
                     {
                         return Err(bad());
                     }
-                    let stride = if lookup(element) == Some((7, 64)) {
-                        8
-                    } else {
-                        4
+                    let pointer = match (ty.0, get(base)) {
+                        (
+                            0x10008,
+                            Some(Value::Literal {
+                                id,
+                                address: Address::Array,
+                            }),
+                        ) if literals.table(id).ty == array => Value::Literal {
+                            id,
+                            address: Address::Fixed(index),
+                        },
+                        (
+                            8,
+                            Some(Value::Shared {
+                                slot,
+                                address: Address::Array,
+                                element,
+                            }),
+                        ) if declared == element && shared[slot as usize - 1].0 == array => {
+                            let stride = if lookup(element) == Some((7, 64)) {
+                                8
+                            } else {
+                                4
+                            };
+                            Value::Shared {
+                                slot,
+                                address: Address::Fixed(index * stride),
+                                element,
+                            }
+                        }
+                        _ => return Err(bad()),
                     };
-                    values.push(Value::Shared {
-                        slot,
-                        address: Address::Fixed(index * stride),
-                        element,
-                    });
+                    values.push(pointer);
                 }
                 (11, _, _) => values.push(Value::Other),
                 // extractvalue #4 consumes the residency status from one

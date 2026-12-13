@@ -55,15 +55,26 @@ impl Literals {
     }
 
     pub(super) fn initialize(&mut self, id: usize, ty: u64, data: &[u64], at: usize) -> Result<()> {
+        self.fill(id, ty, Some(data), at)
+    }
+
+    pub(super) fn fill(
+        &mut self,
+        id: usize,
+        ty: u64,
+        data: Option<&[u64]>,
+        at: usize,
+    ) -> Result<()> {
         let Some(table) = self.globals.get_mut(&id) else {
             return Ok(());
         };
-        if ty != table.ty || data.len() != table.len as usize {
+        let len = table.len as usize;
+        if ty != table.ty || data.is_some_and(|d| d.len() != len) {
             return Err(invalid(at));
         }
         let lane = (0..4).min_by_key(|&i| self.heights[i]).unwrap();
         let base = self.heights[lane];
-        let end = base + data.len();
+        let end = base + len;
         if end > MAX_IMMEDIATE_CONSTANTS {
             return Err(ShaderError::unsupported(
                 at,
@@ -71,8 +82,11 @@ impl Literals {
             ));
         }
         self.rows.resize(self.rows.len().max(end), [0; 4]);
-        for (row, &value) in self.rows[base..end].iter_mut().zip(data) {
-            row[lane] = u32::try_from(value).map_err(|_| invalid(at))?;
+        // Newly reserved words have not been used in this column.
+        if let Some(data) = data {
+            for (row, &value) in self.rows[base..end].iter_mut().zip(data) {
+                row[lane] = u32::try_from(value).map_err(|_| invalid(at))?;
+            }
         }
         self.initialized += 1;
         self.heights[lane] = end;
@@ -123,6 +137,18 @@ mod tests {
             [[0, 1, 2, 3], [10, 11, 12, 13], [4, 0, 0, 0], [14, 0, 0, 0]]
         );
         assert_eq!(literals.table(4).base, 2);
+    }
+
+    #[test]
+    fn zero_initializer_preserves_other_columns() {
+        let mut literals = Literals::default();
+        literals.declare(6, 1, 1, 0).unwrap();
+        literals.declare(7, 2, 2, 0).unwrap();
+        literals.initialize(0, 6, &[42], 0).unwrap();
+        assert!(literals.fill(1, 6, None, 0).is_err());
+        literals.fill(1, 7, None, 0).unwrap();
+        assert!(literals.complete());
+        assert_eq!(literals.rows, [[42, 0, 0, 0], [0; 4]]);
     }
 
     #[test]

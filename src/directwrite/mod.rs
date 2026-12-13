@@ -70,6 +70,25 @@ pub struct Glyph {
     pub offset: GlyphOffset,
 }
 
+impl Glyph {
+    fn origin(self, x: &mut f32, y: f32, rtl: bool) -> Result<[f32; 2]> {
+        if rtl {
+            *x -= self.advance;
+        }
+        let dx = self.offset.advance_offset;
+        let gx = *x + if rtl { -dx } else { dx };
+        if !rtl {
+            *x += self.advance;
+        }
+        let gy = y - self.offset.ascender_offset;
+        if [gx, gy, *x].into_iter().all(f32::is_finite) {
+            Ok([gx, gy])
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        }
+    }
+}
+
 /// Glyphs are in reading order. Odd bidi levels advance from the right.
 #[derive(Clone, Debug)]
 pub struct GlyphRun {

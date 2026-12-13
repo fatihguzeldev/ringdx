@@ -127,12 +127,23 @@ pub struct ColorGlyphRun {
     pub palette_index: u16,
     pub color: Option<[f32; 4]>,
     pub position: usize,
+    pub image_format: u32,
 }
 
 impl GlyphRun {
     /// Enumerate visual layers in paint order. Monochrome glyphs in a mixed
     /// run keep their foreground paint, offsets and original baseline.
     pub fn color_runs(&self, origin: [f32; 2], palette: u32) -> Result<Vec<ColorGlyphRun>> {
+        self.color_runs_with_formats(origin, palette, 1 | 2 | 4, MeasuringMode::Natural)
+    }
+
+    pub fn color_runs_with_formats(
+        &self,
+        origin: [f32; 2],
+        palette: u32,
+        formats: u32,
+        mode: MeasuringMode,
+    ) -> Result<Vec<ColorGlyphRun>> {
         if !(self.em_size.is_finite() && self.em_size > 0.)
             || !origin.iter().all(|x| x.is_finite())
             || self.glyphs.iter().any(|g| {
@@ -144,19 +155,44 @@ impl GlyphRun {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let entries = self
-            .face
-            .palette_entries(palette, 0, self.face.palette_entry_count())?;
+        let entries = if self.face.palette_count() == 0 && palette == 0 {
+            &[][..]
+        } else {
+            self.face
+                .palette_entries(palette, 0, self.face.palette_entry_count())?
+        };
+        // An outline-only request must not produce a color enumerator.
+        let images = formats & 0xf8;
+        if images == 0 && formats & 4 == 0 {
+            return Err(Error::NO_COLOR);
+        }
+        let grid = mode.placement_scale()?;
         let mut baseline = origin;
         let mut runs = Vec::new();
         let mut found = false;
         for (position, &glyph) in self.glyphs.iter().enumerate() {
-            let layers = self.face.color_layers(glyph.id)?;
+            let layers = if formats & 4 == 0 {
+                &[][..]
+            } else {
+                self.face.color_layers(glyph.id)?
+            };
+            let image_format = if !layers.is_empty() {
+                4
+            } else if images != 0 {
+                let available = images & self.face.glyph_formats(glyph.id, 0, u32::MAX)?;
+                if available == 0 {
+                    self.face.outline_format()
+                } else {
+                    1 << available.trailing_zeros()
+                }
+            } else {
+                self.face.outline_format()
+            };
             let plain = [ColorLayer {
                 glyph: glyph.id,
                 palette_index: FOREGROUND,
             }];
-            found |= !layers.is_empty();
+            found |= image_format >= 4;
             let layers = if layers.is_empty() {
                 &plain[..]
             } else {
@@ -165,6 +201,7 @@ impl GlyphRun {
             if layers.len() > 65536 - runs.len() {
                 return Err(Error::OUT_OF_MEMORY);
             }
+            let aligned = [analysis::align(baseline[0], grid)?, baseline[1]];
             for layer in layers {
                 let color = if layer.palette_index == FOREGROUND {
                     None
@@ -183,10 +220,11 @@ impl GlyphRun {
                 };
                 runs.push(ColorGlyphRun {
                     run,
-                    baseline,
+                    baseline: aligned,
                     palette_index: layer.palette_index,
                     color,
                     position,
+                    image_format,
                 });
             }
             baseline[0] += if self.bidi_level & 1 == 0 {
@@ -194,6 +232,9 @@ impl GlyphRun {
             } else {
                 -glyph.advance
             };
+            if !baseline[0].is_finite() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
         }
         if !found {
             return Err(Error::NO_COLOR);

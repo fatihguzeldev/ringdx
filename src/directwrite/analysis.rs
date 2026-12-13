@@ -27,7 +27,7 @@ pub enum MeasuringMode {
     },
 }
 impl MeasuringMode {
-    fn placement_scale(self) -> Result<Option<f32>> {
+    pub(super) fn placement_scale(self) -> Result<Option<f32>> {
         let (pixels_per_dip, [xx, xy, yx, yy]) = match self {
             Self::Natural => return Ok(None),
             Self::GdiClassic {
@@ -48,6 +48,31 @@ impl MeasuringMode {
         } else {
             scale
         }))
+    }
+}
+
+pub(super) fn align(value: f32, grid: Option<f32>) -> Result<f32> {
+    let value = grid.map_or(value, |s| (value * s).round() / s);
+    if !value.is_finite() {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(value)
+}
+
+impl GlyphRun {
+    /// Return run-space positions. Device scale only affects grid alignment.
+    pub fn origins(&self, [mut x, y]: [f32; 2], mode: MeasuringMode) -> Result<Vec<[f32; 2]>> {
+        let grid = mode.placement_scale()?;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut origins = Vec::with_capacity(self.glyphs.len());
+        for &glyph in &self.glyphs {
+            let mut point = glyph.origin(&mut x, y, self.bidi_level & 1 != 0)?;
+            point[0] = align(point[0], grid)?;
+            origins.push(point);
+        }
+        Ok(origins)
     }
 }
 

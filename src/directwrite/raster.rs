@@ -249,20 +249,8 @@ impl GlyphRunAnalysis {
                 .map_err(|_| Error::FILE_FORMAT)?;
             pen.finish();
             let path = pen.path.build();
-            let offset = glyph.offset;
-            if rtl {
-                x -= glyph.advance;
-            }
-            let gx = (x + if rtl {
-                -offset.advance_offset
-            } else {
-                offset.advance_offset
-            }) * dpi;
-            let gy = (y - offset.ascender_offset) * dpi;
-            if !rtl {
-                x += glyph.advance;
-            }
-            if ![gx, gy, x].into_iter().all(f32::is_finite) {
+            let [gx, gy] = glyph.origin(&mut x, y, rtl)?.map(|v| v * dpi);
+            if !gx.is_finite() || !gy.is_finite() {
                 return Err(Error::INVALID_ARGUMENT);
             }
             tess.tessellate_path(

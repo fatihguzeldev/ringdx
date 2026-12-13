@@ -8,7 +8,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
     const BYTES: u32 = 96 + 9 * 24;
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], BYTES as usize);
+    // One constant-red BC4 block for the +X face of the first cube.
+    let mut h = mapped_guest::Guest::new(&[64, 0, 0, 0, 0, 0, 0, 0], BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -280,15 +281,20 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         );
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
             let oversized = shape == 8 && red == 0.5;
-            if shape == 6 && red == 0.5 {
-                // Equal-size cubes still need individual format selection.
-                h.host.words(448, &[87]);
-                h.host.words(744, &[87]);
+            let compressed = shape == 6 && red == 0.25;
+            if shape == 6 {
+                // Equal-size BC4 and BGRA8 cubes need independent decoding.
+                let format = if compressed { 80 } else { 87 };
+                h.host.words(432, &[4, 0, 4]);
+                h.host.words(448, &[format]);
+                h.host.words(464, &[u32::from(!compressed)]);
+                h.host.words(744, &[format]);
             }
             if oversized {
                 h.host.words(444, &[0x10000 | 95]);
             }
-            let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
+            let initial = if compressed { 0x400u32 } else { 4 };
+            let image = create!(Resource12, 27, 384, 0, 416, u64::from(initial), 0);
             let target_view = if shape >= 7 {
                 // The first SRV has one logical slice and its neighbor two.
                 // Clear only the last visible slice, or the last cube's +X face.
@@ -305,11 +311,27 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             } else {
                 0
             };
-            call!(dev, 20, &[image, target_view, rtv]);
-            h.host.words(608, &[red.to_bits(), 0, 0, 0]);
-            call!(list, 48, &[rtv, 608, 0, 0]);
+            if compressed {
+                h.host.words(384, &[2]);
+                h.host
+                    .words(896, &[1, 0, 0, 0, 8, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+                let upload = create!(Resource12, 27, 384, 0, 896, 0xac3, 0);
+                h.host.words(384, &[1]);
+                // Preserve the prefilled block with an empty Map read range.
+                call!(upload, 8, &[0, 32, 64]);
+                call!(upload, 9, &[0, 0]);
+                h.host.memory[800..808].copy_from_slice(&upload.to_le_bytes());
+                h.host.words(808, &[1, 0, 0, 0, 80, 4, 4, 1, 256]);
+                h.host.memory[848..856].copy_from_slice(&image.to_le_bytes());
+                h.host.words(856, &[0; 10]);
+                call!(list, 16, &[848, 0, 0, 0, 800, 0]);
+            } else {
+                call!(dev, 20, &[image, target_view, rtv]);
+                h.host.words(608, &[red.to_bits(), 0, 0, 0]);
+                call!(list, 48, &[rtv, 608, 0, 0]);
+            }
             h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
-            h.host.words(528, &[u32::MAX, 4, 0xc0]);
+            h.host.words(528, &[u32::MAX, initial, 0xc0]);
             call!(list, 26, &[1, 512]);
             for slot in slots {
                 call!(dev, 18, &[image, 744, start + step * slot]);

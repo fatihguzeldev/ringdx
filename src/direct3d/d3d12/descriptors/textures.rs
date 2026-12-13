@@ -83,21 +83,22 @@ impl ShaderTable {
         let samples = first.sample_count();
         let oversized = total_layers > native / samples;
         let block = base.format.block_extent();
-        let footprint = |w: u32, h: u32, n: u32| {
+        let footprint = |w: u32, h: u32, range: SampleRange| {
+            let block = range.format.block_extent();
             u64::from(w.next_multiple_of(block))
                 * u64::from(h.next_multiple_of(block))
-                * u64::from(n)
+                * u64::from(range.layers)
         };
         let mut mixed = false;
         let mut variable_mips = false;
         let mut max_mips = base.levels;
         let mut count = base.levels * base.layers;
-        let mut texels = footprint(width, height, base.layers);
+        let mut texels = footprint(width, height, base);
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
             let [w, h, _] = texture.layout().extent(next.mip);
-            mixed |= [w, h] != [width, height];
+            mixed |= [w, h] != [width, height] || block != next.format.block_extent();
             variable_mips |= next.levels != base.levels;
             max_mips = max_mips.max(next.levels);
             count += next.levels * next.layers;
@@ -111,7 +112,7 @@ impl ShaderTable {
                 return Err(Error::UNSUPPORTED);
             }
             if oversized {
-                texels += footprint(w, h, next.layers);
+                texels += footprint(w, h, next);
             }
         }
         // Budget a single atlas sheet for views beyond the native layer limit.

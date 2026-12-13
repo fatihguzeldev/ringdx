@@ -1,19 +1,16 @@
-use crate::graphics::{CompressedFormat, PixelFormat, TypedFormat};
+use crate::graphics::{CompressedFormat::*, PixelFormat, TypedFormat};
 
 pub(super) fn color(format: PixelFormat, input: [f32; 4]) -> [f32; 4] {
     let (channels, minimum, maximum) = match format {
-        PixelFormat::R8Unorm | PixelFormat::Z16 | PixelFormat::Z24S8 => (0x1, 0., [1.; 4]),
-        PixelFormat::Rg8Unorm => (0x3, 0., [1.; 4]),
-        PixelFormat::A8Unorm => (0x8, 0., [1.; 4]),
-        PixelFormat::Rgb555
-        | PixelFormat::Rgb565
-        | PixelFormat::Bgr24
-        | PixelFormat::Xrgb8888
-        | PixelFormat::Xrgb8888Srgb => (0x7, 0., [1.; 4]),
+        PixelFormat::Z16 | PixelFormat::Z24S8 => (0x1, 0., [1.; 4]),
+        PixelFormat::Rgb555 | PixelFormat::Rgb565 | PixelFormat::Bgr24 => (0x7, 0., [1.; 4]),
         PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => (0x1, f32::MIN, [f32::MAX; 4]),
-        PixelFormat::Compressed(compressed) => compressed_range(compressed),
+        PixelFormat::Compressed(Bc4Snorm) => (0x1, -1., [1.; 4]),
+        PixelFormat::Compressed(Bc5Snorm) => (0x3, -1., [1.; 4]),
+        PixelFormat::Compressed(Bc6hUf16) => (0x7, 0., [65504.; 4]),
+        PixelFormat::Compressed(Bc6hSf16) => (0x7, -65504., [65504.; 4]),
         PixelFormat::Typed(typed) => typed_range(typed),
-        _ => (0xf, 0., [1.; 4]),
+        _ => (format.unorm8_channels().unwrap_or(0xf), 0., [1.; 4]),
     };
     std::array::from_fn(|axis| {
         if channels & (1 << axis) != 0 {
@@ -22,19 +19,6 @@ pub(super) fn color(format: PixelFormat, input: [f32; 4]) -> [f32; 4] {
             if axis == 3 { 1. } else { 0. }
         }
     })
-}
-
-fn compressed_range(format: CompressedFormat) -> (u8, f32, [f32; 4]) {
-    use CompressedFormat::*;
-    match format {
-        Bc4Unorm => (0x1, 0., [1.; 4]),
-        Bc4Snorm => (0x1, -1., [1.; 4]),
-        Bc5Unorm => (0x3, 0., [1.; 4]),
-        Bc5Snorm => (0x3, -1., [1.; 4]),
-        Bc6hUf16 => (0x7, 0., [65504.; 4]),
-        Bc6hSf16 => (0x7, -65504., [65504.; 4]),
-        _ => (0xf, 0., [1.; 4]),
-    }
 }
 
 fn typed_range(format: TypedFormat) -> (u8, f32, [f32; 4]) {

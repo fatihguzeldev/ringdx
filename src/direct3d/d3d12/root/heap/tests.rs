@@ -21,7 +21,7 @@ impl Renderer for Gpu {
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
-            texture_2d: format.rgba8_target(),
+            texture_2d: format.rgba8_target() || matches!(format, PixelFormat::Compressed(_)),
             mip: format == PixelFormat::Abgr8888,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
@@ -818,9 +818,26 @@ fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
         panic!()
     };
     let table = compute.create_table().unwrap();
-    let heap = Heap::new(false, 5, None).unwrap();
-    let formats = [R8Unorm, Rg8Unorm, Xrgb8888Srgb, A8Unorm, Abgr8888];
-    let images = formats.map(|format| {
+    use crate::graphics::CompressedFormat::*;
+    let r = [5, 0, 4, 4];
+    let rg = [5, 0, 4, 1];
+    let rgba = [3, 0, 2, 1];
+    let formats = [
+        (R8Unorm, r),
+        (Rg8Unorm, rg),
+        (Xrgb8888Srgb, [5, 0, 2, 1]),
+        (A8Unorm, [3, 4, 4, 4]),
+        (Abgr8888, rgba),
+        (Compressed(Bc1UnormSrgb), rgba),
+        (Compressed(Bc2Unorm), rgba),
+        (Compressed(Bc3Unorm), rgba),
+        (Compressed(Bc4Unorm), r),
+        (Compressed(Bc5Unorm), rg),
+        (Compressed(Bc7UnormSrgb), rgba),
+    ];
+    let count = formats.len() as u32;
+    let heap = Heap::new(false, count, None).unwrap();
+    let images = formats.map(|(format, _)| {
         device
             .create_texture_2d([1, 1], format, 1, 0, ResourceState::COMMON)
             .unwrap()
@@ -835,7 +852,7 @@ fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
         )
         .unwrap();
     }
-    heap.bind_texture_array(&table, 0, 0, 5, TextureDimension::D2)
+    heap.bind_texture_array(&table, 0, 0, count, TextureDimension::D2)
         .unwrap();
     let bound = ShaderTable::snapshot(&table).unwrap();
     let data = bound.reads[0]
@@ -844,15 +861,8 @@ fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
         .buffer
         .cpu_contents()
         .unwrap();
-    let expected = [
-        [5, 0, 4, 4],
-        [5, 0, 4, 1],
-        [5, 0, 2, 1],
-        [3, 4, 4, 4],
-        [3, 0, 2, 1],
-    ];
-    assert_eq!(data.len(), expected.len() * 4);
-    for (word, routes) in data.chunks_exact(4).zip(expected) {
+    assert_eq!(data.len(), formats.len() * 4);
+    for (word, (_, routes)) in data.chunks_exact(4).zip(formats) {
         let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 16) ^ 0x1688;
         assert_eq!([0, 3, 6, 9].map(|shift| (mapping >> shift) & 7), routes);
     }
@@ -1127,19 +1137,24 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
         }),
         array: None,
     });
-    let create = |edge| {
+    let create = |(edge, format)| {
         device
-            .create_texture_2d(
-                [edge; 2],
-                PixelFormat::Abgr8888,
-                1,
-                0,
-                ResourceState::COMMON,
-            )
+            .create_texture_2d([edge; 2], format, 1, 0, ResourceState::COMMON)
             .unwrap()
     };
-    for (edge, other_edge) in [(1, 8), (8, 1)] {
-        let images: Vec<_> = (0..count).map(|_| create(edge)).collect();
+    let small = (1, PixelFormat::Abgr8888);
+    let large = (8, PixelFormat::Abgr8888);
+    let block = (
+        1,
+        PixelFormat::Compressed(crate::graphics::CompressedFormat::Bc1Unorm),
+    );
+    for (common, other) in [
+        (small, large),
+        (large, small),
+        (small, block),
+        (block, small),
+    ] {
+        let images: Vec<_> = (0..count).map(|_| create(common)).collect();
         let write = |i, tex: &Texture| {
             heap.write(i, Rc::new(Descriptor::texture(tex, false).unwrap()))
                 .unwrap();
@@ -1147,16 +1162,16 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
         for (i, image) in images.iter().enumerate() {
             write(i as u32, image);
         }
-        // One 8x8 plus 256 1x1 views fits a 64x64 atlas. Reversing the
-        // ratio exceeds it. In either case, the outlier can be first or last.
-        let other = create(other_edge);
+        // 256 BC1 1x1 views consume all 64x64 texels after block alignment.
+        // 256 RGBA 1x1 views still leave space for either outlier.
+        let other = create(other);
         for outlier in [None, Some(0), Some(count - 1)] {
             if let Some(i) = outlier {
                 write(0, &images[0]);
                 write(i, &other);
             }
             let snapshot = ShaderTable::snapshot(&table);
-            if edge == 1 {
+            if common == small {
                 let rows = snapshot.unwrap();
                 assert_eq!(
                     rows.textures[1].as_ref().unwrap().depth_or_array_layers,

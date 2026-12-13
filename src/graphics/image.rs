@@ -183,11 +183,31 @@ impl PixelFormat {
         )
     }
 
+    /// Present RGBA channels after decoding normalized 8-bit color views.
+    pub(crate) fn unorm8_channels(self) -> Option<u8> {
+        use CompressedFormat::*;
+        Some(match self {
+            Self::R8Unorm | Self::Compressed(Bc4Unorm) => 0x1,
+            Self::Rg8Unorm | Self::Compressed(Bc5Unorm) => 0x3,
+            Self::Xrgb8888 | Self::Xrgb8888Srgb => 0x7,
+            Self::A8Unorm => 0x8,
+            Self::Argb8888
+            | Self::Argb8888Srgb
+            | Self::Abgr8888
+            | Self::Abgr8888Srgb
+            | Self::Compressed(
+                Bc1Unorm | Bc1UnormSrgb | Bc2Unorm | Bc2UnormSrgb | Bc3Unorm | Bc3UnormSrgb
+                | Bc7Unorm | Bc7UnormSrgb,
+            ) => 0xf,
+            _ => return None,
+        })
+    }
+
     /// Indexed UNORM8 views supply missing channels through each selector.
     /// Keep all four channels available in the shared sampler border and
     /// load defaults, regardless of which view happens to be first.
     pub(crate) fn sampling_format(self, indexed: bool) -> Self {
-        if indexed && self.rgba8_target() {
+        if indexed && self.unorm8_channels().is_some() {
             Self::Abgr8888
         } else {
             self

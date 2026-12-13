@@ -3509,6 +3509,57 @@ pub fn graphics_open_textures() -> (Vec<u8>, Vec<u8>) {
     )
 }
 
+// Independent nonuniform SRV and sampler indices. The ordinary path gathers
+// green and reports the unbiased-coordinate LOD plus the sampler's bias.
+#[allow(dead_code)]
+pub fn indexed_gather_pixel_shader(comparison: bool, offset: bool) -> Vec<u8> {
+    let opcode = match (comparison, offset) {
+        (false, false) => 109,
+        (true, false) => 126,
+        (false, true) => 127,
+        (true, true) => 128,
+    };
+    let length = 17 + 2 * u32::from(comparison) + 5 * u32::from(offset);
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0700_1858, 0x0030_7000, 7, 17, u32::MAX, 0x5555, 5,
+        0x0600_005a | u32::from(comparison) << 11, 0x0030_6000, 8, 3, u32::MAX, 6,
+        0x0400_2064, 0x0010_1032, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0000_1835, 26,
+        0, 0, 0, 0, 127, 15, 0, 0, 128, 16, 0, 0,
+        999_998, 2047, 0, 0, 999_999, 2046, 0, 0, 9, 2047, 0, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
+        0x0600_0036, 0x0010_0032, 0, 0x0090_9e46, 0x0010_000a, 0,
+        length << 24 | opcode, 0x0010_2072, 0, 0x0010_1e46, 0,
+    ];
+    if offset {
+        instructions.extend([0x4002, 2, 0, 0, 0]);
+    }
+    instructions.extend([0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0]);
+    let channel = if comparison { 0 } else { 0x550 };
+    instructions.extend([0x8620_6006 | channel, 0x20001, 8, 3, 0x0010_001a, 0]);
+    if comparison {
+        instructions.extend([0x4001, 0x3f00_0000]);
+        instructions.extend([0x0500_0036, 0x0010_2082, 0, 0x4001, 0x3f80_0000]);
+    } else {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x1100_006c, 0x0010_2082, 0, 0x0010_1e46, 0,
+            0x8620_7556, 0x20001, 7, 17, 0x0010_000a, 0,
+            0x8620_6000, 0x20001, 8, 3, 0x0010_001a, 0,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x51,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
 // One dispatch crosses the legacy 128-slot boundary and reads both ends of a
 // million-entry heap. Lanes two and five intentionally select the same view.
 #[allow(dead_code)]

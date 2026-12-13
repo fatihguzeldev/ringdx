@@ -12,6 +12,7 @@ use std::{collections::HashSet, fmt::Write};
 struct Gather {
     texture: TextureUse,
     sampler: u32,
+    indexed: bool,
     component: u8,
     offset: usize,
 }
@@ -33,6 +34,7 @@ impl Gather {
                 .copied()
                 .find(|view| view.slot == texture)
                 .unwrap(),
+            indexed: shader.program.indexed_sampler(sampler),
             sampler: SamplerUse::binding_for(shader.stage.resources(), sampler),
             component: inst.sources[offset + 1].swizzle[0],
             offset,
@@ -76,10 +78,9 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, registers: Registers
         let [x, y, _] = inst.texture_offset.unwrap_or([0; 3]);
         format!("vec2<i32>({x}, {y})")
     };
-    format!(
-        "bitcast<{BITS}>({}({spatial}{layer}, {offset}, {reference}).{swizzle})",
-        gather.name()
-    )
+    let mut args = format!("{spatial}{layer}, {offset}, {reference}");
+    super::append_sampler_state(&mut args, shader, gather.indexed, registers);
+    format!("bitcast<{BITS}>({}({args}).{swizzle})", gather.name())
 }
 
 pub(super) fn emit(
@@ -116,8 +117,13 @@ pub(super) fn emit(
 
     let binding = texture.binding();
     let sampler = gather.sampler;
-    let settings = format!("dx_sampler_settings{sampler}");
-    let border = sampler_texture_settings(result, binding, sampler, helpers);
+    let (_, settings, state) = super::sampler_parameters(sampler, gather.indexed);
+    let border = sampler_texture_settings(result, binding, sampler, helpers, gather.indexed);
+    let color = if gather.indexed {
+        format!("clamp(state_color, {border}_lo, {border}_hi)")
+    } else {
+        border.clone()
+    };
     let comparison = inst.operation.comparison_sample();
     let comparison_control = if comparison {
         format!("DxSamplerComparison({settings}.x, reference, {border}_unorm, channel)")
@@ -160,7 +166,7 @@ pub(super) fn emit(
         } else {
             "textureNumLevels"
         };
-        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
+        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32{state}) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{
             let channel = ({mapping} >> {shift}u) & 7u;
@@ -171,7 +177,7 @@ pub(super) fn emit(
                 return vec4<{scalar}>(dx_gather_component_{helper}(fallback, channel, {comparison_control}));
             }}
             {projection}
-            return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, channel, offset, {mode}, {border}, {comparison_control});
+            return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, channel, offset, {mode}, {color}, {comparison_control});
         }}
         {EXTENDED_SAMPLER_SOURCE_CLOSE}
         return vec4<{scalar}>(0);

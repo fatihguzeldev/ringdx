@@ -99,14 +99,20 @@ pub(super) fn prepare(
     let prefix = body.split_off(start);
     let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
     let d = operand_end(&prefix, header).ok_or_else(invalid)?;
-    if operand_end(&prefix, d) != Some(prefix.len()) {
+    let opcode = prefix[0] & 0x00ff_ffff;
+    let coord_end = operand_end(&prefix, d).ok_or_else(invalid)?;
+    let end = if matches!(opcode, 127 | 128) {
+        operand_end(&prefix, coord_end).ok_or_else(invalid)?
+    } else {
+        coord_end
+    };
+    if end != prefix.len() {
         return Err(invalid());
     }
     let dst = &prefix[header..d];
     let mask = dst[0] & 0xf0;
-    let opcode = prefix[0] & 0x00ff_ffff;
     let query = opcode & 2047 == 61;
-    if !(query || matches!(opcode, 45 | 69..=74))
+    if !(query || opcode == 45 || samplers::supports(opcode))
         || mask == 0
         || dst.len() != 2
         || !matches!(dst[0] & !0xf0, 0x0010_0002 | 0x0010_2002)
@@ -160,7 +166,7 @@ pub(super) fn prepare(
     // Load uses an integer slice and a mip in w. Sample uses a float
     // slice and only xy contributes to its spatial gradients.
     let lanes = if opcode == 45 { 0xb0 } else { 0x30 };
-    op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..]]);
+    op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
     op(
         30,
         &[&[0x0010_0042, coord, 0x0010_000a, layer, 0x4001, u32::MAX]],
@@ -185,14 +191,10 @@ pub(super) fn prepare(
     let start = body.len();
     body.push(prefix[0] & 0x80ff_ffff);
     body.extend(extensions);
-    body.extend([
-        0x0010_0002 | mask,
-        value,
-        0x0010_0e46,
-        coord,
-        0x0010_7000 | swizzle,
-        selector.slot + 1,
-    ]);
+    body.extend([0x0010_0002 | mask, value, 0x0010_0e46, coord]);
+    // Gather's programmable offset follows the coordinate unmodified.
+    body.extend_from_slice(&prefix[coord_end..]);
+    body.extend([0x0010_7000 | swizzle, selector.slot + 1]);
     Ok(Access {
         start,
         layer,
@@ -205,6 +207,45 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use crate::shaders::dxbc::{ComputeShader, TextureDimension};
+
+    #[test]
+    fn indexed_gathers_and_lod_validate_with_independent_sampler_rows() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Pipeline, Shader, enable_extended_sampler_source},
+        };
+        let vertex =
+            Shader::parse(&crate::test_dxbc::vertex_shader(), ShaderStage::Vertex).unwrap();
+        for (comparison, offset) in [(false, false), (false, true), (true, false), (true, true)] {
+            let pixel = crate::test_dxbc::indexed_gather_pixel_shader(comparison, offset);
+            let (tokens, slots) = RegisterLink::layered()
+                .shader(&pixel, &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(u32::MAX),
+                })
+                .unwrap();
+            let pixel =
+                Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, slots.binding_model())
+                    .unwrap();
+            let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+            assert_eq!(pipeline.textures().len(), 1);
+            assert!(pipeline.samplers()[0].indexed);
+            assert!(pipeline.sample_pairs()[0].gather);
+            let source = enable_extended_sampler_source(Cow::Borrowed(pipeline.source()));
+            assert!(source.contains("clamp(state_color"));
+            if !comparison {
+                assert!(source.contains("+ state_bias;"));
+            }
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+    }
 
     #[test]
     fn layered_samples_keep_the_sampler_selector_independent() {

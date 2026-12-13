@@ -5,13 +5,18 @@ use super::{
 };
 use std::{collections::HashSet, fmt::Write};
 
-fn bindings(shader: &Shader, inst: &Instruction) -> (u32, u32, TextureDimension) {
+fn bindings(shader: &Shader, inst: &Instruction) -> (u32, u32, TextureDimension, bool) {
     let texture = sampled_texture(&inst.sources, shader);
     let Register::Sampler(slot) = inst.sources[2].register else {
         unreachable!()
     };
     let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
-    (texture.binding(), sampler, texture.dimension)
+    (
+        texture.binding(),
+        sampler,
+        texture.dimension,
+        shader.program.indexed_sampler(slot),
+    )
 }
 
 pub(super) fn emit(
@@ -21,13 +26,13 @@ pub(super) fn emit(
     helpers: &mut HashSet<String>,
 ) {
     use TextureDimension::{Cube, CubeArray, D2, D2Array, D3};
-    let (texture, sampler, dimension) = bindings(shader, inst);
+    let (texture, sampler, dimension, indexed) = bindings(shader, inst);
     let name = format!("dx_lod_{texture}_{sampler}");
     if !helpers.insert(name.clone()) {
         return;
     }
-    let settings = format!("dx_sampler_settings{sampler}");
-    let metadata = sampler_texture_settings(result, texture, sampler, helpers);
+    let (bias, settings, state) = super::sampler_parameters(sampler, indexed);
+    let metadata = sampler_texture_settings(result, texture, sampler, helpers, false);
     let minimum = resource_min_lod(sampled_texture(&inst.sources, shader));
     let dims = if matches!(dimension, D3 | Cube | CubeArray) {
         3
@@ -68,13 +73,13 @@ pub(super) fn emit(
         };
         writeln!(
             output,
-            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>) -> vec4<f32> {{
+            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>{state}) -> vec4<f32> {{
 {EXTENDED_SAMPLER_SOURCE_OPEN}
     if {metadata}_bound {{
         {projection}
         let size = {size};
         let detail = dx_sample_footprint({dx} * size, {dy} * size, {anisotropy}).lod
-            + dx_sampler_bias{sampler};
+            + {bias};
         let last = f32({levels}(dx_tex{texture}) - 1u);
         let minimum = {minimum};
         let clamped = clamp(max(dx_sampler_lod(detail, {settings}), minimum), 0.0, last);
@@ -95,10 +100,10 @@ pub(super) fn evaluate(
     index: usize,
     registers: Registers,
 ) -> String {
-    let (texture, sampler, dimension) = bindings(shader, inst);
+    let (texture, sampler, dimension, indexed) = bindings(shader, inst);
     let bits = source_bits(inst.sources[0], registers);
     let uv = coordinates(&bits, dimension, "0.5");
-    let parameters = if registers.lane.is_some() {
+    let mut parameters = if registers.lane.is_some() {
         let gradient = |lane| {
             coordinates(
                 &format!("bitcast<{BITS}>(dx_quad_values[{lane}] - dx_quad_values[0])"),
@@ -112,6 +117,7 @@ pub(super) fn evaluate(
     } else {
         format!("{uv}, dpdx({uv}), dpdy({uv})")
     };
+    super::append_sampler_state(&mut parameters, shader, indexed, registers);
     let swizzle: String = inst.sources[1].swizzle.into_iter().map(lane).collect();
     format!("bitcast<{BITS}>(dx_lod_{texture}_{sampler}({parameters}).{swizzle})")
 }

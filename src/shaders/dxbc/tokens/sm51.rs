@@ -365,13 +365,16 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
                     // Residency feedback needs the original per-view mapping.
-                    if file == File::Srv && !matches!(opcode, 45 | 61 | 69..=74 | 121 | 165 | 167) {
+                    if file == File::Srv
+                        && !matches!(opcode, 45 | 61 | 121 | 165 | 167)
+                        && !samplers::supports(opcode)
+                    {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
                             return Err(invalid());
                         }
                     }
-                    if file == File::Sampler && !matches!(opcode, 69..=74) {
+                    if file == File::Sampler && !samplers::supports(opcode) {
                         dynamic.native_samplers.insert(id);
                         if dynamic.native_samplers.len() > file.limit() {
                             return Err(invalid());

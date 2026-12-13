@@ -286,6 +286,7 @@ fn sampler_texture_settings(
     binding: u32,
     sampler: u32,
     helpers: &mut HashSet<String>,
+    indexed_border: bool,
 ) -> String {
     let border = format!("dx_sampler_border_{binding}_{sampler}");
     if helpers.insert(border.clone()) {
@@ -295,7 +296,50 @@ fn sampler_texture_settings(
         )
         .unwrap();
     }
+    if indexed_border && helpers.insert(format!("{border}_bounds")) {
+        writeln!(
+            result,
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border}_lo = vec4<f32>(0.0);\nconst {border}_hi = vec4<f32>(1.0);\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+        ).unwrap();
+    }
     border
+}
+
+fn sampler_parameters(sampler: u32, indexed: bool) -> (String, String, &'static str) {
+    if indexed {
+        (
+            "state_bias".to_owned(),
+            "state".to_owned(),
+            ", state: vec4<u32>, state_color: vec4<f32>, state_bias: f32",
+        )
+    } else {
+        (
+            format!("dx_sampler_bias{sampler}"),
+            format!("dx_sampler_settings{sampler}"),
+            "",
+        )
+    }
+}
+
+fn append_sampler_state(args: &mut String, shader: &Shader, indexed: bool, registers: Registers) {
+    if indexed {
+        // The linker emits three loads immediately before this sample.
+        // Use the current software lane when executing a fragment quad.
+        let temp = |n| {
+            super::register(
+                Register::Temp(shader.program.temporaries as u32 - n),
+                registers,
+            )
+        };
+        write!(
+            args,
+            ", {}, bitcast<{FLOAT}>({}), bitcast<f32>({}.x)",
+            temp(3),
+            temp(2),
+            temp(1)
+        )
+        .unwrap();
+    }
 }
 
 fn emit_sample(
@@ -348,26 +392,8 @@ fn emit_sample(
     let offset = offset_argument(texture.dimension, inst.texture_offset);
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
     let indexed = shader.program.indexed_sampler(slot);
-    let border = sampler_texture_settings(result, binding, sampler, helpers);
-    let (sample_bias, settings, state) = if indexed {
-        if helpers.insert(format!("{border}_bounds")) {
-            writeln!(
-                result,
-                "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border}_lo = vec4<f32>(0.0);\nconst {border}_hi = vec4<f32>(1.0);\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
-            ).unwrap();
-        }
-        (
-            "state_bias".to_owned(),
-            "state".to_owned(),
-            ", state: vec4<u32>, state_color: vec4<f32>, state_bias: f32",
-        )
-    } else {
-        (
-            format!("dx_sampler_bias{sampler}"),
-            format!("dx_sampler_settings{sampler}"),
-            "",
-        )
-    };
+    let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
+    let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
     let compare_args = if comparison { ", reference: f32" } else { "" };
     let extra = match (inst.operation, quad) {
         (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => {
@@ -679,24 +705,12 @@ pub(super) fn evaluate(
     };
     let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
     let mut layer = layer(&bits, texture);
-    if shader.program.indexed_sampler(slot) {
-        // The linker emits three loads immediately before this sample.
-        // Use the current software lane when executing a fragment quad.
-        let temp = |n| {
-            super::register(
-                Register::Temp(shader.program.temporaries as u32 - n),
-                registers,
-            )
-        };
-        write!(
-            layer,
-            ", {}, bitcast<{FLOAT}>({}), bitcast<f32>({}.x)",
-            temp(3),
-            temp(2),
-            temp(1)
-        )
-        .unwrap();
-    }
+    append_sampler_state(
+        &mut layer,
+        shader,
+        shader.program.indexed_sampler(slot),
+        registers,
+    );
     let name = sample_name(
         binding,
         sampler,

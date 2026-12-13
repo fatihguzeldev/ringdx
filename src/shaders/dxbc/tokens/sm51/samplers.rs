@@ -1,6 +1,10 @@
 //! Fetch each wide sampler from one compact row independently of its texture index.
 use super::*;
 
+pub(super) fn supports(opcode: u32) -> bool {
+    matches!(opcode, 69..=74 | 108 | 109 | 126..=128)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SamplerArray {
     pub sampler: u32,
@@ -34,7 +38,10 @@ impl SamplerArray {
         selector: arrays::Selector<'_>,
     ) -> Result<usize, ShaderError> {
         let prefix = body.split_off(start);
-        if !matches!(prefix[0] & 2047, 69..=74) || !matches!(selector.operand[0] & 0xfff, 0 | 0xe46)
+        let opcode = prefix[0] & 2047;
+        let swizzle = selector.operand[0] & 0xfff;
+        // Gather uses the sampler operand to select the source channel.
+        if !supports(opcode) || !(matches!(swizzle, 0 | 0xe46) || matches!(opcode, 109 | 126..=128))
         {
             return Err(ShaderError::invalid(
                 selector.at,
@@ -64,7 +71,7 @@ impl SamplerArray {
         }
         let start = body.len();
         body.extend(prefix);
-        body.extend([0x0010_6000, self.sampler]);
+        body.extend([0x0010_6000 | swizzle, self.sampler]);
         Ok(start)
     }
 }

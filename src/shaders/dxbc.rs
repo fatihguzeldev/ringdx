@@ -3,6 +3,7 @@ use super::{ShaderError, ShaderStage};
 mod checksum;
 mod container;
 mod dxil;
+pub(crate) use dxil::MeshShader;
 mod geometry;
 mod linkage;
 mod tessellation;
@@ -479,6 +480,16 @@ impl ComputeShader {
                 "invalid DXBC compute interface",
             ));
         }
+        Self::from_program(program, stream_stride, model)
+    }
+
+    fn from_program(
+        program: container::Chunk<'_>,
+        stream_stride: Option<u32>,
+        model: BindingModel,
+    ) -> Result<Self, ShaderError> {
+        let input = Vec::new();
+        let output = Vec::new();
         let mut shader = Shader {
             stage: Stage::Compute,
             downlevel: None,

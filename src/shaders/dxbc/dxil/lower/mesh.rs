@@ -1,0 +1,282 @@
+//! A mesh group writes to disjoint vertex and index slices and publishes
+//! one indexed indirect record. Retirement follows logical grid order.
+use super::super::{Profile, metadata::Metadata, signature::Signature};
+use super::{Body, Record, Result, ShaderError, Signatures, Value, Values, function, invalid};
+use crate::shaders::dxbc::{
+    BindingModel, ComputeShader, Shader, SystemValue,
+    container::{Chunk, Parts},
+};
+
+pub(crate) struct MeshShader {
+    pub compute: ComputeShader,
+    pub vertex: Shader,
+    pub layout: Layout,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    pub vertices: u32,
+    pub primitives: u32,
+    pub corners: u32,
+    pub stride: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::shaders::dxbc::dxil) struct Outputs {
+    layout: Layout,
+    counts: Option<[Value; 2]>,
+    group: Option<Value>,
+}
+
+fn uint(n: u32) -> Value {
+    Value::Constant(n, false)
+}
+
+impl MeshShader {
+    pub(crate) fn validate_pixel(bytes: &[u8]) -> Result<()> {
+        if !bytes.is_empty() {
+            let parts = Parts::parse(bytes)?;
+            let Some((program, b"DXIL")) = parts.program else {
+                return Err(invalid(0));
+            };
+            if program.word(0)? >> 16 != 0 {
+                return Err(invalid(program.offset));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        let parts = Parts::parse(bytes)?;
+        let (chunk, b"DXIL") = parts.program.ok_or_else(|| invalid(0))? else {
+            return Err(invalid(0));
+        };
+        let (
+            Profile {
+                stage: 13,
+                minor: 5,
+            },
+            records,
+        ) = super::super::decode(chunk)?
+        else {
+            return Err(invalid(chunk.offset));
+        };
+        Self::lower(&parts, &records, chunk.offset)
+    }
+
+    fn lower(parts: &Parts<'_>, records: &[Record], at: usize) -> Result<Self> {
+        let bad = || invalid(at);
+        let values = Values::parse(records, at, 0, 1)?;
+        let md = Metadata::new(records, &values.values, at)?;
+        let [kind, major, minor] = *md.named("dx.shaderModel")? else {
+            return Err(bad());
+        };
+        let [v, m] = *md.named("dx.version")? else {
+            return Err(bad());
+        };
+        let [entry, _, sig, resources, props] = *md.named("dx.entryPoints")? else {
+            return Err(bad());
+        };
+        if md.text(kind)? != "ms"
+            || [
+                md.number(major)?,
+                md.number(minor)?,
+                md.number(v)?,
+                md.number(m)?,
+            ] != [6, 5, 1, 5]
+            || !matches!(md.value(entry)?, Value::Function { body: Some(0), .. })
+        {
+            return Err(bad());
+        }
+        let [dims, vs, ps, shape, payload] = *md.property(props, 9)? else {
+            return Err(bad());
+        };
+        let [x, y, z] = *md.node(dims)? else {
+            return Err(bad());
+        };
+        let size = [md.number(x)?, md.number(y)?, md.number(z)?];
+        let threads = size
+            .into_iter()
+            .try_fold(1u32, u32::checked_mul)
+            .filter(|n| (1..=128).contains(n))
+            .ok_or_else(bad)?;
+        let [0, outs, primitive] = *md.node(sig)? else {
+            return Err(bad());
+        };
+        if md.number(payload)? != 0 || resources != 0 || primitive != 0 {
+            return Err(ShaderError::unsupported(
+                at,
+                "mesh payload, resources or primitive attributes",
+            ));
+        }
+        let slots = parts.output_signature()?;
+        if !parts.input_signature()?.is_empty()
+            || !parts.patch_signature()?.is_empty()
+            || !slots
+                .iter()
+                .any(|s| s.system_value == SystemValue::Position && s.mask == 15)
+        {
+            return Err(bad());
+        }
+        let output = Signature::declare(&md, outs, &slots, at, |_, _| Ok(()))?;
+        let vertex = Shader::from_captured_outputs(&slots)?;
+        let layout = Layout {
+            vertices: md.number(vs)?,
+            primitives: md.number(ps)?,
+            corners: match md.number(shape)? {
+                1 => 2,
+                2 => 3,
+                _ => return Err(bad()),
+            },
+            stride: 16 * (1 + slots.iter().map(|s| s.location).max().ok_or_else(bad)?),
+        };
+        if !(1..=256).contains(&layout.vertices)
+            || !(1..=256).contains(&layout.primitives)
+            || layout.vertices.next_multiple_of(32) * layout.stride > 32768
+        {
+            return Err(bad());
+        }
+        let mut words = vec![0x50050, 0, 0x0400_009b];
+        words.extend(size);
+        words.extend([0x0400_0059, 0x0020_8e46, 0, 1]);
+        for slot in 0..3 {
+            words.extend([0x0300_009d, 0x0011_e000, slot]);
+        }
+        let sig = Signatures {
+            stage: 13,
+            output,
+            threads,
+            mesh: Some(Outputs {
+                layout,
+                counts: None,
+                group: None,
+            }),
+            ..Default::default()
+        };
+        let sig = function(&mut words, sig, values, records, 0, false, at)?;
+        if sig.mesh.and_then(|m| m.counts).is_none() {
+            return Err(bad());
+        }
+        words[1] = words.len() as u32;
+        let bytes = words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let compute = ComputeShader::from_program(
+            Chunk {
+                bytes: &bytes,
+                offset: at,
+            },
+            None,
+            BindingModel::Registers,
+        )?;
+        Ok(Self {
+            compute,
+            vertex,
+            layout,
+        })
+    }
+}
+
+impl Body {
+    fn mesh_store(&mut self, slot: u32, address: Value, v: Value) -> Result<()> {
+        self.instruction(166, &[0x0011_e012, slot], &[address, v])
+    }
+
+    pub(super) fn mesh_output(&mut self, op: u32, name: &str, args: &[Value]) -> Result<()> {
+        let at = self.at;
+        let bad = || invalid(at);
+        let mesh = self.sig.mesh.ok_or_else(bad)?;
+        let l = mesh.layout;
+        let stride = l.primitives * l.corners;
+        match (op, name, args) {
+            (168, "setMeshOutputCounts", &[vertices, primitives]) if mesh.counts.is_none() => {
+                if vertices.float(at)? || primitives.float(at)? {
+                    return Err(bad());
+                }
+                self.thread_mask[1] |= 0x70;
+                self.thread_mask[3] |= 16;
+                let group = |lane| Value::Scalar {
+                    file: 33,
+                    index: 0,
+                    lane,
+                    float: false,
+                };
+                let dim = |lane| Value::Vertex {
+                    file: 8,
+                    vertex: 0,
+                    index: 0,
+                    lane,
+                    float: false,
+                };
+                let yz = self.scalar(35, &[group(2), dim(1), group(1)], false)?;
+                let linear = self.scalar(35, &[yz, dim(0), group(0)], false)?;
+                let vertices = self.scalar(84, &[vertices, uint(l.vertices)], false)?;
+                let primitives = self.scalar(84, &[primitives, uint(l.primitives)], false)?;
+                self.sig.mesh = Some(Outputs {
+                    layout: l,
+                    counts: Some([vertices, primitives]),
+                    group: Some(linear),
+                });
+                let lane = Value::Scalar {
+                    file: 36,
+                    index: 0,
+                    lane: 0,
+                    float: false,
+                };
+                self.instruction(31, &[], &[lane])?;
+                let n = self.binary(2, [primitives, uint(l.corners)])?;
+                let first = self.binary(2, [linear, uint(stride)])?;
+                let base = self.binary(2, [linear, uint(l.vertices)])?;
+                for (i, v) in [n, uint(1), first, base, uint(0)].into_iter().enumerate() {
+                    let address =
+                        self.scalar(35, &[linear, uint(20), uint(i as u32 * 4)], false)?;
+                    self.mesh_store(2, address, v)?;
+                }
+            }
+            (171, "storeVertexOutput.f32" | "storeVertexOutput.i32", &[id, row, col, v, index]) => {
+                let (location, lane, float) = self.sig.output.location(id, row, col, at)?;
+                if float != v.float(at)? || float != name.ends_with("f32") || index.float(at)? {
+                    return Err(bad());
+                }
+                let [vertices, _] = mesh.counts.ok_or_else(bad)?;
+                let active = self.compare(36, [index, vertices])?;
+                self.instruction(31 | 1 << 18, &[], &[active])?;
+                let vertex = self.scalar(
+                    35,
+                    &[mesh.group.ok_or_else(bad)?, uint(l.vertices), index],
+                    false,
+                )?;
+                let dst = self.scalar(
+                    35,
+                    &[vertex, uint(l.stride), uint(location * 16 + lane * 4)],
+                    false,
+                )?;
+                self.mesh_store(0, dst, v)?;
+            }
+            (169, "emitIndices", &[index, x, y, z]) => {
+                let [vertices, primitives] = mesh.counts.ok_or_else(bad)?;
+                let active = self.compare(36, [index, primitives])?;
+                self.instruction(31 | 1 << 18, &[], &[active])?;
+                let primitive = self.scalar(
+                    35,
+                    &[mesh.group.ok_or_else(bad)?, uint(l.primitives), index],
+                    false,
+                )?;
+                for (i, &corner) in [x, y, z][..l.corners as usize].iter().enumerate() {
+                    let valid = self.compare(36, [corner, vertices])?;
+                    let safe = self.select([valid, corner, uint(0)])?;
+                    let dst = self.scalar(
+                        35,
+                        &[primitive, uint(l.corners * 4), uint(i as u32 * 4)],
+                        false,
+                    )?;
+                    self.mesh_store(1, dst, safe)?;
+                }
+            }
+            _ => return Err(bad()),
+        }
+        self.code.push(0x0100_0015);
+        Ok(())
+    }
+}

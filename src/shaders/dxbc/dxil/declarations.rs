@@ -14,7 +14,9 @@ pub(super) struct Hull {
     pub patch: Vec<u32>,
 }
 
+#[derive(Default)]
 pub(super) struct Signatures {
+    pub mesh: Option<super::lower::mesh::Outputs>,
     pub hull: Option<Hull>,
     pub stage: u32,
     pub width: Option<u32>,
@@ -374,6 +376,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        mesh: None,
         output_points,
         hull,
         stage,

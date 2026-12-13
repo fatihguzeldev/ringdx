@@ -5,6 +5,7 @@ mod buffers;
 mod feedback;
 mod flow;
 mod math;
+pub(super) mod mesh;
 mod pixel_wave;
 mod scalar;
 mod shared;
@@ -658,6 +659,10 @@ impl Body {
                     float: false,
                 }
             }
+            (168 | 169 | 171, _, _) if self.sig.stage == 13 => {
+                self.mesh_output(op, name, args)?;
+                return Ok(None);
+            }
             (110..=121 | 135 | 136, _, _) => {
                 if self.sig.stage == 0 {
                     self.pixel_wave(op, name, args)?
@@ -822,7 +827,7 @@ fn function(
     } else {
         flow::lower(&mut body, &mut values, ops, count)?;
     }
-    if !values.shared.is_empty() && body.sig.stage != 5 {
+    if !values.shared.is_empty() && !matches!(body.sig.stage, 5 | 13) {
         return Err(invalid(at));
     }
     for (index, &(_, len)) in values.shared.iter().enumerate() {

@@ -3,6 +3,7 @@ use super::{ShaderError, container::Chunk};
 mod bitcode;
 mod declarations;
 mod lower;
+pub(crate) use lower::mesh::MeshShader;
 mod metadata;
 mod signature;
 mod values;
@@ -10,6 +11,12 @@ use values::Value;
 
 pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -> Result<Vec<u32>> {
     let (stage, records) = decode(chunk)?;
+    if stage.stage > 5 {
+        return Err(ShaderError::unsupported(
+            chunk.offset,
+            "mesh pipeline required",
+        ));
+    }
     lower::program(parts, stage, &records, chunk.offset)
 }
 
@@ -31,7 +38,11 @@ fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     let minor = model & 15;
-    if model >> 16 > 5 || model & 0xfff0 != 0x60 || minor > 5 || chunk.word(12)? != 0x100 + minor {
+    if !(model >> 16 <= 5 || model >> 16 == 13 && minor == 5)
+        || model & 0xfff0 != 0x60
+        || minor > 5
+        || chunk.word(12)? != 0x100 + minor
+    {
         return Err(ShaderError::unsupported(
             chunk.offset,
             "DXIL stage or version",
@@ -376,6 +387,20 @@ mod tests {
             assert_eq!(shader.storage_buffers().len(), 2);
             validate(shader.source());
         }
+    }
+
+    #[test]
+    fn mesh_shader_uses_disjoint_group_output_ranges() {
+        use crate::shaders::dxbc::registers;
+        let bytes = fixture!("triangle.ms");
+        assert!(registers(bytes).is_err());
+        let mesh = MeshShader::parse(bytes).unwrap();
+        assert_eq!(mesh.layout.stride, 32);
+        assert_eq!(mesh.vertex.inputs().len(), 2);
+        let cs = mesh.compute;
+        assert_eq!(cs.workgroup_size(), [3, 1, 1]);
+        assert_eq!(cs.storage_buffers().len(), 3);
+        validate(cs.source());
     }
 
     #[test]

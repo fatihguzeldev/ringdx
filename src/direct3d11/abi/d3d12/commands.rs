@@ -70,6 +70,21 @@ impl Process {
                     4,
                 )
             }
+            51 => {
+                if a.u32(2) != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                // CreateCommandList1 returns an initially closed recording.
+                // Its first Reset replaces this private, empty allocator.
+                let allocator = d.create_command_allocator(kind(a.u32(1))?)?;
+                let mut list = d.create_command_list(a.u32(0), &allocator)?;
+                list.close()?;
+                let recording = Recording {
+                    list,
+                    state: Default::default(),
+                };
+                (Object::List(Child::new(d, RefCell::new(recording))), 3)
+            }
             39 => {
                 let desc = memory::read::<12>(h, a[0])?;
                 let kind = match memory::at_u32(&desc, 0) {

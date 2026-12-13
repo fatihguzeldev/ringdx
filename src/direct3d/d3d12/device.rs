@@ -211,6 +211,11 @@ impl Device {
     pub(super) fn owner(&self) -> Owner {
         Owner(self.0.clone())
     }
+    pub(crate) fn remove(&self) {
+        self.0.device.loss().report();
+        self.1.cancel();
+    }
+
     pub fn removal_reason(&self) -> Result<()> {
         self.0.device.removal_reason().map_err(Into::into)
     }

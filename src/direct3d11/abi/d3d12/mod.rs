@@ -56,10 +56,10 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_3,
+            Self::Device(_) => Interface::Device12_8,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
-            Self::Texture(_) | Self::Buffer(_) => Interface::Resource12,
+            Self::Texture(_) | Self::Buffer(_) => Interface::Resource12_2,
         }
     }
 
@@ -164,7 +164,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_3.derives(interface) {
+        if !Interface::Device12_8.derives(interface) {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
@@ -347,7 +347,7 @@ impl Process {
             }
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
-            9 | 12 | 39 | 41 => self.create_commands(host, d, slot, args),
+            9 | 12 | 39 | 41 | 51 => self.create_commands(host, d, slot, args),
             13 => features::check(host, &d, args),
             14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
             25 => heap::allocation(host, args),
@@ -392,6 +392,30 @@ impl Process {
             38 => resource::footprints(host, args),
             42 => self.tiling12(host, &d, args),
             47 => self.pipeline_stream12(host, d, args),
+            // Device4 adds an optional protected session before the IID.
+            53 if args[5] == 0 => self.committed_resource(
+                host,
+                &d,
+                Arguments::new(&[
+                    args[0], args[1], args[2], args[3], args[4], args[6], args[7],
+                ]),
+            ),
+            54 if args[1] == 0 => {
+                self.create_heap12(host, d, Arguments::new(&[args[0], args[2], args[3]]))
+            }
+            55 if args[3] == 0 => self.create_reserved12(
+                host,
+                &d,
+                Arguments::new(&[args[0], args[1], args[2], args[4], args[5]]),
+            ),
+            58 => {
+                d.remove();
+                Ok(0)
+            }
+            59 => {
+                d.check_live()?;
+                memory::bytes(host, args[0], &0u32.to_le_bytes())
+            }
             43 => {
                 memory::bytes(
                     host,

@@ -145,8 +145,10 @@ impl<'a> Window<'a> {
         queries: &Active,
     ) -> Result<()> {
         if let Some(parent) = &mut self.parents {
-            if self.reused {
-                renderer.clear_modern_buffer(&parent.payload, 0..parent.payload.size(), 0, None)?;
+            if self.reused && self.shape.resident {
+                // A zero-sized or predicated dispatch cannot publish its live count.
+                // Every executing parent initializes its own grid before guest code.
+                renderer.clear_modern_buffer(&parent.payload, 12..16, 0, None)?;
             }
             dispatch(
                 renderer,
@@ -161,7 +163,7 @@ impl<'a> Window<'a> {
                 self.reused = true;
                 let live = match groups {
                     modern::DispatchGroups::Direct([n, _, _]) => n,
-                    // Unused parents have a zero grid after the clear above.
+                    // The GPU clamps this upper bound to the published count.
                     modern::DispatchGroups::Indirect { .. } => self.shape.groups,
                 };
                 return graphics.encode_draw(

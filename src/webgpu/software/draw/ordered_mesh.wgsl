@@ -8,7 +8,10 @@ var<workgroup> mesh_primitive: SoftwarePrimitive;
 fn software_draw(@builtin(local_invocation_index) lane: u32) {
     software_begin_ordered(lane);
     let input_stride = inline_metadata[0].y >> 2u;
-    if lane == 0u { mesh_parents_live = select(0u, captured_arguments[0], captured_arguments[1] != 0u); }
+    if lane == 0u {
+        let live = min(mesh_parent_word(3u), captured_arguments[0]);
+        mesh_parents_live = select(0u, live, captured_arguments[1] != 0u);
+    }
     let parents = workgroupUniformLoad(&mesh_parents_live);
     for (var parent = 0u; parent < parents; parent++) {
         let base = parent * input_stride;

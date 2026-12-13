@@ -1,6 +1,7 @@
 //! One parent group publishes its child grid and payload exactly once.
 //! Prove a bound on fanout before allocating GPU output slices.
 use super::super::super::values::Address;
+use super::super::wave::GROUP_INDEX;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -213,6 +214,31 @@ impl Body {
         }
     }
 
+    fn parent_base(&mut self) -> Result<Value> {
+        let linear = self.group_linear();
+        self.binary(
+            2,
+            [
+                linear,
+                uint(16 + self.sig.payload_bytes.next_multiple_of(16)),
+            ],
+        )
+    }
+
+    // Initialize each live header before guest control flow. A parent that
+    // emits no children must not inherit a grid from the preceding window.
+    pub(in crate::shaders::dxbc::dxil::lower) fn begin_amplification(&mut self) -> Result<()> {
+        let base = self.parent_base()?;
+        self.instruction(31, &[], &[GROUP_INDEX])?;
+        self.mesh_store(0, base, uint(0))?;
+        // The fourth header word of parent zero bounds the resident loop,
+        // even when this particular parent skips DispatchMesh.
+        self.instruction(31, &[], &[base])?;
+        self.mesh_store(0, uint(12), dim(3))?;
+        self.code.extend([0x0100_0015, 0x0100_0015]);
+        Ok(())
+    }
+
     pub(in crate::shaders::dxbc::dxil::lower) fn amplify(
         &mut self,
         values: &Values,
@@ -237,21 +263,9 @@ impl Body {
             return Err(bad());
         }
         self.sig.amplification = Some(Fanout(dims.map(|d| self.bound(d))));
-        let linear = self.group_linear();
-        let base = self.binary(
-            2,
-            [
-                linear,
-                uint(16 + self.sig.payload_bytes.next_multiple_of(16)),
-            ],
-        )?;
+        let base = self.parent_base()?;
         self.code.push(0x0100_18be);
-        let lane = Value::Scalar {
-            file: 36,
-            index: 0,
-            lane: 0,
-            float: false,
-        };
+        let lane = GROUP_INDEX;
         self.instruction(31, &[], &[lane])?;
         for (i, v) in dims.into_iter().enumerate() {
             let address = self.binary(0, [base, uint(4 * i as u32)])?;

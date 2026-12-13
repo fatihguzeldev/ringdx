@@ -1036,6 +1036,9 @@ fn function(
         group_bounds: Default::default(),
         at,
     };
+    if body.sig.stage == 14 {
+        body.begin_amplification()?;
+    }
     if body.sig.threads != 0 && values.names.values().any(|n| n.starts_with("dx.op.quad")) {
         body.prepare_quad_index()?;
     }

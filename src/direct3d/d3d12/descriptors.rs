@@ -257,7 +257,13 @@ struct Slots {
 
 /// Volatile descriptors for a single reflected shader stage. Buffer ranges are bytes.
 #[derive(Clone)]
-pub struct ShaderTable(Rc<Slots>);
+pub struct ShaderTable(Rc<Slots>, Option<GraphicsWrites>);
+
+#[derive(Clone)]
+struct GraphicsWrites {
+    slots: Rc<Slots>,
+    visible: u64,
+}
 
 fn set<T>(slots: &mut Vec<Option<T>>, index: u32, value: Option<T>) -> Result<()> {
     let index = index as usize;
@@ -276,30 +282,58 @@ fn set<T>(slots: &mut Vec<Option<T>>, index: u32, value: Option<T>) -> Result<()
 
 impl ShaderTable {
     pub(super) fn producer(device: Owner, pso: &GraphicsPipeline, stage: ResourceStage) -> Self {
-        Self(Rc::new(Slots {
-            device,
-            shader: Layout::Producer(pso.clone(), stage),
-            views: RefCell::default(),
-            links: RefCell::default(),
-        }))
+        Self(
+            Rc::new(Slots {
+                device,
+                shader: Layout::Producer(pso.clone(), stage),
+                views: RefCell::default(),
+                links: RefCell::default(),
+            }),
+            None,
+        )
     }
 
     pub(super) fn compute(device: Owner, shader: Rc<ComputeShader>) -> Self {
-        Self(Rc::new(Slots {
-            device,
-            shader: Layout::Compute(shader),
-            views: RefCell::default(),
-            links: RefCell::default(),
-        }))
+        Self(
+            Rc::new(Slots {
+                device,
+                shader: Layout::Compute(shader),
+                views: RefCell::default(),
+                links: RefCell::default(),
+            }),
+            None,
+        )
     }
 
     pub(super) fn graphics(device: Owner, pipeline: Rc<Pipeline>, stage: ShaderStage) -> Self {
-        Self(Rc::new(Slots {
-            device,
-            shader: Layout::Graphics(pipeline, stage),
-            views: RefCell::default(),
-            links: RefCell::default(),
-        }))
+        Self(
+            Rc::new(Slots {
+                device,
+                shader: Layout::Graphics(pipeline, stage),
+                views: RefCell::default(),
+                links: RefCell::default(),
+            }),
+            None,
+        )
+    }
+
+    // Resolve all graphics writes (including volatile descriptor links)
+    // into one snapshot so alias and counter checks span every producer.
+    pub(super) fn share_writes(&mut self, owner: &Self, visible: u64) {
+        self.1 = Some(GraphicsWrites {
+            slots: owner.0.clone(),
+            visible,
+        });
+    }
+
+    pub(super) fn uav(&self, slot: u32) -> Result<Self> {
+        match &self.1 {
+            Some(writes) if slot < 64 && writes.visible & (1u64 << slot) != 0 => {
+                Ok(Self(writes.slots.clone(), None))
+            }
+            Some(_) => Err(Error::INVALID_ARGUMENT),
+            None => Ok(self.clone()),
+        }
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
@@ -310,12 +344,15 @@ impl ShaderTable {
         }
         // Resolve volatile heap entries at ExecuteCommandLists. A submission
         // retains a COW copy, never a mutable slot or a device scheduler.
-        let target = Self(Rc::new(Slots {
-            device: self.0.device.clone(),
-            shader: self.0.shader.clone(),
-            views: RefCell::new(views),
-            links: RefCell::default(),
-        }));
+        let target = Self(
+            Rc::new(Slots {
+                device: self.0.device.clone(),
+                shader: self.0.shader.clone(),
+                views: RefCell::new(views),
+                links: RefCell::default(),
+            }),
+            None,
+        );
         for link in links.iter() {
             link.bind(&target)?;
         }
@@ -392,8 +429,9 @@ impl ShaderTable {
     }
 
     pub fn write_uav(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
-        self.write_storage(
-            self.buffer(slot, StorageAccess::ReadWrite)?,
+        let table = self.uav(slot)?;
+        table.write_storage(
+            table.buffer(slot, StorageAccess::ReadWrite)?,
             None,
             view,
             None,
@@ -420,8 +458,9 @@ impl ShaderTable {
         format: TypedFormat,
         view: Option<(&Buffer, Range<u32>)>,
     ) -> Result<()> {
-        self.write_storage(
-            self.buffer(slot, StorageAccess::ReadWrite)?,
+        let table = self.uav(slot)?;
+        table.write_storage(
+            table.buffer(slot, StorageAccess::ReadWrite)?,
             Some(format),
             view,
             None,
@@ -434,8 +473,9 @@ impl ShaderTable {
         view: (&Buffer, Range<u32>),
         counter: (&Buffer, u32),
     ) -> Result<()> {
-        self.write_storage(
-            self.buffer(slot, StorageAccess::ReadWrite)?,
+        let table = self.uav(slot)?;
+        table.write_storage(
+            table.buffer(slot, StorageAccess::ReadWrite)?,
             None,
             Some(view),
             Some(counter),
@@ -653,7 +693,7 @@ impl ShaderTable {
     }
 
     pub fn write_texture_uav(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
-        self.write_storage_view(
+        self.uav(slot)?.write_storage_view(
             slot,
             texture.map(|t| {
                 (

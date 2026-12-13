@@ -36,6 +36,9 @@ pub struct GraphicsPipeline {
     pub(super) geometry: Option<Rc<modern::GeometryPipeline>>,
     pub(super) tessellation: Option<Rc<modern::TessellationPipeline>>,
     pub(super) vertex: Rc<dxbc::Shader>,
+    // The renderer has one physical graphics UAV file. Stage visibility
+    // remains a PSO property even when several stages use the same location.
+    pub(super) uav_stages: Option<Rc<[u64; 5]>>,
     topology: modern::InputTopology,
     strip: Option<Rc<modern::stages::Program>>,
     output: Option<Rc<OutputState>>,
@@ -64,7 +67,7 @@ impl GraphicsPipeline {
             self.producer(stage)
                 .map(|_| ShaderTable::producer(self.device.clone(), self, stage))
         };
-        Ok(GraphicsTable {
+        let mut table = GraphicsTable {
             pipeline: self.clone(),
             vertex: stage(Vertex).unwrap_or_else(|| {
                 ShaderTable::graphics(
@@ -79,7 +82,18 @@ impl GraphicsPipeline {
                 ShaderStage::Pixel,
             ),
             extra: [stage(Geometry), stage(Hull), stage(Domain)],
-        })
+        };
+        if let Some(mask) = &self.uav_stages {
+            let shared = table.pixel.clone();
+            table.vertex.share_writes(&shared, mask[0]);
+            table.pixel.share_writes(&shared, mask[1]);
+            for (entry, &slots) in table.extra.iter_mut().zip(&mask[2..]) {
+                if let Some(stage) = entry {
+                    stage.share_writes(&shared, slots);
+                }
+            }
+        }
+        Ok(table)
     }
 }
 
@@ -374,7 +388,11 @@ impl<'a> Graphics<'a> {
             && viewports.iter().any(|v| v.width > 0. && v.height > 0.)
             && scissors.is_none_or(|s| !s.is_empty())
             && capture.is_none_or(|layout| layout.rasterized_stream.is_some());
-        if !raster_enabled && capture.is_none() && queries.pipeline.is_empty() {
+        if !raster_enabled
+            && capture.is_none()
+            && queries.pipeline.is_empty()
+            && state.uav_stages.is_none()
+        {
             return Ok(());
         }
         let regions = modern::RasterRegions::new(viewports, scissors);

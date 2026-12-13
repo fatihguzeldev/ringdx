@@ -4,12 +4,9 @@ use super::{
     Buffer, CommandList, ComputePipeline, Device, Error, GraphicsPipeline, HeapType, QueueType,
     Result, ShaderTable,
 };
+use crate::graphics::modern::{InputTopology, SamplerBinding};
 use crate::shaders::dxbc::{
     self, BindingFile as File, Registers, ResourceStage as Stage, StorageAccess, StorageKind,
-};
-use crate::{
-    graphics::modern::{InputTopology, SamplerBinding},
-    shaders::ShaderStage,
 };
 use std::{borrow::Cow, rc::Rc};
 
@@ -199,6 +196,7 @@ impl Pipeline {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut inputs = Vec::new();
+        let mut writes = [None; dxbc::UAV_SLOTS];
         for (index, stage) in [
             Stage::Vertex,
             Stage::Pixel,
@@ -229,18 +227,38 @@ impl Pipeline {
                 for b in &shader.buffer_srvs[index] {
                     inputs.push(link.buffer(b)?);
                 }
-                if constant == ShaderStage::Pixel {
-                    for b in &shader.pixel_uavs {
-                        inputs.push(link.buffer(b)?);
-                    }
-                    for t in &shader.pixel_storage_textures {
-                        inputs.push(link.input(File::Uav, t.slot, 0)?);
-                    }
-                }
                 (shader.textures(), shader.samplers())
             } else {
                 continue;
             };
+            // Validate every declaring stage, including denied stages sharing
+            // an all-visible root. Bind one descriptor per physical UAV slot.
+            let mask = graphics.uav_stages.as_ref().map_or_else(
+                || if stage == Stage::Pixel { u64::MAX } else { 0 },
+                |stages| stages[index],
+            );
+            let mut add = |input: Input| -> Result<()> {
+                if root.flags & (1 << visibility(stage)) != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let target = (input.region, input.offset);
+                match writes[input.slot as usize].replace(target) {
+                    None => inputs.push(input),
+                    Some(prior) if prior != target => return Err(Error::UNSUPPORTED),
+                    _ => {}
+                }
+                Ok(())
+            };
+            for b in &shader.pixel_uavs {
+                if mask & (1 << b.slot) != 0 {
+                    add(link.buffer(b)?)?;
+                }
+            }
+            for t in &shader.pixel_storage_textures {
+                if mask & (1 << t.slot) != 0 {
+                    add(link.input(File::Uav, t.slot, 0)?)?;
+                }
+            }
             for t in textures.iter().filter(|t| t.stage == stage) {
                 inputs.push(link.input(File::Srv, t.slot, 0)?);
             }
@@ -597,7 +615,11 @@ impl State {
                             Stage::Domain => table.domain()?,
                             Stage::Compute => return Err(Error::INVALID_ARGUMENT),
                         };
-                        args.apply(input, root, stage)?;
+                        if root.regions[input.region].file == File::Uav {
+                            args.apply(input, root, &stage.uav(input.slot)?)?;
+                        } else {
+                            args.apply(input, root, stage)?;
+                        }
                     }
                     list.set_graphics_table(&table);
                 }

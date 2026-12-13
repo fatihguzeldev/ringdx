@@ -263,21 +263,41 @@ impl Device {
             })
             .transpose()?;
         let caps = self.raster_capabilities();
-        if vertex.has_unordered_access()
-            || geometry
-                .as_ref()
-                .and_then(|g| g.stage.shader())
-                .is_some_and(|g| g.requires_unordered_access())
-            || hull.as_ref().is_some_and(|h| h.requires_unordered_access())
-            || domain
-                .as_ref()
-                .is_some_and(|d| d.requires_unordered_access())
-            || pixel.as_ref().is_some_and(|p| {
-                p.rasterizer_ordered_uavs() != 0 && !caps.rasterizer_ordered_views
-                    || p.writes_stencil_ref() && !caps.ps_specified_stencil_ref
-                    || p.reads_inner_coverage() && caps.conservative_rasterization_tier < 3
-            })
-        {
+        let gs = geometry
+            .as_ref()
+            .and_then(|g| g.stage.shader())
+            .and_then(|s| s.uav_shader());
+        let ds = domain.as_ref().and_then(|s| s.uav_shader());
+        let hs = hull.as_ref().filter(|h| h.has_unordered_access());
+        let uav_stages =
+            if vertex.has_unordered_access() || gs.is_some() || ds.is_some() || hs.is_some() {
+                let mask = |s: &dxbc::Shader| {
+                    s.buffer_uavs()
+                        .map(|b| b.slot)
+                        .chain(s.texture_uavs().iter().map(|t| t.slot))
+                        .fold(0u64, |bits, slot| bits | 1u64 << slot)
+                };
+                Some(Rc::new([
+                    mask(&vertex),
+                    pixel.as_deref().map_or(0, mask),
+                    gs.map_or(0, mask),
+                    hs.map_or(0, |h| {
+                        h.buffer_uavs()
+                            .iter()
+                            .map(|b| b.slot)
+                            .chain(h.texture_uavs().iter().map(|t| t.slot))
+                            .fold(0u64, |bits, slot| bits | 1u64 << slot)
+                    }),
+                    ds.map_or(0, mask),
+                ]))
+            } else {
+                None
+            };
+        if pixel.as_ref().is_some_and(|p| {
+            p.rasterizer_ordered_uavs() != 0 && !caps.rasterizer_ordered_views
+                || p.writes_stencil_ref() && !caps.ps_specified_stencil_ref
+                || p.reads_inner_coverage() && caps.conservative_rasterization_tier < 3
+        }) {
             return Err(Error::UNSUPPORTED);
         }
         let link = |inputs, topology: InputTopology| {
@@ -312,6 +332,7 @@ impl Device {
         }
         Ok(GraphicsPipeline {
             device: self.owner(),
+            uav_stages,
             pipeline,
             vertex,
             geometry,

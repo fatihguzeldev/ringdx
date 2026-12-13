@@ -1,6 +1,7 @@
 //! Lower scalar SSA into the same SM5.1 register representation as tokenized
 //! shaders. Descriptor locations stay in their original register spaces until
 //! the common pipeline linker packs them into per-stage backend slots.
+mod buffers;
 mod flow;
 mod math;
 use super::{
@@ -16,6 +17,7 @@ struct Body {
     code: Vec<u32>,
     sig: Signatures,
     temps: u32,
+    buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
     reads_status: bool,
     at: usize,
@@ -323,6 +325,7 @@ impl Body {
                     return Err(bad());
                 }
                 let dst = self.temp()?;
+                self.buffer_masks.resize(dst as usize + 1, 0);
                 let mut operands = vec![0x0010_0012, dst];
                 let status = self.feedback(&mut operands, self.reads_status)?;
                 address.source(&mut operands, at)?;
@@ -336,7 +339,7 @@ impl Body {
                 };
                 index.emit(
                     &mut operands,
-                    if class == 0 { 0x0020_7006 } else { 0x0021_e006 },
+                    if class == 0 { 0x0020_7e46 } else { 0x0021_ee46 },
                 );
                 self.instruction(
                     if status.is_some() {
@@ -350,7 +353,7 @@ impl Body {
                 Vector {
                     status,
                     index: dst,
-                    lanes: 1,
+                    lanes: 4,
                     float: name.ends_with("f32"),
                 }
             }
@@ -361,22 +364,29 @@ impl Body {
                     Handle { class: 1, index },
                     address,
                     byte,
-                    value,
-                    Undef,
-                    Undef,
-                    Undef,
-                    Constant(1, false),
+                    x,
+                    y,
+                    z,
+                    w,
+                    Constant(mask, false),
                 ],
             ) => {
-                if value.float(at)? != name.ends_with("f32") || address.float(at)? {
+                if address.float(at)? || !matches!(mask, 1 | 3 | 7 | 15) {
                     return Err(bad());
                 }
-                let resource = |out: &mut Vec<u32>| index.emit(out, 0x0021_e012);
-                match byte {
-                    Undef => self.emit(166, &[address, value], resource)?,
-                    _ if !byte.float(at)? => self.emit(168, &[address, byte, value], resource)?,
+                let mut operands = Vec::with_capacity(12);
+                index.emit(&mut operands, 0x0021_e002 | mask << 4);
+                address.source(&mut operands, at)?;
+                let op = match byte {
+                    Undef => 166,
+                    _ if !byte.float(at)? => {
+                        byte.source(&mut operands, at)?;
+                        168
+                    }
                     _ => return Err(bad()),
-                }
+                };
+                self.buffer_data(&mut operands, &[x, y, z, w], mask, name.ends_with("f32"))?;
+                self.instruction(op, &operands, &[])?;
                 return Ok(None);
             }
             (78 | 79, _, [Handle { class: 1, index }, rest @ ..]) => {
@@ -568,6 +578,9 @@ impl Body {
                         float: false,
                     }));
                 }
+                if let Some(mask) = self.buffer_masks.get_mut(index as usize) {
+                    *mask |= 1 << lane;
+                }
                 if lane >= u64::from(lanes) {
                     return Err(ShaderError::unsupported(at, "DXIL buffer load component"));
                 }
@@ -619,6 +632,7 @@ pub(super) fn program(
         code: vec![],
         sig,
         temps: 0,
+        buffer_masks: Vec::new(),
         thread_mask: [0; 4],
         reads_status: records
             .iter()
@@ -653,6 +667,7 @@ pub(super) fn program(
     if body.temps > 0 {
         words.extend([0x0200_0068, body.temps]);
     }
+    body.finish_loads()?;
     words.extend(body.code);
     words.push(0x0100_003e);
     words[1] = words.len() as u32;

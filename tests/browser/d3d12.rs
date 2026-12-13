@@ -225,6 +225,12 @@ async fn verify_dxil_control_flow(
         let previous_lane = (i as u32 + 7) & 7;
         expected.push(x + previous_lane + 7);
     }
+    for v in input.chunks_exact(4) {
+        expected.extend([v[3] + 10, v[2] + 20, v[1] + 30, v[0] + 40]);
+    }
+    for v in input.chunks_exact(2) {
+        expected.extend([v[0] ^ v[1], v[1] * 3]);
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -264,6 +270,8 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/bits.cs.dxil"),
         include_bytes!("../support/dxil/division.cs.dxil"),
         include_bytes!("../support/dxil/atomic.cs.dxil"),
+        include_bytes!("../support/dxil/vector.cs.dxil"),
+        include_bytes!("../support/dxil/pairs.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

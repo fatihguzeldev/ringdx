@@ -3,10 +3,12 @@
 async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
 
+    use ringdx::graphics::modern::TextureAspect::{Color, Depth, Stencil};
+
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const STATUS: u32 = 96 + 12 * 24;
+    const STATUS: u32 = 96 + 13 * 24;
     const BYTES: u32 = STATUS + 24;
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
@@ -85,18 +87,22 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     }
     let [gather, feedback] = extra;
     let mut shapes = [
-        (2, 2, 1, 1, 0),
-        (4, 6, 4, 1, 0),
-        (5, 8, 1, 2, 0),
-        (6, 9, 1, 6, 0),
-        (7, 3, 1, 2, 0),
-        (8, 5, 1, 2, 0),
-        (9, 7, 4, 2, 0),
-        (10, 10, 1, 12, 0),
-        (3, 4, 1, 1, 0),
+        (2, 2, 1, 1, Color, 0),
+        (4, 6, 4, 1, Color, 0),
+        (5, 8, 1, 2, Color, 0),
+        (6, 9, 1, 6, Color, 0),
+        (7, 3, 1, 2, Color, 0),
+        (8, 5, 1, 2, Color, 0),
+        (9, 7, 4, 2, Color, 0),
+        (10, 10, 1, 12, Color, 0),
+        (3, 4, 1, 1, Color, 0),
+        (3, 4, 1, 1, Depth, 0),
+        (3, 4, 1, 1, Stencil, 0),
     ];
-    for (shape, _, _, _, pso) in &mut shapes {
-        let pixel = if *shape == 3 {
+    for (shape, _, _, _, aspect, pso) in &mut shapes {
+        let pixel = if *aspect == Stencil {
+            modern_shader_bytes::indexed_stencil_pixel_shader()
+        } else if *shape == 3 {
             modern_shader_bytes::indexed_gather_pixel_shader(true, false)
         } else {
             modern_shader_bytes::graphics_indexed_textures(*shape).1
@@ -291,14 +297,22 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // Preserve the prefilled blocks with an empty Map read range.
     call!(upload, 8, &[0, 32, 64]);
     call!(upload, 9, &[0, 0]);
+    h.host.words(352, &[1, 2048, 1, 0]);
+    let comparison = create!(DescriptorHeap12, 14, 352);
+    call!(comparison, 9, &[64]);
+    let comparison_cpu = h.host.pointer(64).map_err(js)?;
+    // Point comparison with EQUAL, clamped to the single texel.
+    h.host
+        .words(608, &[0x80, 3, 3, 3, 0, 1, 3, 0, 0, 0, 0, 0, 0]);
+    for index in [0, 15, 16, 2046, 2047] {
+        call!(dev, 22, &[608, comparison_cpu + stride * index]);
+    }
+    call!(comparison, 10, &[64]);
+    let comparison_gpu = h.host.pointer(64).map_err(js)?;
     // Each shape uses its own heap so the GPU sees the exact descriptor
     // class at acceptance, including repeated indices and one null.
     h.host.words(384, &[1]);
-    // Exercise the same comparison shader on color and depth planes.
-    let cases = shapes.into_iter().flat_map(|shape| {
-        std::iter::once((shape, false)).chain((shape.0 == 3).then_some((shape, true)))
-    });
-    for (i, ((shape, dimension, samples, layers, pso), depth)) in cases.enumerate() {
+    for (i, (shape, dimension, samples, layers, aspect, pso)) in shapes.into_iter().enumerate() {
         h.host.words(352, &[0, 129, 1, 0]);
         let heap = create!(DescriptorHeap12, 14, 352);
         call!(heap, 9, &[64]);
@@ -306,7 +320,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(heap, 10, &[64]);
         let table = h.host.pointer(64).map_err(js)?;
         h.host.memory[480..488].copy_from_slice(&heap.to_le_bytes());
-        let dsv = if depth {
+        let dsv = if aspect != Color {
             h.host.words(352, &[3, 1, 0, 0]);
             let heap = create!(DescriptorHeap12, 14, 352);
             call!(heap, 9, &[64]);
@@ -314,26 +328,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         } else {
             0
         };
-        let sampler_gpu = if shape == 3 {
-            h.host.words(352, &[1, 2048, 1, 0]);
-            let comparison = create!(DescriptorHeap12, 14, 352);
-            h.host.memory[488..496].copy_from_slice(&comparison.to_le_bytes());
-            call!(comparison, 9, &[64]);
-            let cpu = h.host.pointer(64).map_err(js)?;
-            // Point comparison with EQUAL, clamped to the single texel.
-            h.host
-                .words(608, &[0x80, 3, 3, 3, 0, 1, 3, 0, 0, 0, 0, 0, 0]);
-            for index in [0, 15, 16, 2046, 2047] {
-                call!(dev, 22, &[608, cpu + stride * index]);
-            }
-            call!(comparison, 10, &[64]);
-            h.host.pointer(64).map_err(js)?
+        let (sampler_heap, sampler_gpu) = if shape == 3 && aspect != Stencil {
+            (comparison, comparison_gpu)
         } else {
-            sampler_gpu
+            (samplers, sampler_gpu)
         };
+        h.host.memory[488..496].copy_from_slice(&sampler_heap.to_le_bytes());
         call!(list, 28, &[2, 480]);
+        let null = if aspect == Stencil { 42 } else { 28 };
         h.host
-            .words(744, &[28, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
+            .words(744, &[null, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
         call!(dev, 18, &[0, 744, start + step]);
         let kind = match shape {
             2 | 7 => 2,
@@ -359,14 +363,25 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 0,
             ],
         );
-        let colors = [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])];
-        let depths = [
-            (0.25, &[0u64, 128, 9][..]),
-            (0.5, &[127][..]),
-            (0.75, &[2][..]),
-        ];
-        let views = if depth { &depths[..] } else { &colors[..] };
-        for &(red, slots) in views {
+        // Clear value, descriptor indices and (resource, SRV, DSV) formats.
+        // D16/D24 references round up to the chosen texel. The same 0.5
+        // reference falls below the D32 value.
+        let views: &[(f32, &[u64], [u32; 3])] = match aspect {
+            Depth => &[
+                (32768. / 65535., &[0, 128, 9], [53, 56, 55]),
+                (32768. / 65535., &[127], [39, 41, 40]),
+                (8388608. / 16777215., &[2], [44, 46, 45]),
+            ],
+            Stencil => &[
+                (64., &[0, 128, 9], [44, 47, 45]),
+                (128., &[127, 2], [19, 22, 20]),
+            ],
+            Color => &[
+                (0.25, &[0, 128, 9], [56, 56, 0]),
+                (0.5, &[127, 2], [41, 41, 0]),
+            ],
+        };
+        for &(red, slots, [resource, srv, target]) in views {
             let oversized = shape == 8 && red == 0.5;
             // (format, upload offset, destination +X face, component routes)
             let block = match (shape, red == 0.25) {
@@ -382,19 +397,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(744, &[format]);
             }
             if shape == 3 {
-                if depth {
-                    let (resource, srv, target) = match slots[0] {
-                        0 => (53, 56, 55), // D16
-                        2 => (44, 46, 45), // D24S8
-                        _ => (39, 41, 40), // D32
-                    };
-                    h.host.words(448, &[resource, 1, 0, 0, 2]);
-                    h.host.words(744, &[srv]);
+                h.host.words(448, &[resource]);
+                h.host.words(744, &[srv]);
+                if aspect != Color {
+                    h.host.words(464, &[2]);
+                    h.host.words(768, &[u32::from(aspect == Stencil)]);
                     h.host.words(784, &[target, 3, 0, 0, 0, 0]);
-                } else {
-                    let format = if red == 0.25 { 56 } else { 41 };
-                    h.host.words(448, &[format]);
-                    h.host.words(744, &[format]);
                 }
             }
             if matches!(shape, 6 | 10) {
@@ -421,7 +429,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             } else if oversized {
                 h.host.words(444, &[0x10000 | 680]);
             }
-            let initial = if depth {
+            let initial = if aspect != Color {
                 0x10
             } else if block.is_some() {
                 0x400u32
@@ -453,14 +461,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.memory[848..856].copy_from_slice(&image.to_le_bytes());
                 h.host.words(856, &[0, 0, face, 0, 0, 0, 0, 0, 0, 0]);
                 call!(list, 16, &[848, 0, 0, 0, 800, 0]);
-            } else if depth {
+            } else if aspect != Color {
                 call!(dev, 21, &[image, 784, dsv]);
-                let value = if slots[0] == 2 {
-                    8388608f32 / 16777215.
+                let (flags, value, stencil) = if aspect == Stencil {
+                    (3, 0, red as u64)
                 } else {
-                    32768. / 65535.
+                    (1, u64::from(red.to_bits()), 0)
                 };
-                call!(list, 47, &[dsv, 1, u64::from(value.to_bits()), 0, 0, 0]);
+                call!(list, 47, &[dsv, flags, value, stencil, 0, 0]);
             } else {
                 call!(dev, 20, &[image, target_view, rtv]);
                 // 0.5 quantizes to 32768 in R16_UNORM. As an R32_FLOAT
@@ -625,6 +633,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         ("CubeArray", true),
         ("Comparison", false),
         ("DepthComparison", false),
+        ("Stencil", false),
     ]
     .into_iter()
     .zip(h.bytes()[144..].chunks_exact(24))
@@ -634,6 +643,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             .zip([64, 128, 64, 0, 128, 64])
             .enumerate()
         {
+            if kind == "Stencil" {
+                let alpha = if red == 0 { 0 } else { 255 };
+                if pixel != [0, red, 0, alpha] {
+                    return Err(js(format!(
+                        "Indexed stencil lane {lane} returned {pixel:?}"
+                    )));
+                }
+                continue;
+            }
             if matches!(kind, "Comparison" | "DepthComparison") {
                 let equal = if red == 64 || kind == "DepthComparison" && lane == 4 {
                     255

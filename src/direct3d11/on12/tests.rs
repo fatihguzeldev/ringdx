@@ -24,18 +24,23 @@ impl Renderer for Backend {
     fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
         Ok(self.marker.clone())
     }
+    fn supports_depth_shader_views(&self) -> bool {
+        true
+    }
     fn modern_texture_support(
         &self,
         format: PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
         let rgba = format == PixelFormat::Abgr8888;
+        let depth = format == PixelFormat::Z24S8;
         crate::graphics::modern::TextureSupport {
+            depth_stencil: depth,
             mip: rgba,
             texture_1d: rgba,
-            texture_2d: rgba,
+            texture_2d: rgba || depth,
             texture_3d: rgba,
             render_target: rgba,
-            shader_load: rgba,
+            shader_load: rgba || depth,
             multisample_load: rgba,
             sample_count_four: rgba,
             ..Default::default()
@@ -979,4 +984,54 @@ fn linear_arrays_and_volume_mips_keep_their_dimensions_and_checkout_guards() {
     context.flush(&mut backend).unwrap();
     assert_eq!(slice.state(), S::COPY_SOURCE);
     assert_eq!(linear.subresource(7).unwrap().state(), S::COPY_SOURCE);
+}
+
+#[test]
+fn wrapped_typeless_depth_keeps_both_shader_aspects_and_the_native_attachment() {
+    use crate::{direct3d11::DepthTextureFormat, graphics::modern::TextureAspect};
+    use d3d12::texture::layout::Layout;
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let texture = native
+        .create_texture_layout(
+            Layout {
+                dimension: 3,
+                width: 16,
+                height: 16,
+                layers: 1,
+                mips: 1,
+                format: 44,
+            },
+            1,
+            2,
+            S::COMMON,
+        )
+        .unwrap();
+    let wrapped = wrapper
+        .create_wrapped_texture(
+            &texture,
+            ResourceFlags::default(),
+            S::DEPTH_WRITE,
+            S::COMMON,
+        )
+        .unwrap();
+    assert_eq!(
+        wrapped.typeless_depth_format(),
+        Some(DepthTextureFormat::R24G8Typeless)
+    );
+    wrapper.create_depth_stencil_view(&wrapped, 0).unwrap();
+    for aspect in [TextureAspect::Depth, TextureAspect::Stencil] {
+        wrapper
+            .create_depth_shader_resource_view(&wrapped, aspect, 0, 1)
+            .unwrap();
+    }
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let checked = wrapper.unwrap_underlying_resource(&wrapped, queue).unwrap();
+    assert!(checked.same_object(&texture));
+    assert_eq!(
+        (checked.dxgi_format(), checked.attachment_format()),
+        (44, 45)
+    );
+    wrapper.return_underlying_resource(&wrapped, &[]).unwrap();
 }

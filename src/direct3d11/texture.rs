@@ -678,7 +678,16 @@ impl Device {
                 count,
                 pattern: texture.sample_pattern(),
             };
-            self.prepare_texture_2d(desc, dimension, layers, sampling, None, None)?
+            // The native image is typed for attachment access. Preserve
+            // the resource family separately for depth/stencil SRVs and GetDesc.
+            let family = if desc.format.attachment_depth()
+                && DepthTextureFormat::from_dxgi(texture.dxgi_format()).is_some()
+            {
+                Some(self.validate_typeless_depth(desc, dimension, count)?)
+            } else {
+                None
+            };
+            self.prepare_texture_2d(desc, dimension, layers, sampling, None, family)?
         };
         let images = texture.interop_images();
         allocation

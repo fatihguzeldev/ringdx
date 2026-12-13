@@ -248,18 +248,20 @@ impl Device {
         sampling: Sampling,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
-        let samples = sampling.count;
         self.validate_texture_layers(layers)?;
+        let format = self.validate_typeless_depth(desc, dimension, sampling.count)?;
+        self.create_color_or_depth_2d(desc, dimension, layers, sampling, None, Some(format))
+    }
+
+    pub(super) fn validate_typeless_depth(
+        &self,
+        desc: Texture2DDesc,
+        dimension: TextureDimension,
+        samples: u32,
+    ) -> Result<DepthTextureFormat> {
         let format = DepthTextureFormat::from_pixel(desc.format).ok_or(Error::INVALID_ARGUMENT)?;
         if matches!(desc.usage, TextureUsage::Staging(_)) && samples == 1 {
-            return self.create_color_or_depth_2d(
-                desc,
-                dimension,
-                layers,
-                sampling,
-                None,
-                Some(format),
-            );
+            return Ok(format);
         }
         let allowed = TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE;
         if !allowed.contains(desc.bind)
@@ -278,7 +280,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_color_or_depth_2d(desc, dimension, layers, sampling, None, Some(format))
+        Ok(format)
     }
 
     pub fn create_depth_stencil_view(

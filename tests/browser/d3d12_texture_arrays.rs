@@ -134,8 +134,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let tiled = h.host.memory[756] != 0; // D3D12_OPTIONS.TiledResourcesTier
     let mut late = [0; 2];
     for i in 0..130u32 {
-        if i == 129 {
+        if i == 128 {
+            h.host.words(448, &[27]); // RGBA8 typeless
+            h.host.words(640, &[28, 4, 0, 0, 0, 0]);
+        } else if i == 129 {
             h.host.words(432, &[4, 0, 2]);
+            h.host.words(448, &[87]); // BGRA8 UNORM
         }
         // A reserved plane behind dense descriptors must still resolve
         // through its mapped tile when the SRVs share one backing array.
@@ -153,7 +157,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         };
         // RTVs snapshot at recording. The shader-visible table resolves
         // only at submission, including our write to its very last slot.
-        call!(dev, 20, &[image, 0, rtv]);
+        call!(dev, 20, &[image, if i == 128 { 640 } else { 0 }, rtv]);
         let red = (i + 1) as f32 / 255.;
         h.host.words(608, &[red, 0.75, 0.25, 1.].map(f32::to_bits));
         call!(list, 48, &[rtv, 608, 0, 0]);
@@ -266,6 +270,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         );
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
             let oversized = shape == 8 && red == 0.5;
+            if shape == 6 && red == 0.5 {
+                // Equal-size cubes still need individual format selection.
+                h.host.words(448, &[87]);
+                h.host.words(744, &[87]);
+            }
             if oversized {
                 h.host.words(444, &[0x10000 | 95]);
             }
@@ -335,6 +344,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 18, &[late[0], 560, cpu]);
     h.host.words(588, &[0]);
     call!(dev, 18, &[0, 560, end - step]);
+    // Index 9 decodes the same bytes as 0 and 128 through an sRGB SRV.
+    h.host.words(560, &[29]);
+    call!(dev, 18, &[late[0], 560, cpu + step * 9]);
+    h.host.words(560, &[87]);
     call!(dev, 18, &[late[1], 560, end]);
     h.host.words(672, &state(1, 0.));
     for i in [16, 2046] {
@@ -347,6 +360,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 608]);
     call!(result, 8, &[0, 0, 64]);
+    let linear = ((129f32 / 255. + 0.055) / 1.055).powf(2.4);
+    let matches = |bits: u32, expected: f32| {
+        if expected == linear {
+            // Hardware sRGB conversion may round differently across adapters.
+            (f32::from_bits(bits) - expected).abs() < 1. / 255.
+        } else {
+            bits.abs_diff(expected.to_bits()) <= u32::from(expected != 0.)
+        }
+    };
     for (lane, (word, (index, red))) in h
         .bytes()
         .chunks_exact(4)
@@ -356,7 +378,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             (128, 191),
             (999_998, 0),
             (999_999, 130),
-            (9, 10),
+            (9, (linear * 255.).round() as u8),
         ])
         .enumerate()
     {
@@ -372,11 +394,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
         let bits = u32::from_le_bytes(word.try_into().unwrap());
-        let expected = (red as f32 / 255.).to_bits();
+        let expected = if index == 9 {
+            linear
+        } else {
+            red as f32 / 255.
+        };
         // UNORM loads can differ by one ulp. A null descriptor returns zero.
-        if bits.abs_diff(expected) > u32::from(red != 0) {
+        if !matches(bits, expected) {
             return Err(js(format!(
-                "Texture SRV {index} returned {bits:#x}, expected {expected:#x}"
+                "Texture SRV {index} returned {bits:#x}, expected {expected}"
             )));
         }
     }
@@ -439,26 +465,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     }
     // Indices 5–7 select the same texture using three sampler slots.
     // The null SRV on lane 3 ignores even a nonzero border color.
-    let expected = [
-        0.,
-        1.,
-        191. / 255.,
-        0.,
-        220. / 255.,
-        10. / 255.,
-        0.75,
-        10. / 255.,
-    ];
+    let expected = [0., 1., 191. / 255., 0., 220. / 255., linear, 0.75, linear];
     for (lane, (word, red)) in h.bytes()[32..96]
         .chunks_exact(4)
         .zip(expected.into_iter().cycle())
         .enumerate()
     {
         let bits = u32::from_le_bytes(word.try_into().unwrap());
-        let value = f32::to_bits(red);
-        if bits.abs_diff(value) > u32::from(red != 0.) {
+        if !matches(bits, red) {
             return Err(js(format!(
-                "Indexed sample lane {lane} returned {bits:#x}, expected {value:#x}"
+                "Indexed sample lane {lane} returned {bits:#x}, expected {red}"
             )));
         }
     }

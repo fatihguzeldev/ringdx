@@ -848,12 +848,13 @@ impl ShaderTable {
             .ok_or(Error::INVALID_ARGUMENT)?;
         if let Some((t, range)) = texture {
             let range = self.validate_sampled(declared, t, range)?;
+            let planes = t.sample_planes(range)?;
             self.bind_sampled(
-                slot,
+                declared,
                 t,
                 range,
-                t.sample_planes(range)?,
-                declared.feedback_uavs,
+                range.images(&planes)?,
+                planes,
                 (range.min_lod - range.mip as f32).max(0.),
             )
         } else {

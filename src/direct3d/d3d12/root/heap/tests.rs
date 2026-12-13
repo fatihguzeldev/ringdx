@@ -962,6 +962,58 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         .unwrap();
     assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
     assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
+
+    // One typeless image can appear in both linear and sRGB views. The
+    // interpretation belongs to the selector, while tracking stays shared.
+    let rgba = device
+        .create_texture_layout(
+            crate::direct3d::d3d12::texture::layout::Layout {
+                dimension: 3,
+                width: 1,
+                height: 1,
+                layers: 1,
+                mips: 1,
+                format: 27,
+            },
+            1,
+            0,
+            ResourceState::COMMON,
+        )
+        .unwrap();
+    let bgra = device
+        .create_texture_2d([1, 1], PixelFormat::Argb8888, 1, 0, ResourceState::COMMON)
+        .unwrap();
+    write(0, &rgba);
+    write(1, &bgra);
+    let srgb = SampleRange {
+        format: PixelFormat::Abgr8888Srgb,
+        ..rgba.full_range()
+    };
+    heap.write(
+        128,
+        Rc::new(Descriptor::texture_view(&rgba, false, srgb).unwrap()),
+    )
+    .unwrap();
+    let mixed = ShaderTable::snapshot(&table).unwrap();
+    let planes = &mixed.textures[1].as_ref().unwrap().levels;
+    assert_eq!(planes.len(), 3);
+    assert_eq!(planes[0].id(), planes[2].id());
+    assert_eq!(planes[0].format(), PixelFormat::Abgr8888);
+    assert_eq!(planes[1].format(), PixelFormat::Argb8888);
+    assert_eq!(planes[2].format(), PixelFormat::Abgr8888Srgb);
+    let signed = SampleRange {
+        format: PixelFormat::Typed(TypedFormat::Rgba8Snorm),
+        ..srgb
+    };
+    heap.write(
+        128,
+        Rc::new(Descriptor::texture_view(&rgba, false, signed).unwrap()),
+    )
+    .unwrap();
+    assert!(matches!(
+        ShaderTable::snapshot(&table),
+        Err(Error::UNSUPPORTED)
+    ));
 }
 
 #[test]

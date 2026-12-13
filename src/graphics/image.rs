@@ -183,6 +183,18 @@ impl PixelFormat {
         )
     }
 
+    /// Indexed layers can decode their own channel order and transfer curve.
+    /// The scalar type, missing-channel defaults and border range stay shared.
+    pub(crate) fn shares_indexed_sampling(self, other: Self) -> bool {
+        let rgba = |format| {
+            matches!(
+                format,
+                Self::Argb8888 | Self::Abgr8888 | Self::Argb8888Srgb | Self::Abgr8888Srgb
+            )
+        };
+        self == other || rgba(self) && rgba(other)
+    }
+
     pub const fn is_bump(self) -> bool {
         matches!(self, Self::V8U8 | Self::L6V5U5)
     }

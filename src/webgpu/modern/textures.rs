@@ -864,10 +864,11 @@ fn validate_view(
         return Err(RenderError::InvalidCall);
     }
     for level in view.levels.iter() {
-        if array
-            && (level.format() != first.format()
-                || level.sample_count() != first.sample_count()
-                || !binding.indexed && level.bounds() != first.bounds())
+        if binding.indexed && !first.format().shares_indexed_sampling(level.format())
+            || array
+                && (level.sample_count() != first.sample_count()
+                    || !binding.indexed
+                        && (level.format() != first.format() || level.bounds() != first.bounds()))
         {
             return Err(RenderError::InvalidCall);
         }

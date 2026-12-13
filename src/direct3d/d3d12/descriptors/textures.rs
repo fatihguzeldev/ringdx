@@ -21,17 +21,17 @@ impl ShaderTable {
 
     pub(super) fn bind_sampled(
         &self,
-        slot: u32,
+        declared: &TextureUse,
         t: &Texture,
         range: SampleRange,
+        levels: Rc<[crate::graphics::Image]>,
         planes: Rc<[Rc<Color>]>,
-        feedback_uavs: u64,
         resource_min_lod: f32,
     ) -> Result<()> {
         let view = TextureView {
             first_mip: range.mip,
             first_layer: range.layer,
-            levels: range.images(&planes)?,
+            levels,
             aspect: range.aspect,
             dimension: range.dimension,
             depth_or_array_layers: range.layers,
@@ -42,9 +42,9 @@ impl ShaderTable {
         };
         self.update(
             Register::Resource,
-            slot,
-            Some(Retained::Texture(planes, feedback_uavs)),
-            |views| set(&mut views.textures, slot, Some(view)),
+            declared.slot,
+            Some(Retained::Texture(planes, declared.feedback_uavs)),
+            |views| set(&mut views.textures, declared.slot, Some(view)),
         )
     }
 
@@ -92,8 +92,9 @@ impl ShaderTable {
                 || next.levels != base.levels
                 || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
-                || next.format != base.format
-                || (mixed && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
+                || !base.format.shares_indexed_sampling(next.format)
+                || ((mixed || next.format != base.format)
+                    && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {
                 return Err(Error::UNSUPPORTED);
             }
@@ -115,9 +116,14 @@ impl ShaderTable {
         }
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.
+        let count = base.levels as usize * total_layers as usize;
         let mut planes = Vec::new();
         planes
-            .try_reserve_exact(base.levels as usize * total_layers as usize)
+            .try_reserve_exact(count)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut levels = Vec::new();
+        levels
+            .try_reserve_exact(count)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for mip in 0..base.levels {
             for (texture, range) in layers {
@@ -126,6 +132,7 @@ impl ShaderTable {
                 let first = range.layer * stride + range.mip + mip;
                 for face in 0..range.layers {
                     let plane = texture.subresource(first + face * stride)?;
+                    levels.push(plane.color.view_image(range.format)?);
                     planes.push(plane.color);
                 }
             }
@@ -134,11 +141,11 @@ impl ShaderTable {
         base.layer = 0;
         base.layers = total_layers;
         self.bind_sampled(
-            slot,
+            &declared,
             first,
             base,
+            levels.into(),
             planes.into(),
-            declared.feedback_uavs,
             // Sampler specialization needs to know whether any view is
             // clamped. The shader reads the exact minimum from each row.
             maximum_clamp,

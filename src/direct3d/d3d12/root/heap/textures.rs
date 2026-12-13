@@ -83,6 +83,7 @@ impl Heap {
                         range.mip,
                         range.layer,
                         range.layers,
+                        range.format,
                     );
                     let base = if let Some(&(index, base)) = indices.get(&key) {
                         let (_, previous): &(Texture, SampleRange) = &layers[index];

@@ -76,19 +76,24 @@ fn is_tiled(view: &TextureView) -> bool {
     tiled_layers(view).next().is_some()
 }
 
-fn mixed_layers(binding: TextureUse, view: &TextureView) -> bool {
+fn mixed_layers<T: PartialEq>(
+    binding: TextureUse,
+    view: &TextureView,
+    key: impl Fn(&Image) -> T,
+) -> bool {
     binding.indexed
         && view.levels.first().is_some_and(|first| {
+            let original = key(first);
             view.levels
                 .iter()
                 .take(view.depth_or_array_layers as usize)
-                .any(|image| image.bounds() != first.bounds())
+                .any(|image| key(image) != original)
         })
 }
 
 fn requires_atlas(binding: TextureUse, view: &TextureView, layers: u32) -> bool {
     let depth = view.depth_or_array_layers;
-    mixed_layers(binding, view)
+    mixed_layers(binding, view, |image| (image.bounds(), image.format()))
         || match view.dimension {
             TextureDimension::D3 => false,
             TextureDimension::D2MsArray => view
@@ -571,6 +576,7 @@ pub(super) struct Cache {
 struct Plane<'a> {
     image: &'a Image,
     view: &'a TextureView,
+    srgb: bool,
     component: TextureComponent,
     sample: u32,
     bank: usize,
@@ -627,7 +633,7 @@ impl Plane<'_> {
             image: self.image.id(),
             format: self.image.format(),
             aspect: self.view.aspect,
-            srgb: self.view.srgb,
+            srgb: self.srgb,
             component: self.component,
             sample: self.sample,
             tile: self.sparse.as_ref().map(|tile| tile.index),
@@ -693,7 +699,7 @@ impl SparseAlias {
             page: memory.id(),
             format,
             aspect: plane.view.aspect,
-            srgb: plane.view.srgb,
+            srgb: plane.srgb,
             component: plane.component,
             sample: plane.sample,
             samples: plane.image.sample_count(),
@@ -760,7 +766,7 @@ impl<'a> Plan<'a> {
                     0
                 };
             rows[slot + 1] = [mips, samples, alpha, 0];
-            if mixed_layers(binding, view) {
+            if mixed_layers(binding, view, Image::bounds) {
                 // Only mixed tables need per-layer headers. Share all plane
                 // indices so repeated slices can still alias their placements.
                 rows.try_reserve(2 * depth as usize + 1)
@@ -779,6 +785,13 @@ impl<'a> Plan<'a> {
                     let plane = Plane {
                         image,
                         view,
+                        // Indexed SRVs carry their interpretation on each
+                        // plane. Ordinary views retain their shared override.
+                        srgb: if binding.indexed {
+                            image.format().is_srgb()
+                        } else {
+                            view.srgb
+                        },
                         component: binding.component,
                         sample,
                         bank: mode.bank(image),
@@ -934,7 +947,7 @@ fn mip_count(first: &Image, view: &TextureView, indexed: bool, max_size: u32) ->
                 || image.height() != (base.height() >> mip).max(1)
                 || base.width().max(base.height()) > max_size
                 || image.sample_count() != first.sample_count()
-                || image.format() != first.format()
+                || image.format() != base.format()
         }) {
             return Err(RenderError::InvalidCall);
         }
@@ -1339,7 +1352,7 @@ impl Renderer {
                 scratch,
                 source.as_ref(),
                 tile,
-                (format, plane.view.srgb),
+                (format, plane.srgb),
                 span,
             )?)
         } else {
@@ -1431,7 +1444,7 @@ impl Renderer {
         span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
     ) -> Result<()> {
         let format = plane.image.format();
-        let projection = sparse_projection(format, plane.view.aspect, plane.view.srgb)
+        let projection = sparse_projection(format, plane.view.aspect, plane.srgb)
             .ok_or(RenderError::Unsupported)?;
         let [bytes, samples] = [format.bytes_per_pixel(), plane.image.sample_count()];
         let pipeline = self
@@ -1545,11 +1558,12 @@ impl Renderer {
                 wgpu::TextureViewDimension::D2,
                 std::slice::from_ref(image),
                 1,
-                plane.view.srgb,
+                plane.srgb,
             );
         }
         let single = TextureView {
             levels: Rc::from([image.clone()]),
+            srgb: plane.srgb,
             depth_or_array_layers: 1,
             dimension: if samples == 1 {
                 TextureDimension::D2

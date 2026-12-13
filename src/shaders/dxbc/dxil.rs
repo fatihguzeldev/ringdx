@@ -431,6 +431,7 @@ mod tests {
             fixture!("choose.cs"),
             fixture!("branch.cs"),
             fixture!("switch.cs"),
+            fixture!("switch_wave.cs"),
             fixture!("loop.cs"),
             fixture!("math.cs"),
             fixture!("local.cs"),

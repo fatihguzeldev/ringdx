@@ -61,10 +61,7 @@ impl Graph {
             .iter()
             .any(|b| !b.waves.is_empty())
         {
-            return Err(super::ShaderError::unsupported(
-                body.at,
-                "DXIL switch with wave instructions",
-            ));
+            return self.masked_switch(body, values, id, switch, arms, depth);
         }
         body.instruction(76, &[], &[switch.selector])?;
         for (target, labels) in switch.targets {
@@ -80,6 +77,61 @@ impl Graph {
             body.code.push(0x0100_0002);
         }
         body.code.push(0x0100_0017);
+        Ok(())
+    }
+
+    // A structured switch cannot be temporarily closed around subgroup
+    // exchanges. Disjoint predicates let the usual branch lowering move
+    // those exchanges while keeping ordinary case effects conditional.
+    fn masked_switch(
+        &mut self,
+        body: &mut Body,
+        values: &Values,
+        id: usize,
+        switch: Switch,
+        arms: &mut Vec<(Value, bool)>,
+        depth: usize,
+    ) -> Result<()> {
+        let join = self.blocks[id].join;
+        if arms.is_empty() {
+            self.initialize_arms(body, id, join)?;
+        }
+        // A nested exchange can use these predicates outside any surrounding
+        // branch. Define them there too, using the already guarded SSA input.
+        body.close_arms(arms);
+        let mut active = Vec::with_capacity(switch.targets.len());
+        let mut matched = None;
+        let union = |body: &mut Body, prev, mask| match prev {
+            None => Ok(mask),
+            Some(value) => body.binary(11, [value, mask]),
+        };
+        for (target, labels) in switch.targets {
+            if target == switch.default {
+                continue;
+            }
+            let mut test = None;
+            for label in labels {
+                let bit = body.compare(32, [switch.selector, Value::Constant(label, false)])?;
+                test = Some(union(body, test, bit)?);
+            }
+            let test = test.ok_or_else(|| invalid(body.at))?;
+            matched = Some(union(body, matched, test)?);
+            active.push((target, test, true));
+        }
+        active.push((
+            switch.default,
+            matched.unwrap_or(Value::Boolean(false)),
+            false,
+        ));
+        body.open_arms(arms)?;
+        for (target, test, yes) in active {
+            body.instruction(31 | (u32::from(yes) << 18), &[], &[test])?;
+            self.edge(body, values, id, target)?;
+            arms.push((test, yes));
+            self.region(body, values, target, join, arms, depth + 1)?;
+            arms.pop();
+            body.code.push(0x0100_0015);
+        }
         Ok(())
     }
 }

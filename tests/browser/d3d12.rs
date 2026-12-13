@@ -250,6 +250,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/choose.cs.dxil"),
     include_bytes!("../support/dxil/branch.cs.dxil"),
     include_bytes!("../support/dxil/switch.cs.dxil"),
+    include_bytes!("../support/dxil/switch_wave.cs.dxil"),
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
     include_bytes!("../support/dxil/bits.cs.dxil"),
@@ -318,6 +319,19 @@ async fn verify_dxil_control_flow(
             19 => x ^ i as u32,
             _ => 100 + x,
         });
+    }
+    let mut prefix = 0;
+    for x in input {
+        let sum = match x {
+            3 | 11 => 3 + 11,
+            7 | 12 | 19 => {
+                let result = 19 + prefix;
+                prefix += x;
+                result
+            }
+            _ => 2 + 4 + 6, // indices of lanes in the default arm
+        };
+        expected.push(sum + 8);
     }
     for i in 0..8 {
         expected.push(input[..i].iter().sum());

@@ -276,6 +276,15 @@ impl Graph {
         Ok(())
     }
 
+    fn initialize_arms(&self, body: &mut Body, id: usize, join: usize) -> Result<()> {
+        // Exchanges temporarily close the branch. Define its local registers
+        // (including outgoing phi copies) before any arm runs.
+        for temp in self.blocks[id].temp_end..self.blocks[join].phi_end {
+            body.instruction(54, &[0x0010_00f2, temp], &[Value::Constant(0, false)])?;
+        }
+        Ok(())
+    }
+
     fn region(
         &mut self,
         body: &mut Body,
@@ -340,22 +349,12 @@ impl Graph {
                     self.edge(body, values, id, join)?;
                 }
                 Exit::Branch(test, yes, no) => {
-                    let start = block.temp_end;
                     if arms.is_empty()
                         && self.blocks[id + 1..join]
                             .iter()
                             .any(|b| !b.waves.is_empty())
                     {
-                        // Exchanges temporarily close the branch. Define its
-                        // local registers (including outgoing phi copies)
-                        // for inactive lanes before either arm runs.
-                        for temp in start..self.blocks[join].phi_end {
-                            body.instruction(
-                                54,
-                                &[0x0010_00f2, temp],
-                                &[Value::Constant(0, false)],
-                            )?;
-                        }
+                        self.initialize_arms(body, id, join)?;
                     }
                     body.instruction(31 | 1 << 18, &[], &[test])?;
                     self.edge(body, values, id, yes)?;

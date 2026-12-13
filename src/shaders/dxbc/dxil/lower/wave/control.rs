@@ -99,12 +99,12 @@ impl Body {
         Ok(())
     }
 
-    fn close_arms(&mut self, arms: &[(Value, bool)]) {
+    pub(in super::super) fn close_arms(&mut self, arms: &[(Value, bool)]) {
         self.code
             .extend(std::iter::repeat_n(0x0100_0015, arms.len()));
     }
 
-    fn open_arms(&mut self, arms: &[(Value, bool)]) -> Result<()> {
+    pub(in super::super) fn open_arms(&mut self, arms: &[(Value, bool)]) -> Result<()> {
         for &(test, yes) in arms {
             self.instruction(31 | 1 << 18, &[], &[test])?;
             if !yes {

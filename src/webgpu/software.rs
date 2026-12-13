@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, WeakImage, modern::Predicate};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, WeakImage, modern::Predicate};
 pub(super) use color_layout::{ColorLayout, Kind};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
@@ -81,6 +81,10 @@ pub(super) struct Surface {
 }
 
 pub(super) struct PackedSurface {
+    // Native imports can use a compact rectangle. Persistent sample storage
+    // and sparse attachment rows retain the full image pitch.
+    left: u32,
+    width: u32,
     first: SampleSlab,
     rest: Vec<SampleSlab>,
 }
@@ -143,10 +147,10 @@ pub(super) fn format_supported(format: PixelFormat) -> bool {
     color_kind(format).is_some() || depth_kind(format).is_some()
 }
 
-fn packed_row_size(image: &Image) -> u64 {
+fn packed_row_size(image: &Image, width: u32) -> u64 {
     let words = ColorLayout::select(image.format())
         .map_or_else(|| depth_words(image.format()), ColorLayout::words);
-    u64::from(image.width()) * u64::from(image.sample_count()) * u64::from(words) * 4
+    u64::from(width) * u64::from(image.sample_count()) * u64::from(words) * 4
 }
 
 fn depth_kind(format: PixelFormat) -> Option<u32> {
@@ -363,7 +367,15 @@ impl Renderer {
         {
             return Ok(scratch.packed.clone());
         }
-        let packed = self.allocate_packed_rows(image, 0, rows.clone())?;
+        let packed = self.allocate_packed_region(
+            image,
+            0,
+            Rect {
+                top: rows.start,
+                bottom: rows.end,
+                ..image.bounds()
+            },
+        )?;
         self.software.prune();
         self.software
             .tiled_scratch
@@ -385,16 +397,18 @@ impl Renderer {
         image: &Image,
         staging_pitch: u32,
     ) -> Result<Rc<PackedSurface>> {
-        self.allocate_packed_rows(image, staging_pitch, 0..image.height())
+        self.allocate_packed_region(image, staging_pitch, image.bounds())
     }
 
-    fn allocate_packed_rows(
+    fn allocate_packed_region(
         &self,
         image: &Image,
         staging_pitch: u32,
-        rows: std::ops::Range<u32>,
+        rect: Rect,
     ) -> Result<Rc<PackedSurface>> {
-        let row_size = packed_row_size(image);
+        let rows = rect.top..rect.bottom;
+        let width = rect.right - rect.left;
+        let row_size = packed_row_size(image, width);
         let count = rows.end - rows.start;
         let rows_per_slab = u64::from(count)
             .min(self.packed_storage_limit() / row_size.max(u64::from(staging_pitch)))
@@ -419,7 +433,12 @@ impl Renderer {
                 .step_by(rows_per_slab as usize)
                 .map(allocate),
         );
-        Ok(Rc::new(PackedSurface { first, rest }))
+        Ok(Rc::new(PackedSurface {
+            left: rect.left,
+            width,
+            first,
+            rest,
+        }))
     }
 
     fn packed_storage_limit(&self) -> u64 {

@@ -24,7 +24,11 @@ async fn verify_region_resolves(
         ];
         for (y, row) in rows.into_iter().enumerate() {
             for (x, expected) in row.into_iter().enumerate() {
-                check_sample_pixel(&data, offset + 256 * y + 4 * x, expected)?;
+                let at = offset + 256 * y + 4 * x;
+                check_sample_pixel(&data, at, expected)?;
+                // Check the complete multisampled destination after the
+                // translated 2x1 copy, including every row above the scissor.
+                check_sample_pixel(&data, 2048 + at, if y == 3 { expected } else { yellow })?;
             }
         }
     }
@@ -44,7 +48,7 @@ async fn draw_region_resolves(
         programmable::Assembly,
     };
     let format = PixelFormat::Abgr8888;
-    let result = device.create_buffer(HeapType::Readback, 2048, S::COPY_DEST)?;
+    let result = device.create_buffer(HeapType::Readback, 4096, S::COPY_DEST)?;
     let vertices = device.create_buffer(HeapType::Upload, 6 * 16, S::GENERIC_READ)?;
     let (l, r) = (-0.5f32, -0.25);
     vertices.write(
@@ -122,20 +126,21 @@ async fn draw_region_resolves(
             ResolveMode::Average,
         );
         list.transition_texture(&dest, S::RESOLVE_DEST, S::COPY_SOURCE, Transition::Full);
-        list.copy_buffer_texture(
-            &result,
-            &dest,
-            BufferImageCopy {
-                offset,
-                pitch: 256,
-                region: rect(0, 0, 4, 4),
-                to_image: false,
-            },
-        );
+        let transfer = |offset| BufferImageCopy {
+            offset,
+            pitch: 256,
+            region: rect(0, 0, 4, 4),
+            to_image: false,
+        };
+        list.copy_buffer_texture(&result, &dest, transfer(offset));
+        list.transition_texture(&dest, S::COPY_SOURCE, S::RESOLVE_DEST, Transition::Full);
+        list.resolve_subresource_region(&dest, [0, 0], &copy, None, Color, ResolveMode::Average);
+        list.transition_texture(&dest, S::RESOLVE_DEST, S::COPY_SOURCE, Transition::Full);
+        list.copy_buffer_texture(&result, &dest, transfer(2048 + offset));
     }
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    result.readback(renderer, 0, 2048).await
+    result.readback(renderer, 0, 4096).await
 }

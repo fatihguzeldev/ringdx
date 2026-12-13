@@ -3,7 +3,7 @@ use super::{
     kernel,
 };
 use crate::{
-    graphics::{Image, PixelFormat},
+    graphics::{Image, PixelFormat, Rect},
     webgpu::{Renderer, Resident, Result, image},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -72,14 +72,23 @@ impl Renderer {
     }
 
     pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
+        self.software_native_color_region(image, image.bounds())
+    }
+
+    pub(super) fn software_native_color_region<'a>(
+        &mut self,
+        image: &'a Image,
+        region: Rect,
+    ) -> Result<Color<'a>> {
         let resident = self.realize(image, false)?;
         let raw = self.raw_color_transfer(image).then(|| {
             let bytes = resident.gpu.texture.format().block_copy_size(None).unwrap();
-            let pitch =
-                (image.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let pitch = ((region.right - region.left) * bytes)
+                .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             (bytes, pitch)
         });
-        let packed = self.allocate_packed_surface(image, raw.map_or(0, |(_, pitch)| pitch))?;
+        let packed =
+            self.allocate_packed_region(image, raw.map_or(0, |(_, pitch)| pitch), region)?;
         let color =
             ColorLayout::select(image.format()).ok_or(crate::graphics::RenderError::Unsupported)?;
         let uniforms = SlabUniforms::new(&self.device, &packed, |slab| {
@@ -93,13 +102,13 @@ impl Renderer {
                 1
             };
             [
-                image.width(),
+                packed.width,
                 slab.rows,
                 lanes,
                 row,
                 color.words(),
                 alpha,
-                0,
+                packed.left,
                 0,
             ]
         });
@@ -160,18 +169,19 @@ impl Color<'_> {
             });
             for (slab, size) in self.uniforms.zip(&self.packed) {
                 let mut source = texture.as_image_copy();
+                source.origin.x = self.packed.left;
                 source.origin.y = slab.first_row;
                 encoder.copy_texture_to_buffer(
                     source,
                     raw.copy_buffer(),
-                    image::extent(self.image.width(), slab.rows),
+                    image::extent(self.packed.width, slab.rows),
                 );
                 encode(
                     encoder,
                     device,
                     pipeline,
                     &[&slab.words, &raw.linear, size],
-                    [self.image.width().div_ceil(8), slab.rows.div_ceil(8)],
+                    [self.packed.width.div_ceil(8), slab.rows.div_ceil(8)],
                     None,
                 );
             }
@@ -210,7 +220,7 @@ impl Color<'_> {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&transfer.read);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(self.image.width().div_ceil(8), slab.rows.div_ceil(8), 1);
+            pass.dispatch_workgroups(self.packed.width.div_ceil(8), slab.rows.div_ceil(8), 1);
         }
     }
 
@@ -237,17 +247,18 @@ impl Color<'_> {
                     pipeline,
                     &[&slab.words, &raw.linear, size],
                     [
-                        self.image.width().div_ceil(8 * (4 / raw.bytes).max(1)),
+                        self.packed.width.div_ceil(8 * (4 / raw.bytes).max(1)),
                         slab.rows.div_ceil(8),
                     ],
                     None,
                 );
                 let mut dest = texture.as_image_copy();
+                dest.origin.x = self.packed.left;
                 dest.origin.y = slab.first_row;
                 encoder.copy_buffer_to_texture(
                     raw.copy_buffer(),
                     dest,
-                    image::extent(self.image.width(), slab.rows),
+                    image::extent(self.packed.width, slab.rows),
                 );
             }
             return;
@@ -275,8 +286,13 @@ impl Color<'_> {
                     },
                 ],
             });
-            if slab.rows != self.image.height() {
-                pass.set_scissor_rect(0, slab.first_row, self.image.width(), slab.rows);
+            if slab.rows != self.image.height() || self.packed.width != self.image.width() {
+                pass.set_scissor_rect(
+                    self.packed.left,
+                    slab.first_row,
+                    self.packed.width,
+                    slab.rows,
+                );
             }
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
@@ -341,14 +357,15 @@ impl ColorTransfer {
         let read_source = format!(
             "
 @group(0) @binding(0) var<storage, read_write> words: array<u32>;
-@group(0) @binding(1) var<uniform> size: vec4<u32>;
+@group(0) @binding(1) var<uniform> window: array<vec4<u32>, 2>;
 @group(0) @binding(2) var pixels: {texture}<{component}>;
 @compute @workgroup_size(8, 8)
 fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let size = window[0];
     if any(id.xy >= size.xy) {{ return; }}
     let base = (id.x + id.y * size.x) * size.z;
     for (var sample = 0u; sample < size.z; sample++) {{
-        let sample_value = textureLoad(pixels, vec2<i32>(i32(id.x), i32(id.y + size.w)), {load_argument});
+        let sample_value = textureLoad(pixels, vec2<i32>(i32(id.x + window[1].z), i32(id.y + size.w)), {load_argument});
         let raw = raster_encode_color({read_bits}, {width}, {read_kind}u);
         let packed = raster_pack_color(raw, {width});
         let first = (base + sample) * {words}u;
@@ -368,7 +385,7 @@ fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
         let source = format!(
             "
 @group(0) @binding(0) var<storage, read> words: array<u32>;
-@group(0) @binding(1) var<uniform> size: vec4<u32>;
+@group(0) @binding(1) var<uniform> window: array<vec4<u32>, 2>;
 @vertex
 fn screen(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {{
     let corners = array(vec2f(-1., -1.), vec2f(-1., 3.), vec2f(3., -1.));
@@ -376,8 +393,9 @@ fn screen(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {{
 }}
 @fragment
 fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @location(0) vec4<{component}> {{
+    let size = window[0];
     let pixel = vec2<u32>(position.xy);
-    let base = (pixel.x + (pixel.y - size.w) * size.x) * size.z;
+    let base = (pixel.x - window[1].z + (pixel.y - size.w) * size.x) * size.z;
     let first = (base + {sample_index}) * {words}u;
     var packed: vec4<u32>;
     for (var word = 0u; word < {words}u; word++) {{

@@ -75,13 +75,25 @@ impl Renderer {
                 None => self.copy_rect(source, region, dest, x, y),
             };
         }
+        // A full native average is already available from the producing pass.
+        if mode == ResolveMode::Average
+            && region == source.bounds()
+            && region == dest.bounds()
+            && !self.uses_software_resolve(source)
+            && dest.tiled_resource().is_none()
+        {
+            return match predicate {
+                Some(test) => self.resolve_predicated(source, dest, test),
+                None => self.resolve_color(source, dest),
+            };
+        }
         let layout = ColorLayout::select(source.format()).ok_or(RenderError::Unsupported)?;
         self.flush()?;
         let tiled_source = source.tiled_resource().is_some();
         let imported = if tiled_source || self.uses_packed_samples(source) {
             None
         } else {
-            Some(self.software_native_color(source)?)
+            Some(self.software_native_color_region(source, region)?)
         };
         let packed = match &imported {
             Some(native) => native.packed.clone(),
@@ -142,8 +154,8 @@ impl Renderer {
                 _ => u32::from(format == image::COLOR),
             },
             source.sample_count(),
-            source.width(),
-            region.left,
+            packed.width,
+            region.left - packed.left,
             0,
             mode_id(mode),
         ];
@@ -228,12 +240,13 @@ impl Renderer {
         };
         let tiled = dest.tiled_resource().is_some();
         let native = (!tiled && !self.uses_packed_samples(dest))
-            .then(|| self.software_native_color(dest))
+            .then(|| self.software_native_color_region(dest, bounds))
             .transpose()?;
         let output = match &native {
             Some(bridge) => {
-                // Native multisample exports rewrite every slot in the attachment.
-                if predicate.is_some() || bounds != dest.bounds() {
+                // The native export is scissored. Only a skipped dispatch
+                // needs the previous samples inside the destination region.
+                if predicate.is_some() {
                     bridge.read(&mut self.software.native, &self.device, &mut encoder);
                 }
                 bridge.packed.clone()
@@ -268,18 +281,18 @@ impl Renderer {
                 &[
                     width,
                     rows,
-                    dest.width() * dest.sample_count() * words,
+                    output.width * dest.sample_count() * words,
                     layout.kind as u32,
                     r,
                     g,
                     b,
                     a,
                     words,
-                    x,
+                    x - output.left,
                     start,
                     source.sample_count(),
-                    source.width(),
-                    region.left,
+                    packed.width,
+                    region.left - packed.left,
                     top,
                     mode_id(mode),
                 ],

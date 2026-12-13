@@ -14,6 +14,7 @@ pub(in crate::direct3d::d3d12) struct Capabilities {
     pub gather: bool,
     pub depth_views: bool,
     formats: [TextureSupport; TEXTURE_FORMATS.len()],
+    tiled: [bool; TEXTURE_FORMATS.len()],
 }
 
 /// Mandatory paths for the explicit device. Only publish tiers after verifying
@@ -79,6 +80,15 @@ impl Capabilities {
             .position(|&(_, v)| v == format)
             .map_or_else(TextureSupport::default, |i| self.formats[i])
     }
+    pub(super) fn supports_tiled(&self, format: PixelFormat, samples: u32) -> bool {
+        self.qualification.tiled_resources_tier != 0
+            && crate::graphics::tiled::tile_shape(format, samples, false).is_some()
+            && TEXTURE_FORMATS
+                .iter()
+                .position(|&(_, p)| p == format)
+                .is_some_and(|i| self.tiled[i] && self.formats[i].texture_2d)
+    }
+
     pub fn query(renderer: &impl Renderer) -> Self {
         let limits = renderer.device_limits();
         let raster = renderer.d3d11_3_raster_capabilities();
@@ -109,6 +119,7 @@ impl Capabilities {
             raster,
             vertex_streams,
             formats,
+            tiled: TEXTURE_FORMATS.map(|(_, format)| renderer.supports_tiled_format(format)),
             comparison,
             gather,
             depth_views,
@@ -129,6 +140,11 @@ impl Capabilities {
             && renderer.supports_d3d11_compute_limits()
             && renderer.supports_d3d11_resource_limits()
             && renderer.supports_shader_buffer_views();
+        let stages = shader_files
+            && renderer.supports_stream_output()
+            && depth_views
+            && gather
+            && comparison;
         let binding = shader_files && storage;
         let formats = storage
             && [71, 72, 74, 75, 77, 78, 80, 81, 83, 84, 95, 96, 98, 99]
@@ -145,11 +161,7 @@ impl Capabilities {
                 && limits.render_targets >= 8
                 && vertex_streams >= 32
                 && limits.stride >= 2048,
-            stages: shader_files
-                && renderer.supports_stream_output()
-                && depth_views
-                && gather
-                && comparison,
+            stages,
             predication: modern && renderer.supports_occlusion_predicates(),
             queries: renderer.supports_queue_completion()
                 && renderer.supports_counted_occlusion()
@@ -172,9 +184,10 @@ impl Capabilities {
                 modern && depth_views && limits.buffer_bytes >= 128 << 20,
             ),
             resource_binding_tier: u32::from(binding),
+            shader_model: if binding && stages { 0x51 } else { 0 },
             uav_all_stages: binding && renderer.supports_d3d11_1_unordered_access(),
             // A tiled tier on the immediate device cannot qualify explicit queue mappings.
-            ..Qualification::default()
+            tiled_resources_tier: 0,
         };
         caps
     }

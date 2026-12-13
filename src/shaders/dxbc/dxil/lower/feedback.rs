@@ -23,17 +23,10 @@ impl Body {
         else {
             return Err(invalid(at));
         };
-        if self.sig.typed_buffers.contains_key(&(0, texture.id()))
-            || self.sig.texture_arrays.contains(&texture.id()) != map.array
-            || matches!(layer, Undef) == map.array
-        {
+        if self.sig.texture_arrays.contains(&texture.id()) != map.array {
             return Err(invalid(at));
         }
-        let coords = if map.array {
-            [0x0010_0246, self.vector(&[u, v, layer], true)?]
-        } else {
-            [0x0010_0046, self.vector(&[u, v], true)?]
-        };
+        let coords = self.sample_coords(texture, [u, v, layer])?;
         let mut operands = Vec::with_capacity(18);
         index.emit(&mut operands, 0x0021_e0f2);
         texture.emit(&mut operands, 0x0020_7e46);

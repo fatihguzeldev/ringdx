@@ -479,6 +479,17 @@ mod tests {
     }
 
     #[test]
+    fn mesh_array_load_and_sample_keep_the_selected_layer() {
+        use crate::shaders::dxbc::TextureDimension;
+        let mesh = MeshShader::parse(fixture!("array.ms")).unwrap();
+        assert_eq!(
+            mesh.compute.textures()[0].dimension,
+            TextureDimension::D2Array
+        );
+        validate(mesh.compute.source());
+    }
+
+    #[test]
     fn mesh_samplers_in_disjoint_spaces_cross_the_first_register_bank() {
         let mesh = MeshShader::parse(fixture!("many_samplers.ms")).unwrap();
         assert_eq!(mesh.compute.samplers().len(), 17);

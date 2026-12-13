@@ -104,6 +104,20 @@ impl Body {
         Ok(index)
     }
 
+    fn sample_coords(&mut self, index: HandleIndex, [u, v, layer]: [Value; 3]) -> Result<[u32; 2]> {
+        let array = self.sig.texture_arrays.contains(&index.id());
+        if self.sig.typed_buffers.contains_key(&(0, index.id()))
+            || matches!(layer, Value::Undef) == array
+        {
+            return Err(invalid(self.at));
+        }
+        if array {
+            Ok([0x0010_0246, self.vector(&[u, v, layer], true)?])
+        } else {
+            Ok([0x0010_0046, self.vector(&[u, v], true)?])
+        }
+    }
+
     fn feedback(&mut self, operands: &mut Vec<u32>, enabled: bool) -> Result<Option<u32>> {
         if !enabled {
             return Ok(None);
@@ -358,7 +372,7 @@ impl Body {
                     Handle { class: 3, index: s },
                     u,
                     v,
-                    Undef,
+                    layer,
                     Undef,
                     Constant(0, false),
                     Constant(0, false),
@@ -377,11 +391,11 @@ impl Body {
                     }
                     _ => return Err(bad()),
                 };
-                let uv = self.vector(&[u, v], true)?;
+                let coords = self.sample_coords(index, [u, v, layer])?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, feedback)?;
-                operands.extend([0x0010_0046, uv]);
+                operands.extend(coords);
                 index.emit(&mut operands, 0x0020_7e46);
                 s.emit(&mut operands, 0x0020_6000);
                 self.instruction(opcode, &operands, level)?;
@@ -414,7 +428,7 @@ impl Body {
                     mip,
                     x,
                     y,
-                    Undef,
+                    layer,
                     Undef | Constant(0, false),
                     Undef | Constant(0, false),
                     Undef,
@@ -426,7 +440,15 @@ impl Body {
                     (1, Undef) => (163, 0x0021_ee46, zero),
                     _ => return Err(bad()),
                 };
-                let coords = self.vector(&[x, y, zero, level], false)?;
+                let layer = match (
+                    class == 0 && self.sig.texture_arrays.contains(&index.id()),
+                    layer,
+                ) {
+                    (false, Undef) => zero,
+                    (true, v) if !matches!(v, Undef) => v,
+                    _ => return Err(bad()),
+                };
+                let coords = self.vector(&[x, y, layer, level], false)?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, reads_status)?;
@@ -489,6 +511,7 @@ impl Body {
                 }
                 let mask = match (buffer, class) {
                     (true, _) => 1,
+                    (false, 0) if self.sig.texture_arrays.contains(&index.id()) => 0b1111,
                     (false, 0) => 0b1011,
                     (false, _) => 0b0011,
                 };

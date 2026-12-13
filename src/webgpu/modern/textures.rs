@@ -1033,8 +1033,8 @@ fn validate_depth_view(
         };
         if level.format() != first.format()
             && (!binding.indexed
-                || view.aspect != TextureAspect::Depth
-                || !level.format().attachment_depth())
+                || !level.format().attachment_depth()
+                || view.aspect == TextureAspect::Stencil && !level.format().has_stencil())
             || level.sample_count() != samples
             // The atlas checks each variable-length chain against its own base.
             || uniform && (level.format() != base.format()

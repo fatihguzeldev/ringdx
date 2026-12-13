@@ -710,6 +710,7 @@ fn texture_output() -> crate::direct3d::d3d12::OutputState {
 
 #[test]
 fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
+    use crate::graphics::modern::TextureAspect::{Color, Stencil};
     use crate::{
         direct3d::d3d12::{ShaderSet, texture::layout::Layout},
         graphics::{modern::InputTopology, programmable::Assembly},
@@ -719,19 +720,25 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
     };
     use TextureDimension::*;
     let device = device(&Gpu::default());
-    for (shape, input, array, samples, faces) in [
-        (2, D1, D1Array, 1, 1),
-        (3, D2, D2Array, 1, 1),
-        (4, D2Ms, D2MsArray, 4, 1),
-        (5, D3, D3, 1, 3),
-        (6, Cube, CubeArray, 1, 6),
-        (7, D1Array, D1Array, 1, 2),
-        (8, D2Array, D2Array, 1, 2),
-        (9, D2MsArray, D2MsArray, 4, 2),
-        (10, CubeArray, CubeArray, 1, 12),
+    for (shape, input, array, samples, faces, aspect) in [
+        (2, D1, D1Array, 1, 1, Color),
+        (3, D2, D2Array, 1, 1, Color),
+        (3, D2, D2Array, 1, 1, Stencil),
+        (4, D2Ms, D2MsArray, 4, 1, Color),
+        (5, D3, D3, 1, 3, Color),
+        (6, Cube, CubeArray, 1, 6, Color),
+        (7, D1Array, D1Array, 1, 2, Color),
+        (8, D2Array, D2Array, 1, 2, Color),
+        (9, D2MsArray, D2MsArray, 4, 2, Color),
+        (10, CubeArray, CubeArray, 1, 12, Color),
     ] {
         let heap = Heap::new(false, 129, None).unwrap();
         let (vs, ps) = crate::test_dxbc::graphics_indexed_textures(shape);
+        let ps = if aspect == Stencil {
+            crate::test_dxbc::indexed_stencil_pixel_shader()
+        } else {
+            ps
+        };
         let lookup = |_, _, _| BindingRange::Root {
             visibility: 0,
             table_end: Some(u32::MAX),
@@ -785,7 +792,12 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
             check_indexed_volumes(&device, &heap, table);
             continue;
         }
-        let images = [(); 2].map(|_| {
+        let (formats, flags, null) = if aspect == Stencil {
+            ([44, 19], 2, 42)
+        } else {
+            ([28; 2], 1, 28)
+        };
+        let images = formats.map(|format| {
             device
                 .create_texture_layout(
                     Layout {
@@ -794,10 +806,10 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
                         height: 1,
                         layers: faces,
                         mips: 1,
-                        format: 28,
+                        format,
                     },
                     samples,
-                    1,
+                    flags,
                     ResourceState::COMMON,
                 )
                 .unwrap()
@@ -806,6 +818,7 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         for ((slot, count), image) in [(0, first), (128, faces)].into_iter().zip(&images) {
             let range = SampleRange {
                 dimension: input,
+                aspect,
                 layers: count,
                 ..image.full_range()
             };
@@ -817,11 +830,12 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         }
         heap.write(
             1,
-            Rc::new(Descriptor::null_texture(false, input, 28).unwrap()),
+            Rc::new(Descriptor::null_texture(false, input, null).unwrap()),
         )
         .unwrap();
         let snapshot = table.snapshot().unwrap();
         let view = snapshot.textures[1].as_ref().unwrap();
+        assert_eq!(view.aspect, aspect);
         assert_eq!(view.dimension, array);
         assert_eq!(view.depth_or_array_layers, first + faces);
         if input == array {

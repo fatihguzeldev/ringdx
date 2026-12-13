@@ -3617,6 +3617,35 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
+// Load the stencil value from G in mixed X24_G8 and X32_G8X24 views.
+#[allow(dead_code)]
+pub fn indexed_stencil_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let pixel = [
+        0x0700_1858, 0x0030_7000, 7, 17, u32::MAX, 0x4444, 5,
+        0x0400_2064, 0x0010_1012, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0000_1835, 26,
+        0, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0,
+        1, 0, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
+        0x0600_0036, 0x0010_0012, 0, 0x0090_900a, 0x0010_000a, 0,
+        0x0e00_002d, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0,
+        0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+        0x0500_0056, 0x0010_00f2, 0, 0x0010_0e46, 0,
+        0x0a00_0038, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x4002, 1f32.to_bits(), (1f32 / 255.).to_bits(), 1f32.to_bits(), 1f32.to_bits(),
+        0x0100_003e,
+    ];
+    shader(
+        0x51,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &pixel,
+    )
+}
+
 // Independent nonuniform SRV and sampler indices. The ordinary path gathers
 // green and reports the unbiased-coordinate LOD plus the sampler's bias.
 #[allow(dead_code)]

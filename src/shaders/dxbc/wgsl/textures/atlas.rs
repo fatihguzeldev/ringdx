@@ -323,6 +323,7 @@ mod tests {
                 true,
             ),
             (fixtures::indexed_feedback_pixel_shader(), true, false),
+            (fixtures::indexed_stencil_pixel_shader(), false, false),
         ]) {
             let (tokens, bindings) = RegisterLink::layered()
                 .shader(&pixel, &|_, _, _| BindingRange::Root {

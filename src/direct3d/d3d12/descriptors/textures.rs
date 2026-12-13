@@ -116,7 +116,6 @@ impl ShaderTable {
             if next.aspect != base.aspect
                 || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
-                || next.aspect == TextureAspect::Stencil && next.format != base.format
                 || ((mixed || variable_mips || next.format != base.format)
                     && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {

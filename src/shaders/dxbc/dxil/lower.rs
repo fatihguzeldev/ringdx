@@ -2,6 +2,7 @@
 //! shaders. Descriptor locations stay in their original register spaces until
 //! the common pipeline linker packs them into per-stage backend slots.
 mod flow;
+mod math;
 use super::{
     Result, ShaderError, Value,
     bitcode::Record,
@@ -61,12 +62,7 @@ impl Body {
     fn scalar(&mut self, op: u32, args: &[Value], float: bool) -> Result<Value> {
         let index = self.temp()?;
         self.instruction(op, &[0x0010_0012, index], args)?;
-        Ok(Value::Scalar {
-            file: 0,
-            index,
-            lane: 0,
-            float,
-        })
+        Ok(Self::result(index, float))
     }
 
     fn vector(&mut self, lanes: &[Value], float: bool) -> Result<u32> {
@@ -155,13 +151,7 @@ impl Body {
                     float: name.ends_with("f32"),
                 }
             }
-            (7, "unary.f32", &[v]) if v.float(at)? => self.scalar(54 | 0x2000, args, true)?,
-            (46, "tertiary.f32", &[x, y, z]) if x.float(at)? && y.float(at)? && z.float(at)? => {
-                self.scalar(50, args, true)?
-            }
-            (35 | 36, "binary.f32", &[x, y]) if x.float(at)? && y.float(at)? => {
-                self.scalar(if op == 35 { 52 } else { 51 }, args, true)?
-            }
+            (6..=56, _, _) => self.math(op, name, args)?,
             (
                 60 | 62,
                 "sample.f32" | "sampleLevel.f32",
@@ -457,6 +447,7 @@ impl Body {
                             .scalar(35, &[args[0], args[1], Value::Constant(0, false)], false)
                             .map(Some);
                     }
+                    (false, 3..=6) => return self.int_division(op, args).map(Some),
                     (false, 7) => 41,
                     (false, 8) => 85,
                     (false, 9) => 42,

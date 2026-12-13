@@ -133,6 +133,9 @@ mod tests {
             fixture!("choose.cs"),
             fixture!("branch.cs"),
             fixture!("loop.cs"),
+            fixture!("math.cs"),
+            fixture!("bits.cs"),
+            fixture!("division.cs"),
             fixture!("typed.cs"),
         ] {
             let (tokens, _) = registers(bytes).unwrap();

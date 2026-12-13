@@ -199,14 +199,34 @@ async fn verify_dxil_control_flow(
     for i in 0..8 {
         expected.push(input[..i].iter().sum());
     }
+    for &x in &input {
+        let f = x as f32 / 4.;
+        let b = ((x as f32).sqrt() * 16.).round_ties_even();
+        let c = (f - 2.25).abs() * f.floor() + b * f.ceil();
+        expected.push(((c + f.fract()) * 4.) as u32);
+    }
+    for &x in &input {
+        expected.push(
+            x.clamp(6, 13).reverse_bits()
+                ^ (x.ilog2() << 12)
+                ^ (x.trailing_zeros() << 8)
+                ^ (x.count_ones() << 4)
+                ^ ((x * 23) % x.max(6)),
+        );
+    }
+    for (i, &x) in input.iter().enumerate() {
+        let n = (x as i32 - 10) * 13;
+        let d = i as i32 * 2 - 7;
+        expected.push((n / d) as u32 ^ (((n % d) as u32) << 8) ^ (x / (i as u32 + 1)));
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
-    if &scalars[..96] != bytemuck::cast_slice::<u32, u8>(&expected)
+    if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
         || texture != bytemuck::cast_slice::<u32, u8>(&typed)
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!(
-            "DXIL compare, branch and loop produced {bytes:?}"
+            "DXIL flow, arithmetic and typed access produced {bytes:?}"
         )));
     }
     Ok(())
@@ -234,6 +254,9 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/choose.cs.dxil").as_slice(),
         include_bytes!("../support/dxil/branch.cs.dxil"),
         include_bytes!("../support/dxil/loop.cs.dxil"),
+        include_bytes!("../support/dxil/math.cs.dxil"),
+        include_bytes!("../support/dxil/bits.cs.dxil"),
+        include_bytes!("../support/dxil/division.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

@@ -22,7 +22,7 @@ struct Body {
     temps: u32,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
-    collective: bool,
+    waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
     at: usize,
 }
@@ -44,6 +44,15 @@ fn location(sig: &[Input], id: Value, col: Value, at: usize) -> Result<(u32, u32
         row.mask.trailing_zeros() + col,
         row.component_type == ComponentType::Float,
     ))
+}
+
+impl Values {
+    fn intrinsic(&self, id: usize, at: usize) -> Result<&str> {
+        self.names
+            .get(&id)
+            .and_then(|s| s.strip_prefix("dx.op."))
+            .ok_or_else(|| invalid(at))
+    }
 }
 
 impl Body {
@@ -138,13 +147,14 @@ impl Body {
         })
     }
 
-    fn call(&mut self, name: &str, args: &[Value], reads_status: bool) -> Result<Option<Value>> {
+    fn call(&mut self, id: usize, values: &Values, args: &[Value]) -> Result<Option<Value>> {
         use Value::*;
         let at = self.at;
         let bad = || invalid(at);
         let (&op, args) = args.split_first().ok_or_else(bad)?;
         let op = op.number(at)?;
-        let name = name.strip_prefix("dx.op.").ok_or_else(bad)?;
+        let name = values.intrinsic(id, at)?;
+        let reads_status = values.needs_feedback();
         let result = match (op, name, args) {
             (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, Undef])
                 if row.number(at)? == 0 =>
@@ -461,7 +471,13 @@ impl Body {
                     float: false,
                 }
             }
-            (110..=121 | 135 | 136, _, _) => self.wave(op, name, args)?,
+            (110..=121 | 135 | 136, _, _) => {
+                if self.waves.is_some() && !matches!(op, 111 | 112) {
+                    self.defer_wave(op, id, name.ends_with("f32"), args)?
+                } else {
+                    self.wave(op, name, args, None)?
+                }
+            }
             _ => return Err(ShaderError::unsupported(at, "DXIL intrinsic or overload")),
         };
         if matches!(op, 71 | 110 | 113..=115) {
@@ -531,12 +547,11 @@ impl Body {
                 if *ty != declared {
                     return Err(invalid(at));
                 }
-                let name = values.names.get(&id).ok_or_else(|| invalid(at))?;
                 let mut parameters = [Value::Undef; 16];
                 for (p, &v) in parameters.iter_mut().zip(args) {
                     *p = get(v)?
                 }
-                self.call(name, &parameters[..args.len()], values.needs_feedback())
+                self.call(id, values, &parameters[..args.len()])
             }
             _ => Err(ShaderError::unsupported(
                 at,
@@ -562,7 +577,7 @@ pub(super) fn program(
         temps: 0,
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
-        collective: false,
+        waves: None,
         wave_address: None,
         at,
     };

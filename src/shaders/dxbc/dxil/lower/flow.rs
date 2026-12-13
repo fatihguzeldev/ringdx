@@ -20,12 +20,14 @@ fn visible(blocks: &[Block], scope: &Dominators, index: usize) -> bool {
 
 struct Block {
     value_end: usize,
+    phi_end: u32,
+    temp_end: u32,
     scope: Dominators,
     code: Vec<u32>,
     exit: Exit,
     join: usize,
     visited: bool,
-    collective: bool,
+    waves: Vec<super::wave::Call>,
 }
 
 struct Phi {
@@ -55,6 +57,8 @@ impl Graph {
         let mut scopes = vec![[u64::MAX; MAX_BLOCKS / 64]; count];
         scopes[0].fill(0);
         let mut prefix = true;
+        let mut phi_end = body.temps;
+        body.waves = Some(Vec::new());
         for r in ops {
             let at = r.offset;
             let bad = || invalid(at);
@@ -110,6 +114,7 @@ impl Graph {
                             return Err(bad());
                         }
                     }
+                    phi_end = body.temps;
                     phis[id].push(Phi { dst, input });
                     values.values.push(dst);
                     continue;
@@ -140,15 +145,19 @@ impl Graph {
             }
             blocks.push(Block {
                 value_end: values.values.len(),
+                phi_end,
+                temp_end: body.temps,
                 scope,
                 code: std::mem::take(&mut body.code),
                 exit,
                 join: count,
                 visited: false,
-                collective: std::mem::take(&mut body.collective),
+                waves: body.waves.replace(Vec::new()).unwrap(),
             });
             prefix = true;
+            phi_end = body.temps;
         }
+        body.waves = None;
         if blocks.len() != count || !matches!(blocks.last().unwrap().exit, Exit::Return) {
             return Err(invalid(body.at));
         }
@@ -240,9 +249,9 @@ impl Graph {
         values: &Values,
         mut id: usize,
         stop: usize,
-        depth: usize,
+        arms: &mut Vec<(Value, bool)>,
     ) -> Result<()> {
-        if depth > 64 {
+        if arms.len() > 64 {
             return Err(ShaderError::unsupported(body.at, "DXIL branch depth"));
         }
         while id != stop {
@@ -252,18 +261,20 @@ impl Graph {
             let block = &mut self.blocks[id];
             let join = block.join;
             let looping = matches!(block.exit,Exit::Branch(_,a,b) if a==id || b==id);
-            // A top-level join runs after both arms and their phi copies.
-            // No lane may skip an exchange or leave its loop independently.
-            if block.collective && (depth != 0 || looping) {
+            if looping && !block.waves.is_empty() {
                 return Err(ShaderError::unsupported(
                     body.at,
-                    "DXIL wave participation after control flow",
+                    "DXIL wave participation inside a loop",
                 ));
             }
             if looping {
                 body.code.push(0x0100_0030);
             }
-            body.code.append(&mut block.code);
+            if block.waves.is_empty() {
+                body.code.append(&mut block.code);
+            } else {
+                body.emit_waves(&block.code, values, &block.waves, arms)?;
+            }
             match block.exit {
                 Exit::Return => {}
                 Exit::Jump(to) => self.edge(body, values, id, to)?,
@@ -275,12 +286,33 @@ impl Graph {
                     self.edge(body, values, id, join)?;
                 }
                 Exit::Branch(test, yes, no) => {
+                    let start = block.temp_end;
+                    if arms.is_empty()
+                        && self.blocks[id + 1..join]
+                            .iter()
+                            .any(|b| !b.waves.is_empty())
+                    {
+                        // Exchanges temporarily close the branch. Define its
+                        // local registers (including outgoing phi copies)
+                        // for inactive lanes before either arm runs.
+                        for temp in start..self.blocks[join].phi_end {
+                            body.instruction(
+                                54,
+                                &[0x0010_00f2, temp],
+                                &[Value::Constant(0, false)],
+                            )?;
+                        }
+                    }
                     body.instruction(31 | 1 << 18, &[], &[test])?;
                     self.edge(body, values, id, yes)?;
-                    self.region(body, values, yes, join, depth + 1)?;
+                    arms.push((test, true));
+                    self.region(body, values, yes, join, arms)?;
+                    arms.pop();
                     body.code.push(0x0100_0012);
                     self.edge(body, values, id, no)?;
-                    self.region(body, values, no, join, depth + 1)?;
+                    arms.push((test, false));
+                    self.region(body, values, no, join, arms)?;
+                    arms.pop();
                     body.code.push(0x0100_0015);
                 }
             }
@@ -297,7 +329,7 @@ pub(super) fn lower<'a>(
     count: usize,
 ) -> Result<()> {
     let mut graph = Graph::parse(body, values, ops, count)?;
-    graph.region(body, values, 0, count, 0)?;
+    graph.region(body, values, 0, count, &mut Vec::new())?;
     if graph.blocks.iter().any(|b| !b.visited)
         || graph.phis.iter().flatten().any(|p| !p.input.is_empty())
     {

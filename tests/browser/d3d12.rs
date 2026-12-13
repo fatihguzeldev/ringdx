@@ -209,6 +209,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/predicate.cs.dxil"),
     include_bytes!("../support/dxil/partial.cs.dxil"),
     include_bytes!("../support/dxil/rejoin.cs.dxil"),
+    include_bytes!("../support/dxil/masked.cs.dxil"),
 ];
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
@@ -329,6 +330,23 @@ async fn verify_dxil_control_flow(
     let total = joined.iter().sum::<u32>();
     for i in 0..8 {
         expected.push(total ^ joined[..i].iter().sum::<u32>());
+    }
+    let small: Vec<_> = (0..8).filter(|&i| input[i] < 9).collect();
+    let mask = small.iter().fold(0u32, |bits, &i| bits | (1 << i));
+    let sum: u32 = small.iter().map(|&i| input[7 - i]).sum();
+    let product: u32 = input.iter().filter(|&&x| x >= 9).product();
+    for i in 0..8 {
+        if input[i] < 9 {
+            let prefix: u32 = small
+                .iter()
+                .filter(|&&j| j < i)
+                .map(|&j| input[7 - j])
+                .sum();
+            expected.push(sum + prefix * 128 + (input[7 - small[0]] << 14) + (mask << 20));
+        } else {
+            let flags = 2 + u32::from(i == 1);
+            expected.push(product + (input[3] << 16) + (flags << 24));
+        }
     }
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);

@@ -143,6 +143,8 @@ mod tests {
             fixture!("predicate.cs"),
             fixture!("partial.cs"),
             fixture!("rejoin.cs"),
+            fixture!("divergent.cs"),
+            fixture!("masked.cs"),
             fixture!("atomic.cs"),
             fixture!("vector.cs"),
             fixture!("pairs.cs"),
@@ -237,12 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn divergent_wave_does_not_issue_a_workgroup_barrier() {
+    fn lane_dependent_loop_does_not_issue_a_workgroup_barrier() {
         use crate::shaders::{ShaderFault, dxbc::container::Parts};
-        let parts = Parts::parse(fixture!("divergent.cs")).unwrap();
+        let parts = Parts::parse(fixture!("wave_loop.cs")).unwrap();
         let err = translate(&parts, parts.program.unwrap().0).unwrap_err();
         assert_eq!(err.fault, ShaderFault::Unsupported);
-        assert_eq!(err.reason, "DXIL wave participation after control flow");
+        assert_eq!(err.reason, "DXIL wave participation inside a loop");
     }
 
     #[test]

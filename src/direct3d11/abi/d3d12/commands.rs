@@ -227,9 +227,8 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
-            19 => self.resolve_subresource12(h, list, a)?,
-            64 => {
-                if let Err(error) = self.resolve_region12(h, list, a) {
+            19 | 64 => {
+                if let Err(error) = self.resolve12(h, list, slot, a) {
                     if error == super::super::POINTER {
                         return Err(error);
                     }

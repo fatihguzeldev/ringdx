@@ -289,10 +289,6 @@ impl Command {
                 bindings.graphics.positions,
                 bindings.predicated,
             ),
-            Self::Resolve(dst, src) => {
-                states.access(&src.tracking, S::RESOLVE_SOURCE)?;
-                states.access(&dst.tracking, S::RESOLVE_DEST)
-            }
             Self::TextureCopy(copy) => {
                 copy.preflight(states, bindings.graphics.positions, bindings.predicated)
             }
@@ -419,19 +415,6 @@ impl Command {
                 copy.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
             }
             Self::ResolveRegion(op) => op.encode(renderer, bindings.queries.predicate.as_ref())?,
-            Self::Resolve(dst, src) => {
-                if let Some(test) = &bindings.queries.predicate {
-                    renderer.mutate_texture_predicated(
-                        TextureMutation::Resolve {
-                            source: &src.image,
-                            dest: &dst.image,
-                        },
-                        test,
-                    )?;
-                } else {
-                    renderer.resolve_color(&src.image, &dst.image)?;
-                }
-            }
             Self::ClearBufferTarget(target, color, rects) => {
                 target.clear(renderer, *color, rects, bindings.queries.predicate.as_ref())?
             }

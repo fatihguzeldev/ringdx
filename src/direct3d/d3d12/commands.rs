@@ -147,7 +147,6 @@ pub(super) enum Command {
     },
     Clear(Rc<Color>, Image, [f32; 4], Rc<[Rect]>),
     ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Rc<[Rect]>),
-    Resolve(Rc<Color>, Rc<Color>),
     ResolveRegion(resolve::Resolve),
 }
 
@@ -479,26 +478,6 @@ impl CommandList {
                     depth.map(|z| z.clamp(0., 1.)),
                     stencil,
                     rects,
-                ))
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            },
-        );
-    }
-
-    pub fn resolve_subresource(&mut self, destination: &Texture, source: &Texture) {
-        self.record(
-            if self.direct_image(source)
-                && self.direct_image(destination)
-                && destination.sample_count() == 1
-                && source.sample_count() > 1
-                && source.extent() == destination.extent()
-                && source.format() == destination.format()
-                && !source.format().is_depth()
-            {
-                Ok(Command::Resolve(
-                    destination.color.clone(),
-                    source.color.clone(),
                 ))
             } else {
                 Err(Error::INVALID_ARGUMENT)

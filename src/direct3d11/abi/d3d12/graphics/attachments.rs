@@ -35,13 +35,26 @@ fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> 
 }
 
 impl Process {
-    pub(in crate::direct3d11::abi::d3d12) fn resolve_region12(
+    pub(in crate::direct3d11::abi::d3d12) fn resolve12(
         &self,
         h: &impl Host,
         list: &mut api::CommandList,
+        slot: u32,
         a: Arguments<'_>,
     ) -> Result<()> {
         use crate::graphics::modern::ResolveMode;
+        let texture = |address| match self.explicit_object(h, address, Interface::Resource12)? {
+            Object::Texture(t) => Ok(t),
+            _ => Err(Error::INVALID_ARGUMENT),
+        };
+        if slot == 19 {
+            return Ok(list.resolve_typed(
+                (&texture(a[0])?, a.u32(1)),
+                (&texture(a[2])?, a.u32(3)),
+                a.u32(4),
+                None,
+            )?);
+        }
         let region = if a[6] == 0 {
             None
         } else {
@@ -86,46 +99,12 @@ impl Process {
             }
             _ => return Err(Error::INVALID_ARGUMENT),
         };
-        let texture = |address, subresource: u32| {
-            let Object::Texture(t) = self.explicit_object(h, address, Interface::Resource12)?
-            else {
-                return Err(Error::INVALID_ARGUMENT);
-            };
-            let (index, aspect) = t.plane_index(subresource)?;
-            let format = a.u32(7);
-            if t.layout().dimension != 3
-                || format == 0
-                || format != t.attachment_format()
-                    && (!t.format().is_depth() || t.aspect(format)? != aspect)
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            Ok((t.subresource(index)?, aspect))
-        };
-        let (dest, aspect) = texture(a[0], a.u32(1))?;
-        let (source, from) = texture(a[4], a.u32(5))?;
-        if aspect != from {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        list.resolve_subresource_region(&dest, [a.u32(2), a.u32(3)], &source, region, aspect, mode);
-        Ok(())
-    }
-
-    pub(in crate::direct3d11::abi::d3d12) fn resolve_subresource12(
-        &self,
-        h: &impl Host,
-        list: &mut api::CommandList,
-        a: Arguments<'_>,
-    ) -> Result<()> {
-        let texture = |address| match self.explicit_object(h, address, Interface::Resource12)? {
-            Object::Texture(t) if t.dxgi_format() == a.u32(4) => Ok(t),
-            _ => Err(Error::INVALID_ARGUMENT),
-        };
-        list.resolve_subresource(
-            &texture(a[0])?.subresource(a.u32(1))?,
-            &texture(a[2])?.subresource(a.u32(3))?,
-        );
-        Ok(())
+        Ok(list.resolve_typed(
+            (&texture(a[0])?, a.u32(1)),
+            (&texture(a[4])?, a.u32(5)),
+            a.u32(7),
+            Some(([a.u32(2), a.u32(3)], region, mode)),
+        )?)
     }
 
     pub(in crate::direct3d11::abi::d3d12) fn output_merger12(

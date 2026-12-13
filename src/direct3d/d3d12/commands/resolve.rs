@@ -2,8 +2,10 @@ use super::{Color, Command, CommandList, Error, Rc, Rect, ResourceState as S, Re
 use crate::{
     direct3d::d3d12::state::GroupStates,
     graphics::{
-        Renderer,
-        modern::{Predicate, ResolveMode, ResolveRegion, SamplePositions, TextureAspect},
+        Image, PixelFormat, Renderer,
+        modern::{
+            Predicate, ResolveMode, ResolveRegion, SamplePositions, TextureAspect, TextureMutation,
+        },
     },
 };
 
@@ -12,19 +14,83 @@ use crate::{
 #[derive(Clone, Copy)]
 enum Operation {
     Copy,
+    Full,
     Resolve(ResolveMode),
 }
 
 pub(in crate::direct3d::d3d12) struct Resolve {
     source: Rc<Color>,
     dest: Rc<Color>,
+    source_image: Image,
+    dest_image: Image,
     region: Rect,
     origin: [u32; 2],
     aspect: TextureAspect,
     operation: Operation,
 }
 
+impl Texture {
+    // Select the requested member while the resource still carries its DXGI family.
+    fn resolve_plane(
+        &self,
+        index: u32,
+        dxgi: u32,
+    ) -> Result<(Texture, TextureAspect, PixelFormat)> {
+        if dxgi == 0 || self.layout().dimension != 3 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (index, aspect) = self.plane_index(index)?;
+        let format = if aspect == TextureAspect::Color {
+            self.view_format(dxgi)?
+        } else {
+            if dxgi != self.attachment_format() && self.aspect(dxgi)? != aspect {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            self.format()
+        };
+        Ok((self.subresource(index)?, aspect, format))
+    }
+}
+
 impl CommandList {
+    pub fn resolve_subresource(&mut self, dest: &Texture, source: &Texture) {
+        self.record_region(
+            dest,
+            [0, 0],
+            source,
+            source.color.image.bounds(),
+            (TextureAspect::Color, None),
+            Operation::Full,
+        );
+    }
+
+    pub(crate) fn resolve_typed(
+        &mut self,
+        dest: (&Texture, u32),
+        source: (&Texture, u32),
+        format: u32,
+        region: Option<([u32; 2], Option<Rect>, ResolveMode)>,
+    ) -> Result<()> {
+        let (dest, aspect, to) = dest.0.resolve_plane(dest.1, format)?;
+        let (source, from, view) = source.0.resolve_plane(source.1, format)?;
+        if aspect != from || to != view {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (origin, rect, operation) = match region {
+            None => ([0, 0], None, Operation::Full),
+            Some((origin, rect, mode)) => (origin, rect, Operation::Resolve(mode)),
+        };
+        self.record_region(
+            &dest,
+            origin,
+            &source,
+            rect.unwrap_or_else(|| source.color.image.bounds()),
+            (aspect, Some(view)),
+            operation,
+        );
+        Ok(())
+    }
+
     pub fn resolve_subresource_region(
         &mut self,
         dest: &Texture,
@@ -39,7 +105,7 @@ impl CommandList {
             origin,
             source,
             region.unwrap_or_else(|| source.color.image.bounds()),
-            aspect,
+            (aspect, None),
             Operation::Resolve(mode),
         );
     }
@@ -52,7 +118,14 @@ impl CommandList {
         region: Rect,
         aspect: TextureAspect,
     ) {
-        self.record_region(dest, origin, source, region, aspect, Operation::Copy);
+        self.record_region(
+            dest,
+            origin,
+            source,
+            region,
+            (aspect, None),
+            Operation::Copy,
+        );
     }
 
     fn record_region(
@@ -61,11 +134,17 @@ impl CommandList {
         origin: [u32; 2],
         source: &Texture,
         region: Rect,
-        aspect: TextureAspect,
+        (aspect, view): (TextureAspect, Option<PixelFormat>),
         operation: Operation,
     ) {
         self.record((|| {
             let permitted = match operation {
+                Operation::Full => {
+                    self.direct_image(source)
+                        && self.direct_image(dest)
+                        && aspect == TextureAspect::Color
+                        && source.extent() == dest.extent()
+                }
                 Operation::Resolve(_) => self.direct_image(source) && self.direct_image(dest),
                 Operation::Copy => {
                     self.kind() != super::QueueType::Bundle
@@ -86,6 +165,8 @@ impl CommandList {
             let resolve = Resolve {
                 source: source.color.clone(),
                 dest: dest.color.clone(),
+                source_image: source.color.view_image(view.unwrap_or(source.format()))?,
+                dest_image: dest.color.view_image(view.unwrap_or(dest.format()))?,
                 region,
                 origin,
                 aspect,
@@ -100,13 +181,14 @@ impl CommandList {
 impl Resolve {
     fn request(&self) -> ResolveRegion<'_> {
         ResolveRegion {
-            source: &self.source.image,
-            dest: &self.dest.image,
+            source: &self.source_image,
+            dest: &self.dest_image,
             region: self.region,
             origin: self.origin,
             aspect: self.aspect,
             mode: match self.operation {
                 Operation::Copy => ResolveMode::Decompress,
+                Operation::Full => ResolveMode::Average,
                 Operation::Resolve(mode) => mode,
             },
         }
@@ -121,7 +203,7 @@ impl Resolve {
     ) -> Result<()> {
         let (from, to) = match self.operation {
             Operation::Copy => (S::COPY_SOURCE, S::COPY_DEST),
-            Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
+            Operation::Full | Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
         };
         states.access(&self.source.tracking, from)?;
         if self.aspect == TextureAspect::Depth {
@@ -134,7 +216,8 @@ impl Resolve {
         }
         states.access(&self.dest.tracking, to)?;
         let request = self.request();
-        if !renderer.supports_resolve_region(request) {
+        if !matches!(self.operation, Operation::Full) && !renderer.supports_resolve_region(request)
+        {
             return Err(Error::UNSUPPORTED);
         }
         if self.aspect == TextureAspect::Depth {
@@ -153,7 +236,16 @@ impl Resolve {
         renderer: &mut impl Renderer,
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if self.source.image.id() != self.dest.image.id() {
+        if matches!(self.operation, Operation::Full) {
+            let source = &self.source_image;
+            let dest = &self.dest_image;
+            if let Some(test) = predicate {
+                renderer
+                    .mutate_texture_predicated(TextureMutation::Resolve { source, dest }, test)?;
+            } else {
+                renderer.resolve_color(source, dest)?;
+            }
+        } else if self.source.image.id() != self.dest.image.id() {
             renderer.resolve_region(self.request(), predicate)?;
         }
         Ok(())

@@ -13,6 +13,7 @@ use crate::{
 #[derive(Default)]
 struct Gpu {
     unsupported_region: Option<modern::ResolveMode>,
+    resolve_formats: Vec<[PixelFormat; 2]>,
     events: Vec<&'static str>,
     layers: Vec<(u64, u64)>,
 }
@@ -211,6 +212,7 @@ impl Renderer for Gpu {
 
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> RenderResult {
         assert_eq!((source.sample_count(), dest.sample_count()), (4, 1));
+        self.resolve_formats.push([source.format(), dest.format()]);
         self.events.push("resolve");
         Ok(())
     }
@@ -224,6 +226,8 @@ impl Renderer for Gpu {
         request: modern::ResolveRegion<'_>,
         predicate: Option<&modern::Predicate>,
     ) -> RenderResult {
+        self.resolve_formats
+            .push([request.source.format(), request.dest.format()]);
         assert_eq!(request.extent(), Some([3, 2]));
         assert_eq!(request.origin, [2, 1]);
         assert_eq!([request.region.left, request.region.top], [1, 2]);
@@ -389,6 +393,67 @@ fn resolve_validates_the_entire_group_before_encoding_msaa_clears() {
             assert!(gpu.events.is_empty());
         }
     }
+}
+
+#[test]
+fn typed_resolves_preserve_the_selected_family_member_and_plane_states() {
+    use crate::direct3d::d3d12::texture::layout::Layout;
+    let (mut gpu, device, mut list) = setup();
+    let layout = Layout {
+        dimension: 3,
+        width: 8,
+        height: 8,
+        layers: 2,
+        mips: 1,
+        format: 27,
+    };
+    let src = device
+        .create_texture_layout(layout, 4, 1, S::RESOLVE_SOURCE)
+        .unwrap();
+    let dst = device
+        .create_texture_layout(layout, 1, 1, S::RESOLVE_DEST)
+        .unwrap();
+    let typed = device
+        .create_texture_layout(
+            Layout {
+                format: 29,
+                ..layout
+            },
+            1,
+            1,
+            S::RESOLVE_DEST,
+        )
+        .unwrap();
+    for invalid in [0, 27, 87] {
+        assert_eq!(
+            list.resolve_typed((&dst, 1), (&src, 1), invalid, None),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+    assert_eq!(
+        list.resolve_typed((&typed, 1), (&src, 1), 28, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    list.resolve_typed((&typed, 1), (&src, 1), 29, None)
+        .unwrap();
+    let region = Rect {
+        left: 1,
+        top: 2,
+        right: 4,
+        bottom: 4,
+    };
+    list.resolve_typed(
+        (&dst, 1),
+        (&src, 1),
+        29,
+        Some(([2, 1], Some(region), modern::ResolveMode::Average)),
+    )
+    .unwrap();
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    drop((list, src, dst, typed));
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.resolve_formats, [[PixelFormat::Abgr8888Srgb; 2]; 2]);
 }
 
 #[test]

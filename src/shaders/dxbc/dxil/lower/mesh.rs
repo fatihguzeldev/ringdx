@@ -113,6 +113,7 @@ impl MeshShader {
         let attributes = parts.mesh_primitives()?;
         if !parts.input_signature()?.is_empty()
             || (primitive == 0) != attributes.is_empty()
+            || slots.iter().any(|s| s.location >= 32)
             || !slots
                 .iter()
                 .any(|s| s.system_value == SystemValue::Position && s.mask == 15)
@@ -133,6 +134,9 @@ impl MeshShader {
         let mut cull = false;
         for mut input in attributes {
             if input.location == u32::MAX {
+                if !input.semantic.eq_ignore_ascii_case("SV_CullPrimitive") || cull {
+                    return Err(bad());
+                }
                 cull = true;
                 continue;
             }

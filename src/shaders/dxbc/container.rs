@@ -428,6 +428,9 @@ fn signatures(
         let location = part.word(entry + 16)?;
         let mask = part.word(entry + 20)? as u8;
         let valid_location = match system_value {
+            _ if matches!(kind, SignatureKind::MeshPrimitives) && !cull && location == u32::MAX => {
+                false
+            }
             _ if cull => location == u32::MAX && mask == 1 && component_type == ComponentType::Uint,
             SystemValue::Depth
             | SystemValue::DepthGreaterEqual

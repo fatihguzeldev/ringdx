@@ -160,6 +160,7 @@ impl Interface {
             Self::D2dRoundedRectangleGeometry => const { &[v(2)] },
             Self::D2dEllipseGeometry => const { &[v(2)] },
             Self::D2dPathGeometry => const { &[h(2), h(2), h(2), h(2)] },
+            Self::D2dGeometryGroup => const { &[u(1), u(1), v(3)] },
             Self::D2dTransformedGeometry => const { &[v(2), v(2)] },
             Self::D2dSimplifiedGeometrySink => {
                 const {

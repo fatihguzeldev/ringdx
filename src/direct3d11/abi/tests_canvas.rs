@@ -2951,3 +2951,68 @@ fn rendering_controls_roundtrip_and_invalid_precision_does_not_replace_the_previ
         );
     }
 }
+
+#[test]
+fn geometry_groups_preserve_source_order_identity_and_fill_rule() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        let stride = memory::pointer_bytes(&h);
+        let mut children = vec![];
+        for (i, rect) in [[0f32, 0., 10., 10.], [2., 2., 8., 8.]]
+            .into_iter()
+            .enumerate()
+        {
+            let rect = h.store(384, rect.map(f32::to_le_bytes).as_flattened());
+            call!(factory, 5, &[rect, out]).unwrap();
+            let child = memory::pointer(&h, out).unwrap();
+            children.push((child, h.interface(child).unwrap().id));
+            h.store(448 + i * stride, &child.to_le_bytes()[..stride]);
+        }
+        let input = h.base + 448;
+        let result = h.store(512, &[0xff; 16]);
+        let point = u64::from(4f32.to_bits()) * 0x1_0000_0001;
+        let tol = u64::from(0.25f32.to_bits());
+        assert_eq!(
+            call!(factory, 8, &[2, input, 2, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        for mode in 0..=1 {
+            call!(factory, 8, &[mode, input, 2, out]).unwrap();
+            let group = memory::pointer(&h, out).unwrap();
+            assert_eq!(
+                h.interface(group).unwrap().interface,
+                Interface::D2dGeometryGroup
+            );
+            assert_eq!(call!(group, 17, &[]), Ok(mode));
+            assert_eq!(call!(group, 18, &[]), Ok(2));
+            call!(group, 7, &[point, 0, tol, out]).unwrap();
+            assert_eq!(
+                u32::from_le_bytes(memory::read(&h, out).unwrap()),
+                mode as u32
+            );
+            if mode == 1 {
+                for (child, _) in &children {
+                    call!(*child, 2, &[]).unwrap();
+                }
+                call!(group, 19, &[result, 1]).unwrap();
+                assert_eq!(
+                    memory::read::<4>(&h, result + stride as u64).unwrap(),
+                    [0xff; 4]
+                );
+                call!(group, 19, &[result, 2]).unwrap();
+                for (i, (_, id)) in children.iter().enumerate() {
+                    let ptr = memory::pointer(&h, result + (i * stride) as u64).unwrap();
+                    assert_eq!(h.interface(ptr).unwrap().id, *id);
+                }
+            }
+        }
+    }
+}

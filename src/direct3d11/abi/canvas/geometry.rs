@@ -9,6 +9,7 @@ pub(in super::super) enum Shape {
     Rounded([f32; 6]),
     Ellipse([f32; 4]),
     Path,
+    Group(Vec<Rc<Canvas>>),
     Transform(Rc<Canvas>, Matrix),
 }
 impl Shape {
@@ -18,8 +19,16 @@ impl Shape {
             Self::Rounded(_) => I::D2dRoundedRectangleGeometry,
             Self::Ellipse(_) => I::D2dEllipseGeometry,
             Self::Path => I::D2dPathGeometry,
+            Self::Group(_) => I::D2dGeometryGroup,
             Self::Transform(..) => I::D2dTransformedGeometry,
         }
+    }
+}
+fn fill_mode(code: u32) -> Result<FillMode> {
+    match code {
+        0 => Ok(FillMode::Alternate),
+        1 => Ok(FillMode::Winding),
+        _ => Err(Error::INVALID_ARGUMENT),
     }
 }
 fn transformed(host: &impl Host, g: &Geometry, address: u64) -> Result<Geometry> {
@@ -49,11 +58,7 @@ pub(super) fn sink_call(
 ) -> Result<u64> {
     let mut sink = state.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
     match slot {
-        3 => sink.set_fill_mode(match a.u32(0) {
-            0 => FillMode::Alternate,
-            1 => FillMode::Winding,
-            _ => return Err(Error::INVALID_ARGUMENT),
-        }),
+        3 => sink.set_fill_mode(fill_mode(a.u32(0))?),
         4 => sink.set_segment_flags(SegmentFlags {
             unstroked: a.u32(0) & 1 != 0,
             round_join: a.u32(0) & 2 != 0,
@@ -144,6 +149,43 @@ impl Process {
                     f.create_ellipse_geometry([x, y], [rx, ry])?,
                     Shape::Ellipse(fields),
                     a[1],
+                )
+            }
+            8 => {
+                let fill = fill_mode(a.u32(0))?;
+                let n = a.u32(2) as usize;
+                let stride = memory::pointer_bytes(host);
+                let mut sources = Vec::new();
+                let mut geometries = Vec::new();
+                if n != 0 {
+                    let pointers = memory::read_vec(
+                        host,
+                        a[1],
+                        n.checked_mul(stride).ok_or(Error::INVALID_ARGUMENT)?,
+                    )?;
+                    sources
+                        .try_reserve_exact(n)
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    geometries
+                        .try_reserve_exact(n)
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    for entry in pointers.chunks_exact(stride) {
+                        let source = self.canvas_value(
+                            host,
+                            memory::at_pointer(host, entry, 0),
+                            I::D2dGeometry,
+                        )?;
+                        let Canvas::Geometry { geometry, .. } = source.as_ref() else {
+                            return Err(Error::INVALID_ARGUMENT);
+                        };
+                        geometries.push(geometry.clone());
+                        sources.push(source);
+                    }
+                }
+                (
+                    f.create_geometry_group(fill, &geometries)?,
+                    Shape::Group(sources),
+                    a[3],
                 )
             }
             9 => {
@@ -281,6 +323,7 @@ impl Process {
                     memory::validate_output(host, a[0], memory::pointer_bytes(host))?;
                     self.canvas_output(host, a[0], Canvas::Sink(RefCell::new(g.open()?)))
                 }
+                Shape::Group(_) => Ok(g.fill_mode()? as u64),
                 Shape::Transform(source, _) => self.canvas_reference(host, a[0], source),
                 Shape::Rect(v) | Shape::Ellipse(v) => {
                     memory::bytes(host, a[0], v.map(f32::to_le_bytes).as_flattened())
@@ -291,11 +334,30 @@ impl Process {
             },
             18 => match shape {
                 Shape::Path => send(a[0], g),
+                Shape::Group(sources) => Ok(sources.len() as u64),
                 Shape::Transform(_, m) => {
                     memory::bytes(host, a[0], m.0.map(f32::to_le_bytes).as_flattened())
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
+            19 if let Shape::Group(sources) = shape => {
+                let count = sources.len().min(a.u32(1) as usize);
+                if count == 0 {
+                    return Ok(0);
+                }
+                let stride = memory::pointer_bytes(host);
+                memory::validate_output(host, a[0], count * stride)?;
+                self.output_array(
+                    host,
+                    sources[..count].iter().enumerate().map(|(i, source)| {
+                        (
+                            a[0] + (i * stride) as u64,
+                            Some(Object::Canvas(source.clone())),
+                            I::D2dGeometry,
+                        )
+                    }),
+                )
+            }
             19 | 20 => {
                 let n = if slot == 19 {
                     g.segment_count()?

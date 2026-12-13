@@ -367,7 +367,7 @@ impl Process {
             Canvas::Drawing(factory) => match slot {
                 12 | 20 => self.create_state_block(host, &value, slot, args),
                 11 | 18 => self.create_stroke(host, &value, slot, args),
-                5..=7 | 9 | 10 => self.create_shape(host, &value, slot, args),
+                5..=10 => self.create_shape(host, &value, slot, args),
                 3 => {
                     factory.reload_system_metrics(host.d2d_desktop_dpi()?)?;
                     Ok(0)

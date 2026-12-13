@@ -6,7 +6,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const BYTES: u32 = 96 + 24;
+    const BYTES: u32 = 96 + 2 * 24;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
@@ -63,6 +63,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(256 + 572, &[3, 1, 28]);
     h.host.words(256 + 616, &[1]);
     let graphics = create!(PipelineState12, 10, 256);
+    let gather = modern_shader_bytes::indexed_gather_pixel_shader(false, true);
+    h.host.memory[1376..1376 + gather.len()].copy_from_slice(&gather);
+    h.host.memory[288..296].copy_from_slice(&(gather.len() as u64).to_le_bytes());
+    let gather = create!(PipelineState12, 10, 256);
     h.host.memory[256..960].fill(0);
     let mut pipelines = [0; 3];
     for (pso, (signature, shader)) in
@@ -133,6 +137,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host
         .words(416, &[1, 0, 0, 0, 24, 0, 1, 0x10001, 0, 1, 0, 1, 1, 0]);
     let colors = create!(Resource12, 27, 384, 0, 416, 4, 0);
+    let gathered = create!(Resource12, 27, 384, 0, 416, 4, 0);
     h.host
         .words(416, &[1, 0, 0, 0, BYTES, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
     let output = create!(Resource12, 27, 384, 0, 416, 8, 0);
@@ -169,7 +174,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(list, 21, &[1, 704]);
     call!(list, 22, &[1, 728]);
     call!(list, 12, &[3, 1, 0, 0]);
-    for (resource, initial, offset, size) in [(output, 8, 0, 96), (colors, 4, 96, 24)] {
+    call!(dev, 20, &[gathered, 672, rtv]);
+    call!(list, 25, &[gather]);
+    call!(list, 32, &[2, sampler_gpu]);
+    call!(list, 46, &[1, 664, 1, 0]);
+    call!(list, 12, &[3, 1, 0, 0]);
+    for (resource, initial, offset, size) in [
+        (output, 8, 0, 96),
+        (colors, 4, 96, 24),
+        (gathered, 4, 120, 24),
+    ] {
         h.host.memory[520..528].copy_from_slice(&resource.to_le_bytes());
         h.host.words(528, &[u32::MAX, initial, 0x800]);
         call!(list, 26, &[1, 512]);
@@ -184,7 +198,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     for i in [16, 2046] {
         call!(dev, 22, &[672, sampler_cpu + stride * i]);
     }
-    h.host.words(672, &state(4, 0.75));
+    let mut biased = state(4, 0.75);
+    biased[4] = 0.25f32.to_bits();
+    h.host.words(672, &biased);
     call!(dev, 22, &[672, sampler_cpu + stride * 2047]);
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 608]);
@@ -216,6 +232,18 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         if bits.abs_diff(expected) > u32::from(red != 0) {
             return Err(js(format!(
                 "Texture SRV {index} returned {bits:#x}, expected {expected:#x}"
+            )));
+        }
+    }
+    // Gather green at an offset outside the texture. Wrap reads 0.75, the
+    // selected red border contributes zero green. The last lane reads the
+    // 0.25 unclamped LOD bias from sampler 2047, even with one mip level.
+    for (i, pixel) in h.bytes()[120..144].chunks_exact(4).enumerate() {
+        let green = if matches!(i, 0 | 2 | 4) { 191 } else { 0 };
+        let lod = if i == 5 { 64 } else { 0 };
+        if pixel != [green, green, green, lod] {
+            return Err(js(format!(
+                "Indexed gather and LOD lane {i} returned {pixel:?}"
             )));
         }
     }

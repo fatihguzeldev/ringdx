@@ -628,6 +628,11 @@ fn lower_linked(
         let scratch =
             3 * u32::from(!registers.buffers.is_empty() || !registers.textures.is_empty());
         let extra = scratch + 3 * u32::from(!registers.samplers.is_empty());
+        // Each control-point, fork and join phase has its own DCL_TEMPS.
+        if words[0] == 0x0003_0051 && matches!(opcode, 114..=116) {
+            temp_count = None;
+            temps = None;
+        }
         if opcode == 104
             && (packet.len() != 2 || packet[1] == 0 || temp_count.replace(body.len() + 1).is_some())
         {
@@ -830,6 +835,43 @@ fn lower_linked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_hull_phases_reserve_scratch_independently() {
+        #[rustfmt::skip]
+        let mut words = vec![
+            0x0003_0051, 0, 0x0100_0071,
+            0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+        ];
+        for (phase, count) in [(114, 2), (115, 1), (116, 3)] {
+            #[rustfmt::skip]
+            words.extend([
+                0x0100_0000 | phase, 0x0200_0068, count,
+                0x0500_0036, 0x0010_0012, 0, 0x4001, 0,
+                0x0a00_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0620_7e46, 7, 17, 0x0010_000a, 0,
+                0x0100_003e,
+            ]);
+        }
+        words[1] = words.len() as u32;
+        let (code, _) = lower_linked(
+            &words,
+            0,
+            &mut StageLink {
+                shared: &mut RegisterLink::default(),
+                lookup: &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(145),
+                },
+            },
+        )
+        .unwrap();
+        let counts: Vec<_> = code
+            .windows(2)
+            .filter(|pair| pair[0] == 0x0200_0068)
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(counts, [5, 4, 6]);
+    }
+
     #[test]
     fn private_instructions_require_dxil_provenance() {
         let bytes = crate::test_dxbc::compute_nonuniform_uavs();

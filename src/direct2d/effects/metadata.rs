@@ -62,6 +62,7 @@ impl Kind {
     }
     fn display_name(self) -> &'static str {
         match self {
+            Self::LookupTable3D => "3D Lookup Table",
             Self::ColorManagement => "Color Management",
             Self::ColorMatrix => "Color Matrix",
             Self::DiscreteTransfer => "Discrete Transfer",

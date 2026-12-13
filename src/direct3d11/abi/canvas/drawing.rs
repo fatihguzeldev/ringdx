@@ -132,6 +132,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::LookupTable3D { factory, .. }
             | Self::GradientMesh { factory, .. }
             | Self::Sprites { factory, .. }
             | Self::Ink { factory, .. }
@@ -1042,7 +1043,7 @@ impl Process {
                 let view = self.surface_bitmap(host, a[0], &target.device, properties, options)?;
                 return self.canvas_reference(host, a[2], &view);
             }
-            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 => {
+            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 => {
                 return self.context_effect_call(host, target, slot, a);
             }
             67 => {

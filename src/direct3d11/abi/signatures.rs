@@ -223,7 +223,7 @@ impl Interface {
                     ]
                 }
             }
-            Self::D2dGeometryRealization => const { &[] },
+            Self::D2dLookupTable3D | Self::D2dGeometryRealization => const { &[] },
             Self::D2dDevice1 => const { &[u(1), v(2), h(3)] },
             Self::D2dDeviceContext1 => {
                 const {

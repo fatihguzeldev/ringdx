@@ -219,6 +219,17 @@ impl Node {
     }
     pub fn filter(&self, cache: &ColorCache, axis: usize) -> Result<Filter> {
         Ok(match self.kind {
+            // A lookup owns a 3D texture binding. Leave it out of pointwise
+            // fusion so consecutive remaps cannot accidentally share a table.
+            Kind::LookupTable3D => {
+                let Value::LookupTable3D(Some(table)) = self.value(0) else {
+                    return Err(Error::INVALID_GRAPH);
+                };
+                Filter::LookupTable3D {
+                    table: table.1.clone(),
+                    premultiplied: self.num(1) == 1,
+                }
+            }
             Kind::ColorManagement => {
                 let conversion = Conversion {
                     source: self.context(0),

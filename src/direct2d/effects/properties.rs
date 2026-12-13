@@ -14,6 +14,7 @@ pub enum Value {
     Enum(u32),
     Matrix(Matrix),
     ColorMatrix([f32; 20]),
+    LookupTable3D(Option<super::super::LookupTable3D>),
     ColorContext(Option<super::super::ColorContext>),
 }
 
@@ -32,6 +33,7 @@ impl Value {
             Self::Enum(_) => 11,
             Self::Matrix(_) => 14,
             Self::ColorMatrix(_) => 17,
+            Self::LookupTable3D(_) => 10,
             Self::ColorContext(_) => 18,
         }
     }
@@ -84,6 +86,12 @@ impl Property {
                 Blob(a) => (1..=65536).contains(&a.len()) && a.iter().all(valid),
                 Matrix(m) => m.0.iter().all(valid),
                 ColorMatrix(a) => a.iter().all(valid),
+                LookupTable3D(table) => {
+                    if let Some(table) = table {
+                        device.validate(table.device())?;
+                    }
+                    true
+                }
                 ColorContext(c) => {
                     if let Some(c) = c {
                         device.validate(c.device())?;
@@ -141,6 +149,7 @@ impl Kind {
                 alpha(),
                 clamp(),
             ],
+            Self::LookupTable3D => vec![P::new("Lut", Value::LookupTable3D(None)), alpha()],
             Self::ColorManagement => vec![
                 P::new("SourceColorContext", Value::ColorContext(None)),
                 e("SourceRenderingIntent", 0, 3.),

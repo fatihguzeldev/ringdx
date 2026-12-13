@@ -77,6 +77,10 @@ pub(super) enum Canvas {
         d3d: super::Device,
         device: d2::Device,
     },
+    LookupTable3D {
+        factory: Rc<Canvas>,
+        table: d2::LookupTable3D,
+    },
     GradientMesh {
         factory: Rc<Canvas>,
         mesh: d2::gradient_mesh::GradientMesh,
@@ -190,6 +194,7 @@ impl Canvas {
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Stops { stops, .. } => stops.weak_native(),
             Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
+            Self::LookupTable3D { table, .. } => table.weak_native(),
             Self::Color { context, .. } => context.weak_native(),
             _ => super::weak_native(self),
         }
@@ -206,6 +211,7 @@ impl Canvas {
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::LookupTable3D { .. } => I::D2dLookupTable3D,
             Self::GradientMesh { .. } => I::D2dGradientMesh,
             Self::Sprites { .. } => I::D2dSpriteBatch,
             Self::Ink { .. } => I::D2dInk,
@@ -588,6 +594,7 @@ impl Process {
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
+            | Canvas::LookupTable3D { .. }
             | Canvas::GradientMesh { .. }
             | Canvas::Sprites { .. }
             | Canvas::Ink { .. }

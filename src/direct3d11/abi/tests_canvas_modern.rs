@@ -404,3 +404,79 @@ fn coons_export_reads_clockwise_points_before_aliasing_the_four_outputs() {
         );
     }
 }
+
+#[test]
+fn lookup_table_guest_property_retains_native_identity_and_draws_after_release() {
+    use crate::direct2d::effects::Kind;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let ptr = memory::pointer_bytes(&h) as u64;
+        let extents = h.store(240, [2u32, 2, 2].map(u32::to_le_bytes).as_flattened());
+        let strides = h.store(252, [10u32, 20].map(u32::to_le_bytes).as_flattened());
+        let data = h.store(264, &[0x7f; 38]);
+        let clsid = h.store(320, &Kind::LookupTable3D.clsid());
+        let name = wide(&mut h, 352, "Lut");
+        let unknown = h.store(384, &Interface::Unknown.iid());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        assert_eq!(
+            drawing(
+                &mut h,
+                &mut p,
+                &mut gpu,
+                ctx,
+                99,
+                &[1, extents, data, 37, strides, out]
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        drawing(
+            &mut h,
+            &mut p,
+            &mut gpu,
+            ctx,
+            99,
+            &[1, extents, data, 38, strides, out],
+        )
+        .unwrap();
+        let table = memory::pointer(&h, out).unwrap();
+        let original = h.interface(table).unwrap();
+        assert_eq!(original.interface(), Interface::D2dLookupTable3D);
+        h.store(264, &[0; 38]);
+        call!(table, 0, &[unknown, out + 16]).unwrap();
+        let identity = memory::pointer(&h, out + 16).unwrap();
+        call!(ctx, 63, &[clsid, out]).unwrap();
+        let effect = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(effect, 7, &[name]), Ok(0));
+        assert_eq!(call!(effect, 6, &[0]), Ok(10));
+        assert_eq!(call!(effect, 12, &[0]), Ok(ptr));
+        call!(effect, 11, &[0, 10, out + 8, ptr]).unwrap();
+        assert_eq!(memory::pointer(&h, out + 8).unwrap(), 0);
+        call!(effect, 8, &[name, 10, out + 16, ptr]).unwrap();
+        call!(identity, 2, &[]).unwrap();
+        call!(table, 2, &[]).unwrap();
+        assert_eq!(
+            call!(effect, 9, &[0, 10, out, ptr]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(effect, 11, &[0, 10, out + 8, ptr]).unwrap();
+        let retained = memory::pointer(&h, out + 8).unwrap();
+        assert_eq!(h.interface(retained).unwrap(), original);
+        call!(retained, 2, &[]).unwrap();
+        let props = h.base + 192;
+        call!(ctx, 57, &[8 | (8u64 << 32), 0, 0, props, out]).unwrap();
+        let source = memory::pointer(&h, out).unwrap();
+        call!(effect, 14, &[0, source, 1]).unwrap();
+        call!(effect, 18, &[out]).unwrap();
+        let image = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+    }
+}

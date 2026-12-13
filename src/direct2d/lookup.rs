@@ -7,6 +7,9 @@ use crate::graphics::overlay::ColorLut;
 pub struct LookupTable3D(Device, pub(super) Rc<ColorLut>);
 
 impl LookupTable3D {
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<ColorLut>::downgrade(&self.1)
+    }
     pub fn device(&self) -> &Device {
         &self.0
     }

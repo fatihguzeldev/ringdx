@@ -204,7 +204,7 @@ impl Process {
         };
         let value = effect.value(index)?;
         let size = match &value {
-            Property::ColorContext(_) => memory::pointer_bytes(host),
+            Property::LookupTable3D(_) | Property::ColorContext(_) => memory::pointer_bytes(host),
             Property::Text(text) => (text.encode_utf16().count() + 1) * 2,
             Property::Clsid(_) => 16,
             Property::Vector(_) => 8,
@@ -239,6 +239,18 @@ impl Process {
                 Property::Color(_) => Property::Color(floats(host, address)?),
                 Property::Matrix(_) => Property::Matrix(d2::Matrix(floats(host, address)?)),
                 Property::ColorMatrix(_) => Property::ColorMatrix(floats(host, address)?),
+                Property::LookupTable3D(_) => {
+                    let pointer = memory::pointer(host, address)?;
+                    Property::LookupTable3D(if pointer == 0 {
+                        None
+                    } else {
+                        let value = self.canvas_value(host, pointer, I::Unknown)?;
+                        let Canvas::LookupTable3D { table, .. } = value.as_ref() else {
+                            return Err(Error::INVALID_ARGUMENT);
+                        };
+                        Some(table.clone())
+                    })
+                }
                 Property::ColorContext(_) => Property::ColorContext(
                     self.color_context(host, memory::pointer(host, address)?)?,
                 ),
@@ -281,6 +293,19 @@ impl Process {
                 Property::Matrix(m) => floats(&m.0),
                 Property::ColorMatrix(m) => floats(&m),
                 Property::Blob(b) => floats(&b),
+                Property::LookupTable3D(table) => {
+                    return self.output_optional(
+                        host,
+                        address,
+                        table.map(|table| {
+                            Object::Canvas(Rc::new(Canvas::LookupTable3D {
+                                factory: factory.clone(),
+                                table,
+                            }))
+                        }),
+                        I::D2dLookupTable3D,
+                    );
+                }
                 Property::ColorContext(c) => return self.color_output(host, address, factory, c),
             };
             memory::bytes(host, address, &bytes)
@@ -295,6 +320,32 @@ impl Process {
     ) -> Result<u64> {
         let ctx = &mut target.context;
         match slot {
+            99 => {
+                memory::validate_output(host, a[5], memory::pointer_bytes(host))?;
+                let size = a.u32(3) as usize;
+                let extents = words(host, a[1])?;
+                let strides = words(host, a[4])?;
+                memory::span(host, a[2], size)?;
+                host.validate_read(a[2], size)?;
+                let table = ctx.device().lookup_from_rows(
+                    a.u32(0),
+                    extents,
+                    size,
+                    strides,
+                    |offset, row| {
+                        host.read(a[2] + offset as u64, row)
+                            .map_err(|e| d2::Error(e.0))
+                    },
+                )?;
+                self.canvas_output(
+                    host,
+                    a[5],
+                    Canvas::LookupTable3D {
+                        factory: target.device.factory()?.clone(),
+                        table,
+                    },
+                )
+            }
             59 => {
                 let space = match a.u32(0) {
                     0 => d2::ColorSpace::Custom,

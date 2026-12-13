@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     ColorManagement,
+    LookupTable3D,
     ColorMatrix,
     DiscreteTransfer,
     GammaTransfer,
@@ -28,6 +29,7 @@ pub enum Kind {
 impl Kind {
     pub const REGISTERED: &[(Self, u128)] = &[
         (Self::ColorManagement, 0x4c52281ad6fda44aae8f837eb8267b37),
+        (Self::LookupTable3D, 0xda0e9e348800794a9ca3c7e300202020),
         (Self::ColorMatrix, 0xd6031f921c64df47852db4bb6153ae11),
         (Self::DiscreteTransfer, 0xcd6f86908e484b45af06e5041b66c36c),
         (Self::GammaTransfer, 0xc444944019c4a041b0c18cd0c0a18e42),
@@ -91,7 +93,6 @@ impl Kind {
             0xec58440f324b1b499e85bd73f44d3eb6, // HueRotation
             0xbda6787b4101ef4d8a526356ee0cbdd5, // HueToRgb
             0x4d78c3e039cb844eb6fd6b72f0810263, // Invert
-            0xda0e9e348800794a9ca3c7e300202020, // LookupTable3D
             0xb71a2541eb0bf8469da759e93fcce5de, // LuminanceToAlpha
             0x0dc4e6ea6a622d4cbfcb391001abe202, // Morphology
             0x6a00536c50449941aa5bad1656fece5e, // OpacityMetadata

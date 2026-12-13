@@ -76,6 +76,14 @@ fn every_registered_effect_schedules_one_ordered_graph_with_valid_defaults() {
     let image = Input::Bitmap(bitmap(&d));
     for &(kind, _) in Kind::REGISTERED {
         let effect = d.create_effect(kind);
+        if kind == Kind::LookupTable3D {
+            let table = d
+                .create_lookup_table_3d(1, [2; 3], &[255; 32], [8, 16])
+                .unwrap();
+            effect
+                .set_value(0, Value::LookupTable3D(Some(table)))
+                .unwrap();
+        }
         for i in 0..effect.input_count() {
             effect.set_input(i, Some(&image)).unwrap();
         }
@@ -344,4 +352,57 @@ fn context_controls_select_precision_and_keep_padding_out_of_effect_coordinates(
         ],
         [11, 3]
     );
+}
+
+#[test]
+fn lookup_tables_validate_resource_domains_and_keep_separate_bindings() {
+    use crate::graphics::overlay::Filter;
+    let (mut gpu, d, mut target) = setup();
+    let (_, other, _) = setup();
+    let first = d.create_effect(Kind::LookupTable3D);
+    let second = d.create_effect(Kind::LookupTable3D);
+    first
+        .set_input(0, Some(&Input::Bitmap(bitmap(&d))))
+        .unwrap();
+    second
+        .set_input(0, Some(&Input::Effect(first.clone())))
+        .unwrap();
+    let lut = |device: &Device, byte: u8| {
+        Value::LookupTable3D(Some(
+            device
+                .create_lookup_table_3d(1, [2; 3], &[byte; 32], [8, 16])
+                .unwrap(),
+        ))
+    };
+    assert_eq!(
+        first.set_value(0, lut(&other, 1)),
+        Err(Error::WRONG_RESOURCE_DOMAIN)
+    );
+    second.set_value(0, lut(&d, 255)).unwrap();
+    target.begin_draw();
+    target.draw_effect(&second, [0.; 2], None, Interpolation::Nearest);
+    assert_eq!(
+        target.end_draw(&mut gpu).unwrap_err().error,
+        Error::INVALID_GRAPH
+    );
+    first.set_value(0, lut(&d, 0)).unwrap();
+    first.set_value(1, Value::Enum(2)).unwrap();
+    target.begin_draw();
+    target.draw_effect(&second, [0.; 2], None, Interpolation::Nearest);
+    target.end_draw(&mut gpu).unwrap();
+    let frame = gpu.frames.last().unwrap();
+    assert_eq!(frame.spans.len(), 3);
+    for (i, span) in frame.spans[..2].iter().enumerate() {
+        let [
+            Filter::LookupTable3D {
+                table,
+                premultiplied,
+            },
+        ] = span.filter.as_ref().unwrap().stages.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(*premultiplied, i == 1);
+        assert_eq!(table.pixels()[0][0], i as f32);
+    }
 }

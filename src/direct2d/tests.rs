@@ -658,3 +658,37 @@ fn geometry_opacity_freezes_both_brushes_and_blends_the_device_mask_only_once() 
         );
     }
 }
+
+#[test]
+fn alpha_only_bitmaps_copy_padded_rows_and_reject_incompatible_alpha_modes() {
+    let (_, d, _) = setup();
+    let bitmap = d
+        .create_bitmap(
+            [3, 2],
+            PixelFormat::A8Unorm,
+            AlphaMode::Straight,
+            [96.; 2],
+            Some((&[1, 2, 3, 99, 4, 5, 6], 4)),
+        )
+        .unwrap();
+    bitmap
+        .copy_from_memory([1, 0, 3, 2], &[7, 8, 99, 9, 10], 3)
+        .unwrap();
+    let pitch = bitmap.image().pitch() as usize;
+    bitmap
+        .image()
+        .try_read(|bytes| {
+            assert_eq!(&bytes[..3], &[1, 7, 8]);
+            assert_eq!(&bytes[pitch..pitch + 3], &[4, 9, 10]);
+        })
+        .unwrap();
+    for (fmt, alpha) in [
+        (PixelFormat::A8Unorm, AlphaMode::Ignore),
+        (PixelFormat::Argb8888, AlphaMode::Straight),
+    ] {
+        assert!(matches!(
+            d.create_bitmap([1; 2], fmt, alpha, [96.; 2], None),
+            Err(Error::UNSUPPORTED_PIXEL_FORMAT)
+        ));
+    }
+}

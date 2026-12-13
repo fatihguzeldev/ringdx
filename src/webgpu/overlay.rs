@@ -12,7 +12,7 @@ use std::collections::HashMap;
 pub(super) struct Cache {
     instances: Stream,
     filters: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
-    pipelines: HashMap<(Composite, bool), wgpu::RenderPipeline>,
+    pipelines: HashMap<(Composite, wgpu::ColorWrites), wgpu::RenderPipeline>,
     fixed: Option<(wgpu::TextureView, wgpu::Sampler)>,
 }
 
@@ -22,7 +22,11 @@ impl Cache {
     }
 }
 
-fn pipeline(device: &wgpu::Device, op: Composite, opaque: bool) -> wgpu::RenderPipeline {
+fn pipeline(
+    device: &wgpu::Device,
+    op: Composite,
+    write_mask: wgpu::ColorWrites,
+) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::include_wgsl!("overlay.wgsl"));
     let add = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -85,11 +89,7 @@ fn pipeline(device: &wgpu::Device, op: Composite, opaque: bool) -> wgpu::RenderP
             targets: &[Some(wgpu::ColorTargetState {
                 format: image::COLOR,
                 blend,
-                write_mask: if opaque {
-                    wgpu::ColorWrites::COLOR
-                } else {
-                    wgpu::ColorWrites::ALL
-                },
+                write_mask,
             })],
         }),
         multiview_mask: None,
@@ -107,6 +107,7 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let rgba = |f| matches!(f, PixelFormat::Argb8888 | PixelFormat::Abgr8888);
+        let color = |f| rgba(f) || f == PixelFormat::A8Unorm;
         let float = PixelFormat::Typed(TypedFormat::Rgba16Float);
         let mut params = Vec::new();
         for span in &frame.spans {
@@ -116,7 +117,7 @@ impl Renderer {
                     || filter.second.as_ref().is_some_and(|s| {
                         s.id() == span.target.id()
                             || s.sample_count() != 1
-                            || !(rgba(s.format()) || s.format() == float)
+                            || !(color(s.format()) || s.format() == float)
                     })
                 {
                     return Err(RenderError::InvalidCall);
@@ -132,6 +133,7 @@ impl Renderer {
             if span.instances.end as usize > frame.quads.len()
                 || span.instances.is_empty() != span.filter.is_some()
                 || !(rgba(span.target.format())
+                    || span.filter.is_none() && span.target.format() == PixelFormat::A8Unorm
                     || span.filter.is_some() && span.target.format() == float)
                 || span.target.sample_count() != 1
                 || span.mask.as_ref().is_some_and(|m| {
@@ -144,7 +146,7 @@ impl Renderer {
                 || span.source.as_ref().is_some_and(|s| {
                     s.id() == span.target.id()
                         || s.sample_count() != 1
-                        || !(rgba(s.format())
+                        || !(color(s.format())
                             || s.format() == float
                             || s.format() == PixelFormat::Typed(TypedFormat::R8Unorm))
                 })
@@ -242,11 +244,20 @@ impl Renderer {
                     bindings.push((pipeline.clone(), group));
                     continue;
                 }
+                // The A8 resident texture is BGRA. Its RGB channels must stay
+                // zero when it is later sampled as a premultiplied source.
+                let write_mask = if span.target.format() == PixelFormat::A8Unorm {
+                    wgpu::ColorWrites::ALPHA
+                } else if span.opaque {
+                    wgpu::ColorWrites::COLOR
+                } else {
+                    wgpu::ColorWrites::ALL
+                };
                 let pipeline = self
                     .overlay
                     .pipelines
-                    .entry((span.composite, span.opaque))
-                    .or_insert_with(|| pipeline(&self.device, span.composite, span.opaque));
+                    .entry((span.composite, write_mask))
+                    .or_insert_with(|| pipeline(&self.device, span.composite, write_mask));
                 let mask = span
                     .mask
                     .as_ref()

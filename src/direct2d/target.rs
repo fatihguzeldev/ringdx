@@ -671,8 +671,8 @@ impl RenderTarget {
 impl Interpolation {
     pub(super) fn paint(self, alpha: AlphaMode) -> u32 {
         match (self, alpha) {
-            (Interpolation::Nearest, AlphaMode::Premultiplied) => 1,
-            (Interpolation::Linear, AlphaMode::Premultiplied) => 2,
+            (Interpolation::Nearest, AlphaMode::Premultiplied | AlphaMode::Straight) => 1,
+            (Interpolation::Linear, AlphaMode::Premultiplied | AlphaMode::Straight) => 2,
             (Interpolation::Nearest, AlphaMode::Ignore) => 5,
             (Interpolation::Linear, AlphaMode::Ignore) => 6,
         }

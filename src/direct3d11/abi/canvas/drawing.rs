@@ -18,27 +18,29 @@ pub(in super::super) struct Target {
 fn format(code: u32) -> Result<PixelFormat> {
     match code {
         28 => Ok(PixelFormat::Abgr8888),
+        65 => Ok(PixelFormat::A8Unorm),
         87 => Ok(PixelFormat::Argb8888),
         _ => Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
     }
 }
 fn pixel_format(bitmap: &Bitmap) -> [u32; 2] {
     [
-        if bitmap.pixel_format() == PixelFormat::Abgr8888 {
-            28
-        } else {
-            87
+        match bitmap.pixel_format() {
+            PixelFormat::Abgr8888 => 28,
+            PixelFormat::A8Unorm => 65,
+            _ => 87,
         },
-        if bitmap.alpha_mode() == AlphaMode::Ignore {
-            3
-        } else {
-            1
+        match bitmap.alpha_mode() {
+            AlphaMode::Premultiplied => 1,
+            AlphaMode::Straight => 2,
+            AlphaMode::Ignore => 3,
         },
     ]
 }
 fn alpha(code: u32) -> Result<AlphaMode> {
     match code {
         0 | 1 => Ok(AlphaMode::Premultiplied),
+        2 => Ok(AlphaMode::Straight),
         3 => Ok(AlphaMode::Ignore),
         _ => Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
     }
@@ -94,8 +96,16 @@ fn bitmap_options(
         process.color_context(host, memory::pointer(host, color_context)?)?,
     ))
 }
-fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
-    let row = w.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
+fn read_pixels(
+    host: &impl Host,
+    addr: u64,
+    pitch: u32,
+    [w, h]: [u32; 2],
+    format: PixelFormat,
+) -> Result<Vec<u8>> {
+    let row = w
+        .checked_mul(format.bytes_per_pixel())
+        .ok_or(Error::INVALID_ARGUMENT)?;
     if row == 0 || h == 0 || pitch < row {
         return Err(Error::INVALID_ARGUMENT);
     }
@@ -384,7 +394,8 @@ impl Process {
                     if x >= r || y >= b || r > w || b > h {
                         return Err(Error::INVALID_ARGUMENT);
                     }
-                    let bytes = read_pixels(host, a[1], a.u32(2), [r - x, b - y])?;
+                    let bytes =
+                        read_pixels(host, a[1], a.u32(2), [r - x, b - y], bitmap.pixel_format())?;
                     bitmap.copy_from_memory(rect, &bytes, a.u32(2))?;
                     Ok(0)
                 }
@@ -623,14 +634,15 @@ impl Process {
                 } else {
                     (0, None)
                 };
+                let format = format(fmt)?;
                 let data = if a[1] == 0 {
                     None
                 } else {
-                    Some(read_pixels(host, a[1], a.u32(2), size)?)
+                    Some(read_pixels(host, a[1], a.u32(2), size, format)?)
                 };
                 let bitmap = ctx.device().create_bitmap(
                     size,
-                    format(fmt)?,
+                    format,
                     alpha(mode)?,
                     dpi([x, y], [96.; 2]),
                     data.as_deref().map(|bytes| (bytes, a.u32(2))),
@@ -886,8 +898,10 @@ impl Process {
                 let [kind, fmt, mode, _, _, usage, level] = words(host, a[0])?;
                 return Ok(u64::from(
                     kind <= 2
-                        && (fmt == 0 || format(fmt).is_ok())
-                        && alpha(mode).is_ok()
+                        && alpha(mode).is_ok_and(|alpha| {
+                            format(if fmt == 0 { 87 } else { fmt })
+                                .is_ok_and(|f| alpha.supported(f))
+                        })
                         && usage == 0
                         && level == 0,
                 ));

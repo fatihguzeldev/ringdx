@@ -127,7 +127,7 @@ impl Device {
             .check_live()
             .map_err(|_| Error::RECREATE_TARGET)?;
         self.check_size(size)?;
-        validate(format, dpi)?;
+        validate(format, alpha, dpi)?;
         let [w, h] = size;
         let image = if data.is_some() {
             Image::new(w, h, format)?
@@ -164,7 +164,7 @@ impl Device {
             return Err(Error::INVALID_TARGET);
         }
         self.check_size(surface.extent())?;
-        validate(surface.image().format(), dpi)?;
+        validate(surface.image().format(), alpha, dpi)?;
         Ok(Bitmap(Rc::new(Storage {
             device: self.clone(),
             options: 0,
@@ -176,11 +176,11 @@ impl Device {
     }
 }
 
-fn validate(format: PixelFormat, dpi: Point) -> Result<()> {
+fn validate(format: PixelFormat, alpha: AlphaMode, dpi: Point) -> Result<()> {
     if !valid_dpi(dpi) {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if !matches!(format, PixelFormat::Argb8888 | PixelFormat::Abgr8888) {
+    if !alpha.supported(format) {
         return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
     }
     Ok(())
@@ -190,6 +190,16 @@ fn validate(format: PixelFormat, dpi: Point) -> Result<()> {
 pub enum AlphaMode {
     Premultiplied,
     Ignore,
+    Straight,
+}
+impl AlphaMode {
+    pub(crate) fn supported(self, format: PixelFormat) -> bool {
+        match format {
+            PixelFormat::Argb8888 | PixelFormat::Abgr8888 => self != Self::Straight,
+            PixelFormat::A8Unorm => self != Self::Ignore,
+            _ => false,
+        }
+    }
 }
 
 enum Backing {
@@ -313,7 +323,8 @@ impl Bitmap {
         self.writable()?;
         let rect = self.region(dst)?;
         let pitch = pitch as usize;
-        let n = (rect.right - rect.left) as usize * 4;
+        let bpp = self.pixel_format().bytes_per_pixel() as usize;
+        let n = (rect.right - rect.left) as usize * bpp;
         let rows = (rect.bottom - rect.top) as usize;
         if pitch < n
             || (rows - 1)
@@ -324,7 +335,7 @@ impl Bitmap {
             return Err(Error::INVALID_ARGUMENT);
         }
         let stride = self.image().pitch() as usize;
-        let start = rect.top as usize * stride + rect.left as usize * 4;
+        let start = rect.top as usize * stride + rect.left as usize * bpp;
         self.image().write_region(rect, |data| {
             for y in 0..rows {
                 data[start + y * stride..][..n].copy_from_slice(&bytes[y * pitch..][..n]);

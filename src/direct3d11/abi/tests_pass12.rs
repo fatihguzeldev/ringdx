@@ -48,6 +48,8 @@ impl Renderer for Gpu {
             render_target: !format.is_depth(),
             depth_stencil: format.is_depth(),
             sample_count_four: true,
+            shader_load: true,
+            typed_uav_store: !format.is_depth(),
             ..Default::default()
         }
     }
@@ -438,5 +440,99 @@ fn suspended_render_pass_preserves_all_access_operations_across_lists() {
             f.gpu.resolved,
             [(TextureAspect::Color, ResolveMode::Average); 5]
         );
+    }
+}
+
+#[test]
+fn local_pass_access_matches_surface_and_border_across_recordings() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (access, state, split, border) in [
+            (4, 4, false, 0),
+            (4, 4, true, 0),
+            (5, 0x80, false, 2),
+            (5, 0x40, true, 1),
+            (6, 8, true, 3),
+        ] {
+            let mut f = Fixture::new(width);
+            let target = f.texture(28, 1, if access == 6 { 5 } else { 1 }, 4);
+            let rtv = f.descriptor(target, 2);
+            let n = f.width;
+            let desc = f.ptr(320, rtv);
+            f.words(320 + n, &[2, 28, 0, 0, 0, 1f32.to_bits(), access]);
+            f.words(320 + 2 * n + 24, &[border, border]);
+            let first = f.list();
+            f.call(first, 68, &[1, desc, 0, if split { 2 } else { 0 }])
+                .unwrap();
+            f.call(first, 69, &[]).unwrap();
+            let last = if split {
+                f.call(first, 9, &[]).unwrap();
+                f.list()
+            } else {
+                first
+            };
+            if state != 4 {
+                f.ptr(608, target);
+                f.words(608 + n, &[0, 4, state]);
+                f.call(last, 26, &[1, f.host.base + 600]).unwrap();
+            }
+            f.words(320 + n, &[access, border, border, 0, 0, 0, 1]);
+            f.call(last, 68, &[1, desc, 0, if split { 4 } else { 0 }])
+                .unwrap();
+            f.call(last, 69, &[]).unwrap();
+            f.call(last, 9, &[]).unwrap();
+            if split {
+                f.execute(&[first, last]).unwrap();
+            } else {
+                f.execute(&[last]).unwrap();
+            }
+            assert_eq!(f.gpu.colors.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn unmatched_local_passes_never_publish_the_first_clear() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for case in 0..6 {
+            let mut f = Fixture::new(width);
+            let target = f.texture(28, 1, 1, 4);
+            let other = f.texture(28, 1, 1, 4);
+            let rtv = f.descriptor(target, 2);
+            let n = f.width;
+            let desc = f.ptr(320, rtv);
+            let kind = if case == 2 { 4 } else { 5 };
+            f.words(320 + n, &[2, 28, 0, 0, 0, 1f32.to_bits(), kind]);
+            f.words(320 + 2 * n + 24, &[1, 2]);
+            let first = f.list();
+            f.call(first, 68, &[1, desc, 0, u64::from(case == 5) * 2])
+                .unwrap();
+            f.call(first, 69, &[]).unwrap();
+            let last = if case == 5 {
+                f.call(first, 9, &[]).unwrap();
+                f.list()
+            } else {
+                first
+            };
+            if case == 1 {
+                f.call(first, 51, &[target, 0]).unwrap();
+            }
+            if case == 3 {
+                f.call(f.device, 20, &[other, 0, rtv]).unwrap();
+            }
+            if case >= 3 {
+                f.words(320 + n, &[5, 1, if case == 3 { 2 } else { 3 }, 0, 0, 0, 1]);
+                f.call(last, 68, &[1, desc, 0, u64::from(case == 5) * 4])
+                    .unwrap();
+                f.call(last, 69, &[]).unwrap();
+            }
+            let result = if case == 5 {
+                f.call(last, 9, &[]).unwrap();
+                f.execute(&[first, last])
+            } else {
+                f.call(last, 9, &[])
+            };
+            assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+            assert!(f.gpu.colors.is_empty());
+        }
     }
 }

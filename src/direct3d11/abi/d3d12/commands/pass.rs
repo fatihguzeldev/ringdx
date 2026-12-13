@@ -1,7 +1,17 @@
 //! Capture descriptor handles, clear values and nested parameter arrays
 //! synchronously. No guest pointer survives BeginRenderPass.
 use super::*;
-use api::pass::{Access, Begin, End};
+use api::pass::{Access, Begin, End, Local};
+
+fn local_access(kind: u32, data: &[u8]) -> Result<Local> {
+    let area = [memory::at_u32(data, 0), memory::at_u32(data, 4)];
+    match kind {
+        4 if area == [0, 0] => Ok(Local::Render),
+        5 => Ok(Local::Srv(area)),
+        6 => Ok(Local::Uav(area)),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
 
 impl Process {
     fn pass_resolve12(&self, h: &impl Host, desc: &[u8]) -> Result<api::pass::Resolve> {
@@ -61,7 +71,7 @@ impl Process {
                 std::array::from_fn(|i| memory::at_u32(begin, 8 + i * 4)),
             ),
             3 => Begin::NoAccess,
-            4..=6 => return Err(Error::UNSUPPORTED),
+            kind @ 4..=6 => Begin::Local(local_access(kind, &begin[4..])?),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         let end = match memory::at_u32(end, 0) {
@@ -71,7 +81,7 @@ impl Process {
             2 => End::Resolve(Box::new(
                 self.pass_resolve12(h, &end[memory::pointer_bytes(h)..])?,
             )),
-            4..=6 => return Err(Error::UNSUPPORTED),
+            kind @ 4..=6 => End::Local(local_access(kind, &end[memory::pointer_bytes(h)..])?),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         Ok(Access { begin, end })

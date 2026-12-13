@@ -209,7 +209,7 @@ impl Resolve {
             Operation::Pass(_, state) => (state, S::RESOLVE_DEST),
             Operation::Full | Operation::Resolve(_) => (S::RESOLVE_SOURCE, S::RESOLVE_DEST),
         };
-        states.access(self.source.tracking_for(self.aspect), from)?;
+        states.access_pass(self.source.tracking_for(self.aspect), from)?;
         if self.aspect == TextureAspect::Depth {
             states.check_depth(&self.source, positions)?;
         }

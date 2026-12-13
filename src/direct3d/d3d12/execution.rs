@@ -273,7 +273,7 @@ impl Command {
                 after.as_ref().map(|r| r.tracking()),
             ),
             Self::Access(resource, required, discard) => {
-                states.access(resource.tracking(), *required)?;
+                states.access_pass(resource.tracking(), *required)?;
                 if *discard && let super::commands::Resource::Color(image) = resource {
                     states.discard_depth(image)?;
                 }

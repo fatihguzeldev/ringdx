@@ -6,6 +6,8 @@ use super::*;
 use crate::graphics::modern::{DepthReadOnly, TextureAspect};
 
 mod split;
+pub(crate) use split::Local;
+use split::Locals;
 pub(in crate::direct3d::d3d12) use split::{Edges, state_only};
 
 #[derive(Clone, Copy)]
@@ -14,6 +16,7 @@ pub(crate) enum Begin {
     Preserve,
     Clear(u32, [u32; 4]),
     NoAccess,
+    Local(Local),
 }
 
 pub(crate) enum End {
@@ -21,6 +24,7 @@ pub(crate) enum End {
     Discard,
     Preserve,
     NoAccess,
+    Local(Local),
 }
 
 pub(crate) struct Resolve {
@@ -48,6 +52,8 @@ pub(crate) struct Access {
 pub(in crate::direct3d::d3d12) struct Pending {
     actions: Vec<Command>,
     suspend: bool,
+    outgoing: Locals,
+    local_compute: bool,
 }
 
 impl Pending {
@@ -68,9 +74,11 @@ impl Pending {
             | Command::DispatchMesh(_)
             | Command::Query(_)
             | Command::Compute(_) => true,
-            Command::Indirect(op) => op.operation != IndirectOperation::Dispatch,
+            Command::Dispatch(_) => self.local_compute,
+            Command::Indirect(op) => {
+                self.local_compute || op.operation != IndirectOperation::Dispatch
+            }
             Command::Barrier(resource, ..) => !self.bound(resource),
-            Command::Alias(Some(before), Some(after)) => !self.bound(before) && !self.bound(after),
             Command::Bundle(bundle) => bundle.commands.iter().all(|op| self.permits(op)),
             _ => false,
         }
@@ -80,6 +88,7 @@ impl Pending {
 #[derive(Default)]
 struct Plan {
     begin: Vec<Command>,
+    incoming: Locals,
     end: Pending,
 }
 
@@ -106,7 +115,24 @@ impl Plan {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let state = if bit == 0 {
+        if let Begin::Local(local) = access.begin {
+            self.incoming.add(view, aspect, local)?;
+            self.end.local_compute |= local != Local::Render;
+        }
+        if let End::Local(local) = access.end {
+            self.end.outgoing.add(view, aspect, local)?;
+            self.end.local_compute = true;
+        }
+        let raster = match access.begin {
+            Begin::Local(Local::Uav(_)) => false,
+            Begin::Local(Local::Srv(_)) => read_only,
+            _ => true,
+        };
+        let state = if matches!(access.begin, Begin::Local(Local::Uav(_))) {
+            S::UNORDERED_ACCESS
+        } else if !raster {
+            S::PIXEL_SHADER_RESOURCE
+        } else if bit == 0 {
             S::RENDER_TARGET
         } else if read_only {
             S::DEPTH_READ
@@ -188,7 +214,7 @@ impl Plan {
         if let End::Resolve(resolve) = access.end {
             resolve.append(view, aspect, state, &mut self.end.actions)?;
         }
-        Ok(true)
+        Ok(raster)
     }
 }
 
@@ -234,12 +260,13 @@ impl CommandList {
         } else {
             None
         };
-        let attachments = self.attachment_command(bound, depth, flags & 1 == 0)?;
+        let local = plan.incoming.active() || plan.end.outgoing.active();
+        let attachments = self.attachment_command(bound, depth, flags & 1 == 0 && !local)?;
+        self.edges.begin(resuming, plan.incoming)?;
         self.record(Ok(attachments));
         for action in plan.begin {
             self.record(Ok(action));
         }
-        self.edges.resume |= resuming;
         plan.end.suspend = suspending;
         self.pass = Some(Box::new(plan.end));
         Ok(())
@@ -252,6 +279,7 @@ impl CommandList {
             self.record(Ok(action));
         }
         self.edges.suspend = pass.suspend;
+        self.edges.outgoing = pass.outgoing;
         Ok(())
     }
 }

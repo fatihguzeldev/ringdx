@@ -452,6 +452,24 @@ impl<'a> GroupStates<'a> {
         )
     }
 
+    // PRESERVE_LOCAL_SRV can be consumed in either graphics or compute.
+    // Each actual descriptor use still validates its own stage independently.
+    pub(super) fn access_pass(
+        &mut self,
+        resource: &'a Tracking,
+        mut required: ResourceState,
+    ) -> Result<()> {
+        if required == ResourceState::PIXEL_SHADER_RESOURCE
+            && self
+                .usage(resource)
+                .state
+                .includes(ResourceState::NON_PIXEL_SHADER_RESOURCE)
+        {
+            required = ResourceState::NON_PIXEL_SHADER_RESOURCE;
+        }
+        self.access(resource, required)
+    }
+
     pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
         resource.check_resident()?;
         if let Some(placement) = &resource.placement {

@@ -219,6 +219,9 @@ impl CommandList {
             error.get_or_insert(Error::INVALID_ARGUMENT);
         }
         let edges = std::mem::take(&mut self.edges);
+        if edges.waiting() && !edges.suspended() {
+            error.get_or_insert(Error::INVALID_ARGUMENT);
+        }
         if let Some(error) = *error {
             self.allocator.recycle(commands);
             self.phase = Phase::Failed(error);
@@ -295,7 +298,7 @@ impl CommandList {
                 Err(e) => *error = Some(e),
                 Ok(command) => {
                     if self.pass.as_ref().is_some_and(|p| !p.permits(&command))
-                        || self.edges.suspended() && !super::pass::state_only(&command)
+                        || self.edges.waiting() && !super::pass::state_only(&command)
                     {
                         *error = Some(Error::INVALID_ARGUMENT);
                     } else if commands.try_reserve(1).is_err() {

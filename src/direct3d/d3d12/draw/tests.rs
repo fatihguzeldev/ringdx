@@ -213,6 +213,24 @@ impl Renderer for Gpu {
         self.events.push("resolve");
         Ok(())
     }
+
+    fn resolve_region(
+        &mut self,
+        request: modern::ResolveRegion<'_>,
+        predicate: Option<&modern::Predicate>,
+    ) -> RenderResult {
+        assert_eq!(request.extent(), Some([3, 2]));
+        assert_eq!(request.origin, [2, 1]);
+        assert_eq!([request.region.left, request.region.top], [1, 2]);
+        assert!(predicate.is_none());
+        self.events.push(match request.mode {
+            modern::ResolveMode::Decompress => "decompress",
+            modern::ResolveMode::Min => "min",
+            modern::ResolveMode::Max => "max",
+            modern::ResolveMode::Average => "average",
+        });
+        Ok(())
+    }
 }
 
 fn setup() -> (Gpu, Device, CommandList) {
@@ -258,6 +276,70 @@ fn depth_and_multisampled_copies_require_whole_matching_surfaces() {
             mismatch.copy_texture_region(&create(1, S::COPY_DEST), [0, 0], &source, region);
             assert_eq!(mismatch.close(), Err(Error::INVALID_ARGUMENT));
         }
+    }
+}
+
+#[test]
+fn regional_resolves_validate_before_encoding_and_preserve_sample_counts() {
+    use modern::{ResolveMode::*, TextureAspect::*};
+    let rect = Rect {
+        left: 1,
+        top: 2,
+        right: 4,
+        bottom: 4,
+    };
+    let base = PixelFormat::Abgr8888;
+    for valid in [false, true] {
+        let (mut gpu, d, mut list) = setup();
+        let src = d
+            .create_texture_2d([4, 4], base, 4, 1, S::RESOLVE_SOURCE)
+            .unwrap();
+        let ms = d
+            .create_texture_2d([5, 3], base, 4, 1, S::RESOLVE_DEST)
+            .unwrap();
+        let target_state = if valid { S::RESOLVE_DEST } else { S::COPY_DEST };
+        let dst = d
+            .create_texture_2d([5, 3], base, 1, 1, target_state)
+            .unwrap();
+        list.resolve_subresource_region(&src, [1, 2], &src, Some(rect), Color, Decompress);
+        list.resolve_subresource_region(&ms, [2, 1], &src, Some(rect), Color, Decompress);
+        for mode in [Min, Max, Average] {
+            list.resolve_subresource_region(&dst, [2, 1], &src, Some(rect), Color, mode);
+        }
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        drop((list, src, ms, dst));
+        if valid {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(gpu.events, ["decompress", "min", "max", "average"]);
+        } else {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+        }
+    }
+    for (format, aspect, origin, mode) in [
+        (base, Color, [u32::MAX, 0], Max),
+        (base, Color, [3, 1], Min),
+        (base, Color, [2, 1], Decompress),
+        (base, Depth, [2, 1], Min),
+        (PixelFormat::Z24S8, Stencil, [2, 1], Average),
+        (
+            PixelFormat::Typed(crate::graphics::TypedFormat::R32Uint),
+            Color,
+            [2, 1],
+            Average,
+        ),
+    ] {
+        let (_, d, mut list) = setup();
+        let flags = if format.is_depth() { 2 } else { 1 };
+        let src = d
+            .create_texture_2d([4, 4], format, 4, flags, S::RESOLVE_SOURCE)
+            .unwrap();
+        let dst = d
+            .create_texture_2d([5, 3], format, 1, flags, S::RESOLVE_DEST)
+            .unwrap();
+        list.resolve_subresource_region(&dst, origin, &src, Some(rect), aspect, mode);
+        assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
     }
 }
 

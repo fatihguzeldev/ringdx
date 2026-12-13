@@ -1,3 +1,4 @@
+mod resolve;
 mod texture_copy;
 use super::{
     Buffer, ComputeTable, Device, Error, QueueType, ResourceState, Result, Texture, Transition,
@@ -129,6 +130,7 @@ pub(super) enum Command {
     Clear(Rc<Color>, [f32; 4], Rc<[Rect]>),
     ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Rc<[Rect]>),
     Resolve(Rc<Color>, Rc<Color>),
+    ResolveRegion(resolve::Resolve),
 }
 
 /// A sealed stream survives allocator and list resets until its last queue use retires.

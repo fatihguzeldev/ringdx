@@ -235,6 +235,11 @@ impl Command {
                 }
                 Ok(())
             }
+            Self::ResolveRegion(op) => op.preflight(
+                states,
+                bindings.graphics.positions,
+                bindings.queries.predicate.is_some(),
+            ),
             Self::Resolve(dst, src) => {
                 states.access(&src.tracking, S::RESOLVE_SOURCE)?;
                 states.access(&dst.tracking, S::RESOLVE_DEST)
@@ -335,6 +340,7 @@ impl Command {
             Self::TextureCopy(copy) => {
                 copy.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
             }
+            Self::ResolveRegion(op) => op.encode(renderer, bindings.queries.predicate.as_ref())?,
             Self::Resolve(dst, src) => {
                 if let Some(test) = &bindings.queries.predicate {
                     renderer.mutate_texture_predicated(

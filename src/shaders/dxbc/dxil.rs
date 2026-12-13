@@ -451,6 +451,24 @@ mod tests {
     }
 
     #[test]
+    fn mesh_samplers_in_disjoint_spaces_cross_the_first_register_bank() {
+        let mesh = MeshShader::parse(fixture!("many_samplers.ms")).unwrap();
+        assert_eq!(mesh.compute.samplers().len(), 17);
+        for (space, resource) in mesh
+            .resources
+            .iter()
+            .filter(|r| r.file == crate::shaders::dxbc::BindingFile::Sampler)
+            .enumerate()
+        {
+            assert_eq!(
+                (resource.register, resource.space, resource.slot),
+                (0, space as u32, space as u32)
+            );
+        }
+        validate(mesh.compute.source());
+    }
+
+    #[test]
     fn mesh_shader_uses_disjoint_group_output_ranges() {
         use crate::shaders::dxbc::registers;
         let bytes = fixture!("triangle.ms");

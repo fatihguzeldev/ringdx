@@ -294,7 +294,8 @@ fn compile(mut words: Vec<u32>, at: usize) -> Result<ComputeShader> {
             offset: at,
         },
         None,
-        BindingModel::Registers,
+        // Guest handles have already been relocated around private resources.
+        BindingModel::Linked,
     )?;
     Ok(compute)
 }

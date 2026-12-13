@@ -180,7 +180,7 @@ impl Drop for Wrapped {
 
 impl Wrapped {
     pub(super) fn accessible(&self) -> bool {
-        self.active.get() && !self.resource.checked_out() && !self.queue.has_pending_work()
+        self.active.get() && self.resource.accessible() && !self.queue.has_pending_work()
     }
 
     fn validate(&self) -> Result<()> {
@@ -443,9 +443,15 @@ impl Device {
             );
         }
         for lease in &leases {
-            lease.validate()?;
-            if !acquire && !lease.active.get() {
-                return Err(Error::INVALID_CALL);
+            if acquire {
+                lease.validate()?;
+            } else {
+                if !lease.active.get() {
+                    return Err(Error::INVALID_CALL);
+                }
+                lease
+                    .resource
+                    .validate_release(lease.domain, lease.output)?;
             }
         }
         if acquire {

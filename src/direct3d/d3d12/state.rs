@@ -215,7 +215,7 @@ impl Tracking {
         self.usage = other.usage.clone();
     }
 
-    fn check_resident(&self) -> Result<()> {
+    pub(super) fn check_resident(&self) -> Result<()> {
         if self.charge.as_ref().is_some_and(|c| !c.resident()) {
             return Err(Error::INVALID_CALL);
         }

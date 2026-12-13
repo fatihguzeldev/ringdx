@@ -101,6 +101,98 @@ fn queues_retain_identity_and_are_checked_before_binding() {
 use crate::graphics::PixelFormat;
 use ResourceState as S;
 
+fn set_resident(charge: &Rc<crate::graphics::AllocationCharge>, resident: bool) {
+    let mut batch = crate::graphics::ResidencyBatch::default();
+    batch.add(charge).unwrap();
+    batch.apply(resident).unwrap();
+}
+
+fn check_texture_eviction(
+    wrapper: &Device,
+    backend: &mut Backend,
+    texture: &d3d12::Texture,
+    charge: &Rc<crate::graphics::AllocationCharge>,
+) {
+    let wrapped = wrapper
+        .create_wrapped_texture(
+            texture,
+            ResourceFlags::default(),
+            S::RENDER_TARGET,
+            S::COMMON,
+        )
+        .unwrap();
+    let view = wrapper.create_render_target_view(&wrapped).unwrap();
+    let context = wrapper.immediate_context();
+    let clear = |backend: &mut Backend| context.clear_render_target_view(backend, &view, [1.; 4]);
+    set_resident(charge, false);
+    assert_eq!(clear(backend), Err(Error::INVALID_CALL));
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    assert!(wrapper.unwrap_underlying_resource(&wrapped, queue).is_err());
+    assert!(backend.clears.is_empty());
+    let resources = [TextureResource::Texture2D(wrapped)];
+    wrapper.release_wrapped_resources(Some(&resources)).unwrap();
+    assert_eq!(texture.state(), S::RENDER_TARGET);
+    context.flush(backend).unwrap();
+    assert_eq!(texture.state(), S::COMMON);
+    assert!(wrapper.acquire_wrapped_resources(&resources).is_err());
+    set_resident(charge, true);
+    wrapper.acquire_wrapped_resources(&resources).unwrap();
+    clear(backend).unwrap();
+    assert_eq!(backend.clears, [texture.interop_image().id()]);
+}
+
+#[test]
+fn eviction_of_an_acquired_resource_blocks_access_until_resident() {
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let target = native
+        .create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    target
+        .visit_charges(|charge| {
+            check_texture_eviction(&wrapper, &mut backend, &target, charge);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn reserved_resources_cannot_bypass_mapping_leases_by_wrapping() {
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let buffer = native
+        .create_reserved_buffer(65536, S::COMMON, false)
+        .unwrap();
+    assert!(matches!(
+        wrapper.create_wrapped_buffer(
+            &buffer,
+            ResourceFlags {
+                misc: 0x10,
+                ..Default::default()
+            },
+            S::INDIRECT_ARGUMENT,
+            S::COMMON
+        ),
+        Err(Error::UNSUPPORTED)
+    ));
+    let texture = native
+        .create_reserved_texture_2d([128, 128], PixelFormat::Abgr8888, 1, S::COMMON)
+        .unwrap();
+    assert!(matches!(
+        wrapper.create_wrapped_texture(
+            &texture,
+            ResourceFlags::default(),
+            S::RENDER_TARGET,
+            S::COMMON
+        ),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert_eq!(buffer.state(), S::COMMON);
+    assert_eq!(texture.state(), S::COMMON);
+}
+
 #[test]
 fn placed_texture_aliases_have_distinct_leases_and_acquire_atomically() {
     use d3d12::texture::{TextureHeap, layout::Layout};
@@ -138,6 +230,7 @@ fn placed_texture_aliases_have_distinct_leases_and_acquire_atomically() {
             )
             .map(TextureResource::Texture2D)
     };
+    check_texture_eviction(&wrapper, &mut backend, &a, heap.residency());
     let first = wrap(&a).unwrap();
     assert!(matches!(wrap(&b), Err(Error::INVALID_ARGUMENT)));
     let release = || wrapper.release_wrapped_resources(None).unwrap();
@@ -303,6 +396,13 @@ fn default_buffers_share_the_exact_allocation_and_reject_incompatible_flags() {
         original.interop_memory().unwrap().id(),
         indirect.1.memory.id()
     );
+    let charge = original.committed_charge().unwrap();
+    set_resident(charge, false);
+    assert_eq!(
+        indirect.check_indirect(&wrapper, 4, 12),
+        Err(Error::INVALID_CALL)
+    );
+    set_resident(charge, true);
     indirect.check_indirect(&wrapper, 4, 12).unwrap();
     wrapper.release_wrapped_resources(None).unwrap();
     assert_eq!(

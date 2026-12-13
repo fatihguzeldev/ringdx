@@ -115,9 +115,13 @@ impl Resource {
         self.tracking().ownership().checkout.is_some()
     }
 
+    pub(crate) fn accessible(&self) -> bool {
+        !self.checked_out() && self.tracking().check_resident().is_ok()
+    }
+
     pub(crate) fn check_access(&self) -> Result<()> {
         self.device().check_live()?;
-        if self.checked_out() {
+        if !self.accessible() {
             return Err(Error::INVALID_CALL);
         }
         Ok(())
@@ -190,13 +194,28 @@ impl Resource {
     ) -> Result<()> {
         self.check_access()?;
         let tracking = self.tracking();
-        if tracking.charge.as_ref().is_some_and(|c| !c.resident())
-            || !tracking.can_transfer(input)
-            || !tracking.allows(output)
-        {
+        // A wrapper does not participate in D3D12 tile mapping submissions.
+        // It cannot pin the pools backing an acquired sparse resource.
+        if tracking.tiles.is_some() {
+            return Err(Error::UNSUPPORTED);
+        }
+        if !tracking.can_transfer(input) || !tracking.allows(output) {
             return Err(Error::INVALID_ARGUMENT);
         }
         if tracking.ownership().acquired.is_some_and(|id| id != domain) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    // Returning an existing lease only publishes ownership at Flush, with
+    // no new access to the backing. Eviction need not strand the lease.
+    pub(crate) fn validate_release(&self, domain: u64, output: ResourceState) -> Result<()> {
+        self.device().check_live()?;
+        if !self.is_acquired_by(domain)
+            || self.checked_out()
+            || !self.tracking().can_transfer(output)
+        {
             return Err(Error::INVALID_CALL);
         }
         Ok(())

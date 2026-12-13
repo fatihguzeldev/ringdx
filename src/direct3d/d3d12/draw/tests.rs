@@ -12,6 +12,7 @@ use crate::{
 
 #[derive(Default)]
 struct Gpu {
+    unsupported_region: Option<modern::ResolveMode>,
     events: Vec<&'static str>,
     layers: Vec<(u64, u64)>,
 }
@@ -214,6 +215,10 @@ impl Renderer for Gpu {
         Ok(())
     }
 
+    fn supports_resolve_region(&self, request: modern::ResolveRegion<'_>) -> bool {
+        Some(request.mode) != self.unsupported_region
+    }
+
     fn resolve_region(
         &mut self,
         request: modern::ResolveRegion<'_>,
@@ -310,6 +315,12 @@ fn regional_resolves_validate_before_encoding_and_preserve_sample_counts() {
         let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
         drop((list, src, ms, dst));
         if valid {
+            // Reject even a late unsupported operation before encoding a
+            // prefix. The same group must still be executable afterwards.
+            gpu.unsupported_region = Some(Max);
+            assert_eq!(group.execute(&mut gpu), Err(Error::UNSUPPORTED));
+            assert!(gpu.events.is_empty());
+            gpu.unsupported_region = None;
             group.execute(&mut gpu).unwrap();
             assert_eq!(gpu.events, ["decompress", "min", "max", "average"]);
         } else {

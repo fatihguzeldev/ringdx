@@ -1736,6 +1736,12 @@ impl Render for Renderer {
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
         Renderer::resolve_color(self, source, dest)
     }
+    fn supports_resolve_region(&self, request: crate::graphics::modern::ResolveRegion<'_>) -> bool {
+        let source = request.source;
+        request.extent().is_some()
+            && (software::format_supported(source.format())
+                || source.sample_count() == 1 && matches!(source.format(), PixelFormat::Typed(_)))
+    }
     fn resolve_region(
         &mut self,
         request: crate::graphics::modern::ResolveRegion<'_>,

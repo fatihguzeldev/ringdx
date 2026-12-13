@@ -1495,6 +1495,11 @@ pub trait Renderer {
     fn resolve_color(&mut self, _source: &Image, _dest: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    /// Report support before any command in a submission is encoded. A region
+    /// may need a different path from a full-surface color resolve.
+    fn supports_resolve_region(&self, _request: super::modern::ResolveRegion<'_>) -> bool {
+        false
+    }
     fn resolve_region(
         &mut self,
         _request: super::modern::ResolveRegion<'_>,

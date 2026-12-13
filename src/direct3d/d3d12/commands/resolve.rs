@@ -114,6 +114,7 @@ impl Resolve {
 
     pub(in crate::direct3d::d3d12) fn preflight<'a>(
         &'a self,
+        renderer: &impl Renderer,
         states: &mut GroupStates<'a>,
         positions: Option<&SamplePositions>,
         predicated: bool,
@@ -132,8 +133,12 @@ impl Resolve {
             return Ok(());
         }
         states.access(&self.dest.tracking, to)?;
+        let request = self.request();
+        if !renderer.supports_resolve_region(request) {
+            return Err(Error::UNSUPPORTED);
+        }
         if self.aspect == TextureAspect::Depth {
-            let next = if self.request().mode == ResolveMode::Decompress {
+            let next = if request.mode == ResolveMode::Decompress {
                 positions
             } else {
                 None

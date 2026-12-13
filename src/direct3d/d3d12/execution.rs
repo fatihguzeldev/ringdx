@@ -236,6 +236,7 @@ impl Command {
                 Ok(())
             }
             Self::ResolveRegion(op) => op.preflight(
+                renderer,
                 states,
                 bindings.graphics.positions,
                 bindings.queries.predicate.is_some(),

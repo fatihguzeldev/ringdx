@@ -728,3 +728,34 @@ fn recorded_mesh_keeps_its_closed_triangles_and_validates_the_device_before_draw
     assert_eq!(frame.quads[0].bounds, [1., 2., 6., 9.]);
     assert_eq!(frame.quads[0].color, [1., 0., 0., 1.]);
 }
+
+#[test]
+fn implicit_copy_flush_preserves_a_rendering_failure_and_its_original_tags() {
+    let (mut gpu, d, mut source) = setup();
+    let dest = d
+        .create_readback_bitmap(
+            [4; 2],
+            PixelFormat::Argb8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+        )
+        .unwrap();
+    source.begin_draw();
+    source.set_tags([2, 9]);
+    source.clear([1.; 4]);
+    gpu.error = Some(RenderError::DeviceLost);
+    assert_eq!(
+        dest.copy_from_render_target(&mut gpu, [0; 2], &mut source, [0, 0, 4, 4]),
+        Err(Error::RECREATE_TARGET)
+    );
+    source.set_tags([7; 2]);
+    assert_eq!(
+        source.end_draw(&mut gpu),
+        Err(DrawError {
+            error: Error::RECREATE_TARGET,
+            tags: [2, 9]
+        })
+    );
+    source.begin_draw();
+    source.end_draw(&mut gpu).unwrap();
+}

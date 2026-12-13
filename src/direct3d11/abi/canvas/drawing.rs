@@ -418,21 +418,40 @@ impl Process {
                 5 => structure(host, a[0], bitmap.pixel_size()),
                 6 => structure(host, a[0], pixel_format(bitmap)),
                 7 => pair(host, a[0], a[1], bitmap.dpi().map(f32::to_bits)),
-                8 => {
-                    let source = self.canvas_value(host, a[1], I::D2dBitmap)?;
-                    let source = source.bitmap()?;
+                8 | 9 => {
                     let dst = if a[0] == 0 {
                         [0; 2]
                     } else {
                         words(host, a[0])?
                     };
-                    let [w, h] = source.pixel_size();
-                    let rect = if a[2] == 0 {
-                        [0, 0, w, h]
-                    } else {
-                        words(host, a[2])?
+                    let rect = |[w, h]: [u32; 2]| {
+                        if a[2] == 0 {
+                            Ok([0, 0, w, h])
+                        } else {
+                            words(host, a[2])
+                        }
                     };
-                    bitmap.copy_from_bitmap(renderer, dst, source, rect)?;
+                    if slot == 8 {
+                        let source = self.canvas_value(host, a[1], I::D2dBitmap)?;
+                        let source = source.bitmap()?;
+                        bitmap.copy_from_bitmap(
+                            renderer,
+                            dst,
+                            source,
+                            rect(source.pixel_size())?,
+                        )?;
+                    } else {
+                        let source = self.canvas_value(host, a[1], I::D2dRenderTarget)?;
+                        let (Canvas::Target(target) | Canvas::BitmapTarget(target)) =
+                            source.as_ref()
+                        else {
+                            return Err(Error::INVALID_ARGUMENT);
+                        };
+                        let mut source =
+                            target.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
+                        let rect = rect(source.context.pixel_size())?;
+                        bitmap.copy_from_render_target(renderer, dst, &mut source.context, rect)?;
+                    }
                     Ok(0)
                 }
                 10 => {

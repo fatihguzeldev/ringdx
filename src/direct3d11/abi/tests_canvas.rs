@@ -263,7 +263,7 @@ fn guest_layout_passes_utf16_runs_checks_ranges_and_publishes_complete_metrics()
 }
 
 #[derive(Default)]
-struct OverlayBackend(Vec<crate::graphics::overlay::Quad>);
+struct OverlayBackend(Vec<crate::graphics::overlay::Quad>, Vec<[u32; 6]>);
 impl Renderer for OverlayBackend {
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
@@ -276,6 +276,19 @@ impl Renderer for OverlayBackend {
         frame: &crate::graphics::overlay::Overlay,
     ) -> std::result::Result<(), RenderError> {
         self.0.extend_from_slice(&frame.quads);
+        Ok(())
+    }
+    fn copy_rect(
+        &mut self,
+        source: &crate::graphics::Image,
+        region: crate::graphics::Rect,
+        dest: &crate::graphics::Image,
+        x: u32,
+        y: u32,
+    ) -> std::result::Result<(), RenderError> {
+        assert_ne!(source.id(), dest.id());
+        self.1
+            .push([region.left, region.top, region.right, region.bottom, x, y]);
         Ok(())
     }
 }
@@ -3148,5 +3161,52 @@ fn compatible_bitmap_target_owns_one_view_with_its_creation_dpi() {
             h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
             h.interface(view).unwrap().id
         );
+    }
+}
+
+#[test]
+fn copying_a_render_target_drains_the_batch_and_keeps_its_writer() {
+    use crate::direct2d::Error as D2;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, dest) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 74, &[dest]).unwrap();
+        call!(ctx, 12, &[0, 0, 0, 0, out]).unwrap();
+        let target = memory::pointer(&h, out).unwrap();
+        call!(target, 57, &[out]).unwrap();
+        let bitmap = memory::pointer(&h, out).unwrap();
+        let clip = h.store(312, [0f32, 0., 4., 4.].map(f32::to_le_bytes).as_flattened());
+        let rect = h.store(344, [1u32, 2, 5, 6].map(u32::to_le_bytes).as_flattened());
+        let pos = h.store(368, [2u32, 3].map(u32::to_le_bytes).as_flattened());
+        call!(target, 48, &[]).unwrap();
+        call!(target, 26, &[dest, 0, 1f32.to_bits().into(), 0, 0]).unwrap();
+        call!(target, 45, &[clip, 1]).unwrap();
+        assert_eq!(
+            call!(dest, 9, &[0, target, 0]),
+            Err(D2::RENDER_TARGET_HAS_LAYER_OR_CLIPRECT.into())
+        );
+        call!(target, 46, &[]).unwrap();
+        assert_eq!(
+            call!(dest, 9, &[pos, target, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert!(gpu.0.is_empty());
+        call!(dest, 9, &[pos, target, rect]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+        assert_eq!(gpu.1, [[1, 2, 5, 6, 2, 3]]);
+        assert_eq!(
+            call!(dest, 8, &[0, bitmap, 0]),
+            Err(D2::BITMAP_BOUND_AS_TARGET.into())
+        );
+        call!(target, 47, &[0]).unwrap();
+        call!(target, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        call!(bitmap, 9, &[0, ctx, 0]).unwrap();
+        assert_eq!(gpu.1[1], [0, 0, 16, 12, 0, 0]);
     }
 }

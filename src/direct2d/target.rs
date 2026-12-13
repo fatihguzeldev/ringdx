@@ -417,6 +417,28 @@ impl RenderTarget {
         self.readers.clear();
         self.failure.take().map_or(Ok(()), Err)
     }
+    pub(super) fn prepare_copy(&mut self, renderer: &mut impl Renderer) -> Result<()> {
+        if !self.layers.is_empty() || !self.clips.is_empty() {
+            return Err(Error::RENDER_TARGET_HAS_LAYER_OR_CLIPRECT);
+        }
+        if self.recording {
+            // Drain our pending draws and readers without releasing the writer.
+            // An implicit flush must leave any tagged failure for Flush/EndDraw.
+            if let Err(draw) = self.submit(renderer) {
+                self.failure = Some(draw);
+                return Err(draw.error);
+            }
+            if self.current == self.bitmap.as_ref().map(Bitmap::storage_id)
+                && self.current.is_some()
+            {
+                return Ok(());
+            }
+        }
+        self.bitmap
+            .as_ref()
+            .ok_or(Error::INVALID_TARGET)?
+            .readable()
+    }
     pub fn flush(&mut self, renderer: &mut impl Renderer) -> DrawResult {
         self.submit(renderer)
     }

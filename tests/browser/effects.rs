@@ -501,6 +501,28 @@ impl Probe {
         );
         target.fill_geometry_with_opacity(&rect, &paint, &red);
         target.end_draw(renderer).map_err(js)?;
+
+        // Copy the mesh before the final clear. The shared diagonal should
+        // receive the translucent brush exactly once.
+        let mesh = d.create_mesh();
+        let mut sink = mesh.open().map_err(js)?;
+        sink.add_triangles(&[
+            [[1., 1.], [5., 1.], [5., 5.]],
+            [[1., 1.], [5., 5.], [1., 5.]],
+        ]);
+        sink.close().map_err(js)?;
+        let mut compatible = target
+            .create_compatible_render_target(None, Some([6, 6]), None)
+            .map_err(js)?;
+        compatible.set_antialias_mode(d2::Antialias::Aliased);
+        compatible.begin_draw();
+        compatible.clear([0.; 4]);
+        compatible.fill_device_mesh(&mesh, &red);
+        output
+            .copy_from_render_target(renderer, [8, 9], &mut compatible, [0, 0, 6, 6])
+            .map_err(js)?;
+        compatible.clear([0.; 4]);
+        compatible.end_draw(renderer).map_err(js)?;
         staging
             .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
             .map_err(js)?;
@@ -516,11 +538,12 @@ impl Probe {
                 2 => [a, 0, 0, a],
                 3 => [0, a, 0, a],
                 6..=8 if (2..6).contains(&x) => [0, 128, 0, 128],
+                10..=13 if (9..13).contains(&x) => [128, 0, 0, 128],
                 _ => [0; 4],
             };
             if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
                 return Err(js(format!(
-                    "opacity mask pixel {i} expected {expected:?}, got {rgba:?}"
+                    "mask and mesh pixel {i} expected {expected:?}, got {rgba:?}"
                 )));
             }
         }

@@ -346,14 +346,35 @@ impl Bitmap {
     pub fn copy_from_bitmap(
         &self,
         renderer: &mut impl Renderer,
-        [x, y]: [u32; 2],
+        dst: [u32; 2],
         source: &Bitmap,
         src: [u32; 4],
     ) -> Result<()> {
+        let rect = self.copy_region(renderer, dst, source, src)?;
+        source.readable()?;
+        self.copy_pixels(renderer, dst, source, rect)
+    }
+    pub fn copy_from_render_target(
+        &self,
+        renderer: &mut impl Renderer,
+        dst: [u32; 2],
+        source: &mut RenderTarget,
+        src: [u32; 4],
+    ) -> Result<()> {
+        let bitmap = source.target().ok_or(Error::INVALID_TARGET)?;
+        let rect = self.copy_region(renderer, dst, &bitmap, src)?;
+        source.prepare_copy(renderer)?;
+        self.copy_pixels(renderer, dst, &bitmap, rect)
+    }
+    fn copy_region(
+        &self,
+        renderer: &impl Renderer,
+        [x, y]: [u32; 2],
+        source: &Bitmap,
+        src: [u32; 4],
+    ) -> Result<graphics::Rect> {
         self.device().validate(source.device())?;
         self.device().check(renderer)?;
-        self.writable()?;
-        source.readable()?;
         let rect = source.region(src)?;
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
@@ -367,8 +388,22 @@ impl Bitmap {
         {
             return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
         }
+        Ok(rect)
+    }
+    fn copy_pixels(
+        &self,
+        renderer: &mut impl Renderer,
+        [x, y]: [u32; 2],
+        source: &Bitmap,
+        rect: graphics::Rect,
+    ) -> Result<()> {
+        self.writable()?;
         if self.storage_id() == source.storage_id() {
-            let stage = Image::gpu_surface(w, h, self.pixel_format())?;
+            let stage = Image::gpu_surface(
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                self.pixel_format(),
+            )?;
             renderer.copy_rect(source.image(), rect, &stage, 0, 0)?;
             renderer.copy_rect(&stage, stage.bounds(), self.image(), x, y)?;
         } else {
@@ -419,6 +454,16 @@ impl ReadbackBitmap {
         rect: [u32; 4],
     ) -> Result<()> {
         self.0.copy_from_bitmap(renderer, position, source, rect)
+    }
+    pub fn copy_from_render_target(
+        &self,
+        renderer: &mut impl Renderer,
+        position: [u32; 2],
+        source: &mut RenderTarget,
+        rect: [u32; 4],
+    ) -> Result<()> {
+        self.0
+            .copy_from_render_target(renderer, position, source, rect)
     }
     pub async fn map_read(&self, renderer: &mut impl Renderer) -> Result<MappedBitmap> {
         // Exclude competing maps before the first suspension. Canceling this

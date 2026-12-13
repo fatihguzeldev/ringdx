@@ -532,11 +532,30 @@ fn indexed_typed_views_promote_only_differing_live_formats_or_mappings() {
         same.reads[1].as_ref().unwrap().typed_format,
         Some(TypedFormat::R32Uint)
     );
+    // An indirect UINT range may overlap signed, structured and texture
+    // descriptors. Only the matching slot contributes to this projection.
     set(128, Some(&a), TypedFormat::Rg16Sint, 0, 2);
-    assert!(matches!(
-        ShaderTable::snapshot(&table),
+    let structured = Descriptor::buffer(Some(&a), Some(mapping), 0, 2, 4, 0, false).unwrap();
+    heap.write(5, Rc::new(structured)).unwrap();
+    let texture = device
+        .create_texture_2d([1; 2], PixelFormat::Abgr8888, 1, 0, ResourceState::COMMON)
+        .unwrap();
+    let unrelated = Descriptor::texture(&texture, false).unwrap();
+    heap.write(6, Rc::new(unrelated)).unwrap();
+    drop(texture);
+    let filtered = ShaderTable::snapshot(&table).unwrap();
+    let rows = filtered.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(&rows[4..8], &1u32.to_le_bytes());
+    assert!(rows[8..].iter().all(|&v| v == 0));
+    assert_eq!(
+        table.write_typed_srv(1, TypedFormat::Rg16Sint, Some((&a, 0..8))),
         Err(Error::INVALID_ARGUMENT)
-    ));
+    );
 }
 
 #[test]
@@ -1542,10 +1561,22 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         Rc::new(Descriptor::texture_view(&rgba, false, unsigned).unwrap()),
     )
     .unwrap();
-    assert!(matches!(
-        ShaderTable::snapshot(&table),
+    let filtered = ShaderTable::snapshot(&table).unwrap();
+    assert_eq!(
+        filtered.textures[1].as_ref().unwrap().depth_or_array_layers,
+        2
+    );
+    let selectors = filtered.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(&selectors[128 * 4..], &[0; 4]);
+    assert_eq!(
+        table.write_sampled_view(1, Some((&rgba, unsigned))),
         Err(Error::UNSUPPORTED)
-    ));
+    );
 
     // Different lengths over one first mip have distinct selectors.
     // Retain just the visible planes in mip-major order.
@@ -1946,6 +1977,20 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
     let b = Rc::new(Descriptor::texture(&other, false).unwrap());
     // Table base 1 plus range offset 2 leaves exactly 128 ordinary views.
     heap.write(3, a.clone()).unwrap();
+    // An unrelated, expired buffer and a different texture shape are not
+    // consumed by either the compact or the wider Texture2D layout.
+    let buffer = device
+        .create_buffer(HeapType::Default, 16, ResourceState::COMMON)
+        .unwrap();
+    let raw =
+        Descriptor::buffer(Some(&buffer), Some(Default::default()), 0, 1, 0, 39, true).unwrap();
+    heap.write(4, Rc::new(raw)).unwrap();
+    drop(buffer);
+    heap.write(
+        5,
+        Rc::new(Descriptor::null_texture(false, TextureDimension::Cube, 28).unwrap()),
+    )
+    .unwrap();
     heap.write(130, b.clone()).unwrap();
     assert!(!table.exceeds_projection());
     table.capture(&device, &mut Default::default()).unwrap();

@@ -226,6 +226,50 @@ impl Descriptor {
         }
     }
 
+    // An indirect table can overlap declarations of different kinds. Check
+    // the descriptor class before upgrading an unrelated resource handle.
+    fn bind_projected(&self, table: &ShaderTable, slot: u32) -> Result<()> {
+        use crate::shaders::dxbc::StorageAccess;
+        match &self.0 {
+            View::Sampler(state) => table.bind_projected_sampler(slot, *state),
+            View::Texture {
+                write: false,
+                range,
+                resource,
+            } => {
+                let Ok(declared) = table.layer_declaration(slot) else {
+                    return Ok(());
+                };
+                if range.dimension != declared.dimension || range.component() != declared.component
+                {
+                    return Ok(());
+                }
+                let texture = resource.upgrade()?;
+                if declared.samples != 0 && declared.samples != texture.sample_count() {
+                    return Ok(());
+                }
+                table.write_sampled_view(slot, Some((&texture, *range)))
+            }
+            View::Buffer {
+                read_mapping: Some(_),
+                stride,
+                format,
+                ..
+            } => {
+                if table
+                    .declared_buffer(slot, StorageAccess::ReadOnly)
+                    .and_then(|d| arrays::projected_stride(d.kind, *stride, *format))
+                    .is_none()
+                {
+                    return Ok(());
+                }
+                self.bind(table, slot)
+            }
+            View::NullTexture { write: false, .. } => Ok(()),
+            _ => self.bind(table, slot),
+        }
+    }
+
     fn bind(&self, table: &ShaderTable, slot: u32) -> Result<()> {
         match &self.0 {
             View::Constant(view) => {
@@ -459,7 +503,7 @@ impl Bound {
 #[derive(Clone, Copy)]
 pub(super) enum Projection {
     Tail(u32),
-    IndirectSampler,
+    Indirect,
     Layers {
         count: u32,
         dimension: TextureDimension,
@@ -577,7 +621,7 @@ impl Link {
                     .views
                     .insert(key, (shared.table, table.array_view(srv, payload)));
             }
-        } else if let Some(Projection::Tail(_) | Projection::IndirectSampler) = self.projection {
+        } else if let Some(Projection::Tail(_) | Projection::Indirect) = self.projection {
             // Compact projections include unused entries. Never truncate a
             // live descriptor when a volatile table grows after recording.
             if self.exceeds_projection() {
@@ -586,11 +630,7 @@ impl Link {
             if let Some(Some(view)) = heap.entries.borrow().get(index as usize)
                 && view.file() == self.file
             {
-                if let View::Sampler(state) = view.0 {
-                    table.bind_projected_sampler(self.slot, state)?;
-                } else {
-                    view.bind(table, self.slot)?;
-                }
+                view.bind_projected(table, self.slot)?;
             }
         } else {
             let view = heap.read(index)?;

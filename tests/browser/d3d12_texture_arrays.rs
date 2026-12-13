@@ -533,6 +533,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 18, &[late[1], 560, cpu + step * 10]);
     h.host.words(580, &[2]);
     call!(dev, 18, &[late[1], 560, end]);
+    // Unreferenced raw-buffer and cube descriptors may share this full
+    // heap with the Texture2D ranges in both compute and pixel shaders.
+    h.host.words(560, &[39, 1, 0x1688, 0, 0, 0, 1, 0, 1]);
+    call!(dev, 18, &[upload, 560, cpu + step * 3]);
+    h.host.words(560, &[28, 9, 0x1688, 0, 0, 1, 0, 0, 0]);
+    call!(dev, 18, &[0, 560, cpu + step * 4]);
     h.host.words(672, &state(1, 0.));
     call!(dev, 22, &[672, sampler_cpu + stride * 16]);
     h.host.words(720, &[8f32.to_bits()]);

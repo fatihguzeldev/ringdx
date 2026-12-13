@@ -167,6 +167,23 @@ impl Sources {
     }
 }
 
+pub(super) fn projected_stride(
+    kind: StorageKind,
+    stride: u32,
+    format: Option<TypedFormat>,
+) -> Option<u32> {
+    match (kind, format) {
+        (StorageKind::Raw, None) if stride == 0 => Some(4),
+        (StorageKind::Structured { stride: expected }, None) if stride == expected => Some(stride),
+        (StorageKind::Typed { component, .. }, Some(format))
+            if format.buffer_view()?.component == component =>
+        {
+            Some(format.bytes_per_pixel())
+        }
+        _ => None,
+    }
+}
+
 impl Heap {
     pub(super) fn bind_array(
         &self,
@@ -190,9 +207,6 @@ impl Heap {
             let Some(entry) = entry else {
                 continue;
             };
-            if entry.file() != File::Srv {
-                continue;
-            }
             let View::Buffer {
                 read_mapping: Some(mapping),
                 resource,
@@ -202,19 +216,10 @@ impl Heap {
                 ..
             } = &entry.0
             else {
-                return Err(Error::INVALID_ARGUMENT);
+                continue;
             };
-            let stride = match (array.kind, *format) {
-                (StorageKind::Raw, None) if *actual == 0 => 4,
-                (StorageKind::Structured { stride }, None) if *actual == stride => stride,
-                (StorageKind::Typed { component, .. }, Some(format))
-                    if format
-                        .buffer_view()
-                        .is_some_and(|v| v.component == component) =>
-                {
-                    format.bytes_per_pixel()
-                }
-                _ => return Err(Error::INVALID_ARGUMENT),
+            let Some(stride) = projected_stride(array.kind, *actual, *format) else {
+                continue;
             };
             let Some(buffer) = resource else {
                 continue;

@@ -450,7 +450,12 @@ impl Link<'_> {
             self.registers.location(file, slot),
             self.registers
                 .projection(file, slot)
-                .map(heap::Projection::Tail),
+                .map(heap::Projection::Tail)
+                .or_else(|| {
+                    self.registers
+                        .indirect(file, slot)
+                        .then_some(heap::Projection::Indirect)
+                }),
         )
     }
 
@@ -465,8 +470,6 @@ impl Link<'_> {
         let mut input = self.input(File::Sampler, slot, 0)?;
         if let Some((srv, count)) = self.registers.sampler_array(slot) {
             input.projection = Some(heap::Projection::Samplers { srv, count });
-        } else if self.registers.indirect_sampler(slot) {
-            input.projection = Some(heap::Projection::IndirectSampler);
         }
         Ok(input)
     }

@@ -532,13 +532,17 @@ impl ShaderTable {
 
     fn buffer(&self, slot: u32, access: StorageAccess) -> Result<StorageUse> {
         self.0.device.check_live()?;
+        self.declared_buffer(slot, access)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(super) fn declared_buffer(&self, slot: u32, access: StorageAccess) -> Option<StorageUse> {
         self.0
             .shader
             .buffers(access)
             .iter()
             .find(|s| s.slot == slot && s.access == access)
             .copied()
-            .ok_or(Error::INVALID_ARGUMENT)
     }
 
     pub fn write_srv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
@@ -1086,18 +1090,23 @@ fn check_storage_texture(
     Ok(())
 }
 
+impl super::texture::SampleRange {
+    pub(super) fn component(self) -> ComponentType {
+        match self.aspect {
+            TextureAspect::Stencil => ComponentType::Uint,
+            TextureAspect::Depth => ComponentType::Float,
+            TextureAspect::Color => component(self.format),
+        }
+    }
+}
+
 fn check_texture(
     declared: &TextureUse,
     texture: &Texture,
     range: super::texture::SampleRange,
 ) -> Result<()> {
-    let expected = match range.aspect {
-        TextureAspect::Stencil => ComponentType::Uint,
-        TextureAspect::Depth => ComponentType::Float,
-        TextureAspect::Color => component(range.format),
-    };
     if declared.dimension != range.dimension
-        || declared.component != expected
+        || declared.component != range.component()
         || declared.samples != 0 && declared.samples != texture.sample_count()
     {
         return Err(Error::UNSUPPORTED);

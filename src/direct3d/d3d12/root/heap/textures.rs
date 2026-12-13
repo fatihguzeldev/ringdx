@@ -70,27 +70,21 @@ impl Heap {
         let mut layers = Vec::new();
         let mut planes = 0;
         let mut indices = HashMap::new();
-        let mut null_format = None;
         for (index, entry) in span.iter().enumerate() {
             let Some(entry) = entry else { continue };
-            if entry.file() != File::Srv {
-                continue;
-            }
             match &entry.0 {
-                View::NullTexture {
-                    dimension: view,
-                    format,
-                    ..
-                } if *view == dimension => {
-                    if null_format != Some(*format) {
-                        table.write_null_texture(slot + 1, false, declared.dimension, *format)?;
-                        null_format = Some(*format);
-                    }
-                }
                 View::Texture {
-                    resource, range, ..
-                } if range.dimension == dimension && (array || volume || range.layers == faces) => {
+                    resource,
+                    range,
+                    write: false,
+                } if range.dimension == dimension
+                    && (array || volume || range.layers == faces)
+                    && range.component() == declared.component =>
+                {
                     let texture = resource.upgrade()?;
+                    if declared.samples != 0 && declared.samples != texture.sample_count() {
+                        continue;
+                    }
                     // Map channels per selector. The backing view can then
                     // share planes across differently swizzled descriptors.
                     let mut range = *range;
@@ -148,7 +142,7 @@ impl Heap {
                         row[stride - 4..].copy_from_slice(&clamp.to_le_bytes());
                     }
                 }
-                _ => return Err(Error::INVALID_ARGUMENT),
+                _ => continue,
             }
         }
         table.bind_texture_layers(slot + 1, &layers, declared, planes, maximum_clamp)?;

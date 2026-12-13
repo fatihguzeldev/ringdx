@@ -433,6 +433,7 @@ mod tests {
             fixture!("switch.cs"),
             fixture!("switch_wave.cs"),
             fixture!("loop.cs"),
+            fixture!("branch_loop.cs"),
             fixture!("math.cs"),
             fixture!("local.cs"),
             fixture!("lookup.cs"),
@@ -910,6 +911,7 @@ mod tests {
         use crate::shaders::dxbc::{ComputeShader, registers};
         for (bytes, lanes) in [
             (fixture!("wave_loop.cs"), 8),
+            (fixture!("wave_branch_loop.cs"), 8),
             (fixture!("wave_exit.cs"), 40),
         ] {
             let (tokens, _) = registers(bytes).unwrap();
@@ -967,6 +969,29 @@ mod tests {
                 .find(|r| r.block == 12 && r.code == 26)
                 .unwrap();
             extract.args[1] = lane;
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
+    }
+
+    #[test]
+    fn loop_latch_requires_a_dominating_header_and_visible_inputs() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("branch_loop.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for (code, original, field, replacement) in [
+            // Block 3 belongs to only one branch of the loop.
+            (11, &[6, 2, 1][..], 1, 3),
+            // The eleventh later value is defined only in that branch.
+            (16, &[3, 27, 5, 26, 1][..], 1, 23),
+            // The exit cannot provide an incoming value to the header.
+            (16, &[3, 27, 5, 26, 1][..], 2, 6),
+        ] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let op = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == code && r.args == original)
+                .unwrap();
+            op.args[field] = replacement;
             assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
         }
     }

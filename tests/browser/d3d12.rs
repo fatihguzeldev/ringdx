@@ -253,6 +253,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/switch_phi.cs.dxil"),
     include_bytes!("../support/dxil/switch_wave.cs.dxil"),
     include_bytes!("../support/dxil/loop.cs.dxil"),
+    include_bytes!("../support/dxil/branch_loop.cs.dxil"),
+    include_bytes!("../support/dxil/wave_branch_loop.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
     include_bytes!("../support/dxil/bits.cs.dxil"),
     include_bytes!("../support/dxil/division.cs.dxil"),
@@ -345,6 +347,35 @@ async fn verify_dxil_control_flow(
     }
     for i in 0..8 {
         expected.push(input[..i].iter().sum());
+    }
+    for i in 0..8 {
+        let (mut a, mut b) = (7, 11);
+        for j in 0..i {
+            (a, b) = (
+                b,
+                if input[j] & 1 != 0 {
+                    a + input[i - j] * 3
+                } else {
+                    a ^ j as u32
+                },
+            );
+        }
+        expected.push(a * 17 + b);
+    }
+    for i in 0..8 {
+        let mut sum = 0;
+        for j in 0..i {
+            for lane in j + 1..8 {
+                if (lane + j) % 2 == (i + j) % 2 {
+                    sum += if (i + j) % 2 == 1 {
+                        input[lane - j]
+                    } else {
+                        u32::from(input[lane] > 7)
+                    };
+                }
+            }
+        }
+        expected.push(sum);
     }
     for &x in &input {
         let f = x as f32 / 4.;

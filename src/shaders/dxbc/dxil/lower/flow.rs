@@ -1,5 +1,5 @@
-//! Reconstruct structured branches and single-block loops without a dispatch
-//! loop. SSA phi assignments belong to the incoming edge, before the join.
+//! Reconstruct branches and loops with one conditional back edge.
+//! SSA phi assignments belong to the incoming edge, before the join.
 use super::{Body, Record, Result, ShaderError, Value, Values, invalid};
 use std::collections::BTreeMap;
 
@@ -29,6 +29,7 @@ struct Block {
     code: Vec<u32>,
     exit: Exit,
     join: usize,
+    latch: Option<usize>,
     visited: bool,
     waves: Vec<super::wave::Call>,
 }
@@ -127,7 +128,7 @@ impl Graph {
                         }
                         .ok_or_else(bad)?;
                         let from = target(pair[1])?;
-                        if pair[0] == 1 || from > id {
+                        if pair[0] == 1 {
                             return Err(bad());
                         }
                         // LLVM records one incoming value per edge, even when
@@ -198,6 +199,7 @@ impl Graph {
                 code: std::mem::take(&mut body.code),
                 exit,
                 join: count,
+                latch: None,
                 visited: false,
                 waves: body.waves.replace(Vec::new()).unwrap(),
             });
@@ -209,7 +211,7 @@ impl Graph {
             return Err(invalid(body.at));
         }
         // Every forward successor already has a join. Intersect their
-        // postdominator chains, ignoring a loop's self edge.
+        // postdominator chains, ignoring a loop's back edge.
         fn common(blocks: &[Block], mut a: usize, mut b: usize) -> usize {
             while a != b {
                 if a < b {
@@ -223,12 +225,17 @@ impl Graph {
         for id in (0..count - 1).rev() {
             let join = match blocks[id].exit {
                 Exit::Jump(to) => to,
-                Exit::Branch(_, a, b) if a == id || b == id => {
-                    if a == id {
-                        b
-                    } else {
-                        a
+                Exit::Branch(_, a, b) if a.min(b) <= id => {
+                    // The header must dominate this latch. The region pass
+                    // also requires all paths in the loop to reach the latch.
+                    let header = a.min(b);
+                    if header == 0
+                        || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0
+                        || blocks[header].latch.replace(id).is_some()
+                    {
+                        return Err(invalid(body.at));
                     }
+                    a.max(b)
                 }
                 Exit::Branch(_, a, b) if a > id && b > id => common(&blocks, a, b),
                 Exit::Switch(ref switch) => switch
@@ -269,7 +276,7 @@ impl Graph {
                 if value.float(body.at)? != float {
                     return Err(invalid(body.at));
                 }
-                let value = if from == to
+                let value = if from >= to
                     && matches!(value, Value::Scalar { file: 0, .. } | Value::Predicate(_))
                 {
                     body.scalar(54, &[value], float)?
@@ -305,6 +312,75 @@ impl Graph {
         Ok(())
     }
 
+    fn emit_block(
+        &mut self,
+        body: &mut Body,
+        values: &Values,
+        id: usize,
+        arms: &[(Value, bool)],
+    ) -> Result<Exit> {
+        let block = &mut self.blocks[id];
+        if std::mem::replace(&mut block.visited, true) || block.latch.is_some() {
+            return Err(invalid(body.at));
+        }
+        if block.waves.is_empty() {
+            body.code.append(&mut block.code);
+        } else {
+            body.emit_waves(&block.code, values, &block.waves, arms)?;
+        }
+        Ok(std::mem::replace(&mut block.exit, Exit::Return))
+    }
+
+    fn loop_region(
+        &mut self,
+        body: &mut Body,
+        values: &Values,
+        header: usize,
+        latch: usize,
+        arms: &mut Vec<(Value, bool)>,
+        depth: usize,
+    ) -> Result<()> {
+        let mut masked = Vec::new();
+        let live = if self.blocks[header..=latch]
+            .iter()
+            .any(|b| !b.waves.is_empty())
+        {
+            if arms.is_empty() {
+                for temp in self.blocks[header].phi_end..self.blocks[latch].temp_end {
+                    body.instruction(54, &[0x0010_00f2, temp], &[Value::Constant(0, false)])?;
+                }
+            }
+            let live = body.begin_wave_loop(arms)?;
+            masked.push((Value::Predicate(live), true));
+            Some(live)
+        } else {
+            body.code.push(0x0100_0030);
+            None
+        };
+        let inner = if live.is_some() {
+            &mut masked
+        } else {
+            &mut *arms
+        };
+        self.region(body, values, header, latch, inner, depth + 1)?;
+        let Exit::Branch(test, yes, no) = self.emit_block(body, values, latch, inner)? else {
+            return Err(invalid(body.at));
+        };
+        if yes.min(no) != header {
+            return Err(invalid(body.at));
+        }
+        if let Some(live) = live {
+            body.instruction(31 | (u32::from(yes == header) << 18), &[], &[test])?;
+            self.edge(body, values, latch, header)?;
+            body.end_wave_loop(live, arms)?;
+        } else {
+            body.instruction(3 | (u32::from(yes != header) << 18), &[], &[test])?;
+            self.edge(body, values, latch, header)?;
+            body.code.push(0x0100_0016);
+        }
+        self.edge(body, values, latch, yes.max(no))
+    }
+
     fn region(
         &mut self,
         body: &mut Body,
@@ -318,56 +394,23 @@ impl Graph {
             return Err(ShaderError::unsupported(body.at, "DXIL branch depth"));
         }
         while id != stop {
-            if id >= stop || std::mem::replace(&mut self.blocks[id].visited, true) {
+            if id >= stop || self.blocks[id].join > stop {
                 return Err(invalid(body.at));
             }
-            let block = &mut self.blocks[id];
-            let join = block.join;
-            let looping = matches!(block.exit,Exit::Branch(_,a,b) if a==id || b==id);
-            if let Exit::Branch(test, yes, _) = block.exit
-                && looping
-                && !block.waves.is_empty()
-            {
-                if arms.is_empty() {
-                    for temp in block.phi_end..block.temp_end {
-                        body.instruction(54, &[0x0010_00f2, temp], &[Value::Constant(0, false)])?;
-                    }
+            if let Some(latch) = self.blocks[id].latch.take() {
+                if latch >= stop || self.blocks[latch].join > stop {
+                    return Err(invalid(body.at));
                 }
-                let live = body.begin_wave_loop(arms)?;
-                let mask = Value::Predicate(live);
-                body.emit_waves(
-                    &block.code,
-                    values,
-                    &block.waves,
-                    &[(mask, true)],
-                    Some(mask),
-                )?;
-                body.instruction(31 | (u32::from(yes == id) << 18), &[], &[test])?;
-                self.edge(body, values, id, id)?;
-                body.end_wave_loop(live, arms)?;
-                self.edge(body, values, id, join)?;
-                id = join;
+                self.loop_region(body, values, id, latch, arms, depth)?;
+                id = self.blocks[latch].join;
                 continue;
             }
-            if looping {
-                body.code.push(0x0100_0030);
-            }
-            if block.waves.is_empty() {
-                body.code.append(&mut block.code);
-            } else {
-                body.emit_waves(&block.code, values, &block.waves, arms, None)?;
-            }
-            match std::mem::replace(&mut block.exit, Exit::Return) {
+            let join = self.blocks[id].join;
+            match self.emit_block(body, values, id, arms)? {
                 Exit::Switch(switch) => self.switch(body, values, id, *switch, arms, depth)?,
                 Exit::Return => {}
                 Exit::Jump(to) => self.edge(body, values, id, to)?,
-                Exit::Branch(test, yes, _) if looping => {
-                    // Break when the successor leaves the loop.
-                    body.instruction(3 | (u32::from(yes != id) << 18), &[], &[test])?;
-                    self.edge(body, values, id, id)?;
-                    body.code.push(0x0100_0016);
-                    self.edge(body, values, id, join)?;
-                }
+                Exit::Branch(_, yes, no) if yes <= id || no <= id => return Err(invalid(body.at)),
                 Exit::Branch(test, yes, no) => {
                     if arms.is_empty()
                         && self.blocks[id + 1..join]

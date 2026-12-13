@@ -57,11 +57,10 @@ impl Body {
         values: &Values,
         waves: &[Call],
         arms: &[(Value, bool)],
-        loop_mask: Option<Value>,
     ) -> Result<()> {
         let mut pos = 0;
         let mut calls = waves.iter().peekable();
-        let mut active = loop_mask;
+        let mut active = None;
         while let Some(next) = calls.peek() {
             self.code.extend_from_slice(&code[pos..next.offset]);
             pos = next.offset;
@@ -70,14 +69,17 @@ impl Body {
             // inactive lanes. Conditions are immutable SSA values.
             self.close_arms(arms);
             if active.is_none() {
-                active = self.active_mask(arms)?;
+                active = match arms {
+                    [(live, true)] if matches!(live, Value::Predicate(_)) => Some(*live),
+                    _ => self.active_mask(arms)?,
+                };
             }
             while let Some(c) = calls.next_if(|c| c.offset == pos) {
                 self.at = c.at;
                 let name = values.intrinsic(c.function, c.at)?;
                 let v = self.wave(c.op, name, &c.args, active)?;
                 // A lane that left a loop keeps the result of its last iteration.
-                if let Some(live) = loop_mask {
+                if let Some(live) = active {
                     self.instruction(31 | 1 << 18, &[], &[live])?;
                 }
                 if let Some(hi) = c.high {
@@ -89,7 +91,7 @@ impl Body {
                 } else {
                     self.instruction(54, &[0x0010_0012, c.dst], &[v])?;
                 }
-                if loop_mask.is_some() {
+                if active.is_some() {
                     self.code.push(0x0100_0015);
                 }
             }

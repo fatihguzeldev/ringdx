@@ -173,16 +173,43 @@ impl Body {
         }
     }
 
-    pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_binary_bound(
         &mut self,
+        op: u64,
         args: [Value; 2],
         result: Value,
     ) {
-        if let [Some(a), Some(b)] = args.map(|v| self.bound(v))
-            && (a.axis.is_none() || b.axis.is_none())
-            && let Some(offset) = a.offset.checked_add(b.offset)
-        {
-            self.track_bound(result, a.axis.or(b.axis), offset);
+        // The largest legal group ID on any axis is 65534. An unbounded
+        // buffer load can still yield a small grid after division or a shift.
+        let maximum = |value| {
+            self.bound(value).map_or(u32::MAX, |b| {
+                b.offset
+                    .saturating_add(if b.axis.is_some() { 65534 } else { 0 })
+            })
+        };
+        let upper = match (op, args[1]) {
+            (0, _) => {
+                if let [Some(a), Some(b)] = args.map(|v| self.bound(v))
+                    && (a.axis.is_none() || b.axis.is_none())
+                    && let Some(offset) = a.offset.checked_add(b.offset)
+                {
+                    self.track_bound(result, a.axis.or(b.axis), offset);
+                }
+                return;
+            }
+            (2, rhs) => maximum(args[0]).checked_mul(maximum(rhs)),
+            (3, Value::Constant(divisor, false)) => maximum(args[0]).checked_div(divisor),
+            (5, Value::Constant(divisor, false)) => divisor.checked_sub(1),
+            // checked_shl alone would discard high bits of the upper bound.
+            (7, Value::Constant(bits, false)) if bits < 32 => {
+                maximum(args[0]).checked_mul(1 << bits)
+            }
+            (8, Value::Constant(bits, false)) => maximum(args[0]).checked_shr(bits),
+            (10, _) => return self.track_cap(&args, result),
+            _ => None,
+        };
+        if let Some(limit) = upper {
+            self.track_bound(result, None, limit);
         }
     }
 
@@ -247,6 +274,30 @@ impl Body {
         self.instruction(30, &[0x0010_0012, cursor], &[i, uint(self.sig.threads)])?;
         self.code.push(0x0100_0016); // endloop
         Ok(())
+    }
+}
+
+#[test]
+fn signed_or_overflowing_scaling_keeps_the_grid_unproved() {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/dxil/payload_scaled.as.dxil"
+    ));
+    let parts = Parts::parse(bytes).unwrap();
+    let (chunk, _) = parts.program.unwrap();
+    for (block, code, field, before, after) in [
+        (12, 2, 2, 3, 4),            // signed division
+        (12, 2, 2, 8, 9),            // arithmetic right shift
+        (11, 4, 0, 30 << 1, 1 << 1), // (n >> 1) * 3 can wrap
+    ] {
+        let (_, mut records) = super::super::super::decode(chunk).unwrap();
+        let r = records
+            .iter_mut()
+            .find(|r| r.block == block && r.code == code && r.args.get(field) == Some(&before))
+            .unwrap();
+        r.args[field] = after;
+        let parent = Amplification::lower(&parts, &records, chunk.offset, 8).unwrap();
+        assert_eq!(parent.indirect_capacity(), None);
     }
 }
 

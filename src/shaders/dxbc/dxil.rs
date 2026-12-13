@@ -723,6 +723,15 @@ mod tests {
     }
 
     #[test]
+    fn scaled_mesh_fanout_bounds_all_three_grid_dimensions() {
+        let parent = Amplification::parse(fixture!("payload_scaled.as"), 8).unwrap();
+        // The extrema are attained simultaneously at n = u32::MAX, group Y = 65534.
+        assert_eq!(parent.indirect_capacity(), Some(10 * 4 * 6));
+        assert_eq!(parent.capacity([1, 65535, 1]), 10 * 4 * 6);
+        validate(parent.compute.source());
+    }
+
+    #[test]
     fn mesh_fanout_from_a_gpu_buffer_keeps_parent_writes() {
         let parent = Amplification::parse(fixture!("fanout.as"), 8).unwrap();
         assert!(parent.compute.writes_mesh_uavs(&parent.resources));

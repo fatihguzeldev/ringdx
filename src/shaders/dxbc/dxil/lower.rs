@@ -868,15 +868,7 @@ impl Body {
                 let args = [get(lhs)?, get(rhs)?];
                 let result = self.binary(op, args)?;
                 if self.sig.stage == 14 {
-                    match (op, args[1]) {
-                        (0, _) => self.track_group_offset(args, result),
-                        // Unsigned remainder is strictly less than a nonzero divisor.
-                        (5, Value::Constant(divisor, false)) if divisor != 0 => {
-                            self.track_bound(result, None, divisor - 1);
-                        }
-                        (10, _) => self.track_cap(&args, result),
-                        _ => {}
-                    }
+                    self.track_binary_bound(op, args, result);
                 }
                 Ok(Some(result))
             }

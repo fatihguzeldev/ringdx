@@ -111,43 +111,103 @@ impl FontSet {
         property: Option<&FontProperty>,
         axes: &[FontAxisValue],
     ) -> Result<Self> {
-        if axes.iter().any(|(_, v)| !v.is_finite()) {
+        let indices = self.property_indices(property.map_or(&[], std::slice::from_ref), false)?;
+        self.rank(indices, axes, 3)
+    }
+
+    pub fn matching_family(
+        &self,
+        name: &str,
+        axes: &[FontAxisValue],
+        allowed_simulations: u32,
+    ) -> Result<Self> {
+        // WWS family, typographic family, full name, and GDI family.
+        let props = [1, 2, 4, 5].map(|id| FontProperty {
+            id,
+            value: name.into(),
+            locale: String::new(),
+        });
+        self.rank(
+            self.property_indices(&props, true)?,
+            axes,
+            allowed_simulations,
+        )
+    }
+
+    fn rank(&self, indices: Vec<usize>, axes: &[FontAxisValue], allowed: u32) -> Result<Self> {
+        if allowed > 3 || axes.iter().any(|(_, v)| !v.is_finite()) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let requested = axes.iter().copied().collect::<BTreeMap<_, _>>();
-        let indices = self.property_indices(property.map_or(&[], std::slice::from_ref), false)?;
         let mut ranked = Vec::new();
         for i in indices {
             let row = &self.0.rows[i];
             let mut score = 0.;
+            let mut simulations = row.font.face.simulations();
             let mut settings = Vec::new();
             for range in row.ranges()? {
                 let Some(&want) = requested.get(&range.tag) else {
                     continue;
                 };
                 let actual = want.clamp(range.min, range.max);
+                let mut effective = actual;
+                // Only synthesize styles the resource's design range cannot
+                // supply. Prefer a real style when distances are equal.
+                match &range.tag {
+                    b"wght" if allowed & 1 != 0 && want >= 600. && actual < 600. => {
+                        simulations |= 1;
+                        effective = (actual + 300.).min(want);
+                    }
+                    b"slnt" if allowed & 2 != 0 && want < -6. && actual == 0. => {
+                        simulations |= 2;
+                        effective = -12.;
+                    }
+                    b"ital"
+                        if allowed & 2 != 0
+                            && want >= 0.5
+                            && actual == 0.
+                            && !row
+                                .font
+                                .face
+                                .axis_metadata()
+                                .iter()
+                                .any(|axis| axis.tag == *b"slnt") =>
+                    {
+                        simulations |= 2;
+                        effective = 0.75;
+                    }
+                    _ => {}
+                }
                 let scale = match &range.tag {
                     b"wght" => 100.,
                     b"wdth" => 12.5,
                     b"slnt" => 12.,
                     _ => 1.,
                 };
-                score += ((f64::from(want) - f64::from(actual)) / scale).powi(2);
+                score += ((f64::from(want) - f64::from(effective)) / scale).powi(2);
                 settings.push((range.tag, actual));
             }
-            ranked.push((score, i, settings));
+            ranked.push((score, simulations, i, settings));
         }
-        ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        ranked.sort_unstable_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.count_ones().cmp(&b.1.count_ones()))
+                .then(a.2.cmp(&b.2))
+        });
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        for (_, i, settings) in ranked {
+        for (_, simulations, i, settings) in ranked {
             let row = &self.0.rows[i];
             if !seen.insert(row.resource_key()) {
                 continue;
             }
             let mut chosen = row.clone();
-            if row.font.face.has_variations() {
-                let face = row.font.face.layout_instance(&settings, None)?;
+            if row.font.face.has_variations() || simulations != row.font.face.simulations() {
+                let face = row
+                    .font
+                    .face
+                    .layout_instance(&settings, None)?
+                    .with_simulations(simulations)?;
                 if !face.same_instance(&row.font.face) {
                     let selected = Rc::make_mut(&mut chosen);
                     selected.font.attributes =
@@ -244,4 +304,35 @@ fn indexed_subsets_preserve_aliases_and_clamp_variable_matches_to_row_ranges() {
             .face
             .same_instance(&all.font(1).unwrap().face)
     );
+}
+
+#[test]
+fn source_names_and_simulation_permissions_survive_manifest_grouping() {
+    let mut builder = FontSetBuilder::default();
+    let font = Font::new(
+        "Ahem",
+        FontFace::from_bytes(font_test_data::AHEM, 0).unwrap(),
+    )
+    .unwrap();
+    builder
+        .add_manifest_font(font, FontSource::AppPackage("Archive".into()))
+        .unwrap();
+    let set = builder.snapshot().unwrap().collection().unwrap().font_set();
+    let attrs = FontAttributes {
+        weight: 700,
+        stretch: 5,
+        style: FontStyle::Oblique,
+    };
+    let axes = attrs.derived_axes(&[(*b"opsz", 20.)], 16.).unwrap();
+    assert_eq!(axes.len(), 4);
+    assert_eq!(
+        attrs.derived_axes(&[], 16.).unwrap().last(),
+        Some(&(*b"opsz", 12.))
+    );
+    for flags in 0..4 {
+        let matched = set.matching_family("ahem", &axes, flags).unwrap();
+        assert_eq!(matched.source(0).unwrap().kind(), 3);
+        assert_eq!(matched.source(0).unwrap().name(), "Archive");
+        assert_eq!(matched.font(0).unwrap().face.simulations(), flags);
+    }
 }

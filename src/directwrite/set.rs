@@ -17,10 +17,43 @@ pub struct FontProperty {
 }
 const PROPERTIES: usize = 13;
 
+/// Installation provenance supplied by the host's font manifest. A path alone
+/// doesn't tell us whether the font is installed per-user or per-machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FontSource {
+    #[default]
+    Unknown,
+    PerMachine(String),
+    PerUser(String),
+    AppPackage(String),
+    RemoteProvider(String),
+}
+impl FontSource {
+    pub fn kind(&self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            Self::PerMachine(_) => 1,
+            Self::PerUser(_) => 2,
+            Self::AppPackage(_) => 3,
+            Self::RemoteProvider(_) => 4,
+        }
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Unknown => "",
+            Self::PerMachine(name)
+            | Self::PerUser(name)
+            | Self::AppPackage(name)
+            | Self::RemoteProvider(name) => name,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Row {
     ranges: OnceCell<Result<Rc<[FontAxisRange]>>>,
     font: Font,
+    source: FontSource,
     props: [OnceCell<Result<Option<LocalizedStrings>>>; PROPERTIES],
 }
 
@@ -35,6 +68,7 @@ impl Row {
     fn new(font: Font) -> Self {
         Self {
             font,
+            source: FontSource::Unknown,
             ranges: Default::default(),
             props: Default::default(),
         }
@@ -128,6 +162,16 @@ impl Row {
 #[derive(Default)]
 pub struct FontSetBuilder(Vec<Rc<Row>>);
 impl FontSetBuilder {
+    pub fn add_manifest_font(&mut self, font: Font, source: FontSource) -> Result<()> {
+        if source.name().contains('\0') {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut row = Row::new(font);
+        row.source = source;
+        self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.0.push(Rc::new(row));
+        Ok(())
+    }
     pub fn add_face(&mut self, face: FontFace, properties: Vec<FontProperty>) -> Result<()> {
         self.add_font(face, properties, Vec::new())
     }
@@ -220,6 +264,13 @@ impl FontSet {
             .rows
             .get(index)
             .map(|r| &r.font)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+    pub fn source(&self, index: usize) -> Result<&FontSource> {
+        self.0
+            .rows
+            .get(index)
+            .map(|r| &r.source)
             .ok_or(Error::INVALID_ARGUMENT)
     }
     pub fn find(&self, face: &FontFace) -> Option<usize> {

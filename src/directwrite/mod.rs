@@ -4,7 +4,7 @@ mod collection;
 mod container;
 pub(crate) use container::MAX_FILE_BYTES;
 mod set;
-pub use set::{FontAxisRange, FontProperty, FontSet, FontSetBuilder};
+pub use set::{FontAxisRange, FontProperty, FontSet, FontSetBuilder, FontSource};
 mod names;
 pub use collection::{
     FamilyModel, Font, FontAttributes, FontCollection, FontFamily, FontStyle, LocalizedStrings,

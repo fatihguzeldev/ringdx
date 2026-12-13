@@ -100,6 +100,46 @@ impl FontAttributes {
         };
         self
     }
+    pub fn derived_axes(
+        self,
+        explicit: &[FontAxisValue],
+        em_size: f32,
+    ) -> Result<Vec<FontAxisValue>> {
+        if !em_size.is_finite()
+            || em_size < 0.
+            || !(1..=999).contains(&self.weight)
+            || !(1..=9).contains(&self.stretch)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let values = [
+            (*b"wght", f32::from(self.weight)),
+            (*b"wdth", self.width()),
+            (
+                *b"slnt",
+                if self.style == FontStyle::Normal {
+                    0.
+                } else {
+                    -12.
+                },
+            ),
+            (
+                *b"ital",
+                if self.style == FontStyle::Italic {
+                    1.
+                } else {
+                    0.
+                },
+            ),
+            (*b"opsz", em_size * 0.75),
+        ];
+        Ok(values
+            .into_iter()
+            .filter(|(tag, _)| {
+                (*tag != *b"opsz" || em_size != 0.) && !explicit.iter().any(|(key, _)| key == tag)
+            })
+            .collect())
+    }
     pub(super) fn distance(self, other: Self) -> (u8, u8, u16) {
         let style = if self.style == other.style {
             0

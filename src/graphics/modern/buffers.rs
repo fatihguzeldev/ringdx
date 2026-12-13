@@ -1,4 +1,7 @@
-use crate::graphics::tiled::{TileMemory, TilePool};
+use crate::graphics::{
+    memory::BackingCharge,
+    tiled::{TileMemory, TilePool},
+};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -15,7 +18,7 @@ struct Contents {
     id: u64,
     size: u32,
     zero_revision: Cell<Option<u64>>,
-    charge: RefCell<Option<crate::graphics::AllocationCharge>>,
+    charge: RefCell<Option<BackingCharge>>,
     offered: Cell<bool>,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
@@ -164,7 +167,15 @@ impl BufferMemory {
     }
 
     pub(crate) fn set_charge(&self, charge: Option<crate::graphics::AllocationCharge>) {
-        self.0.charge.replace(charge);
+        self.0
+            .charge
+            .replace(charge.map(|_charge| BackingCharge::Dedicated { _charge }));
+    }
+
+    pub(crate) fn set_shared_charge(&self, charge: &Rc<crate::graphics::AllocationCharge>) {
+        self.0.charge.replace(Some(BackingCharge::Shared {
+            _lease: charge.clone(),
+        }));
     }
 
     pub(crate) fn is_offered(&self) -> bool {

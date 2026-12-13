@@ -19,7 +19,7 @@ pub mod modern;
 pub mod overlay;
 pub mod programmable;
 pub mod tiled;
-pub(crate) use memory::AdapterBudget;
+pub(crate) use memory::{AdapterBudget, ResidencyBatch};
 pub use memory::{AllocationCharge, VideoMemory, VideoMemoryInfo, VideoReservation};
 
 pub use image::{CallerImageMemory, Image, ImageError, PackedRgbFormat, PixelFormat, WeakImage};

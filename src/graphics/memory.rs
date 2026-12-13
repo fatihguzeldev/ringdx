@@ -1,6 +1,6 @@
 mod budget;
 use super::ImageError;
-pub(crate) use budget::AdapterBudget;
+pub(crate) use budget::{AdapterBudget, ResidencyBatch};
 pub use budget::{AllocationCharge, VideoMemoryInfo};
 use std::{
     cell::RefCell,
@@ -97,4 +97,16 @@ impl ImageBudget {
             }
         }
     }
+}
+
+/// Some explicit resources and all of their physical views retain the same
+/// charge. Ordinary single-owner allocations need no extra indirection.
+#[derive(Debug)]
+pub(crate) enum BackingCharge {
+    Dedicated {
+        _charge: AllocationCharge,
+    },
+    Shared {
+        _lease: std::rc::Rc<AllocationCharge>,
+    },
 }

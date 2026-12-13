@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VideoMemoryInfo {
@@ -104,6 +108,7 @@ impl AdapterBudget {
             ledger: self.0.clone(),
             process,
             bytes,
+            pins: Cell::new(1),
         })
     }
 }
@@ -114,11 +119,81 @@ pub struct AllocationCharge {
     ledger: Rc<RefCell<Ledger>>,
     process: u64,
     bytes: u64,
+    pins: Cell<u32>,
+}
+
+impl AllocationCharge {
+    pub(crate) fn resident(&self) -> bool {
+        self.pins.get() != 0
+    }
+}
+
+/// Changes the logical video-memory budget. Browser storage is retained so
+/// eviction preserves contents, mappings and GPU virtual addresses.
+#[derive(Default)]
+pub(crate) struct ResidencyBatch {
+    changes: HashMap<*const AllocationCharge, (Rc<AllocationCharge>, u32)>,
+}
+
+impl ResidencyBatch {
+    pub(crate) fn add(&mut self, charge: &Rc<AllocationCharge>) -> Option<()> {
+        self.changes.try_reserve(1).ok()?;
+        let (_, count) = self
+            .changes
+            .entry(Rc::as_ptr(charge))
+            .or_insert_with(|| (charge.clone(), 0));
+        *count = count.checked_add(1)?;
+        Some(())
+    }
+
+    /// Preflight all reference counts and reserve any account storage before
+    /// publishing the first change. All entries must belong to one device.
+    pub(crate) fn apply(self, acquire: bool) -> Result<(), crate::graphics::RenderError> {
+        use crate::graphics::RenderError as E;
+        let Some((first, _)) = self.changes.values().next() else {
+            return Ok(());
+        };
+        let process = first.process;
+        let mut bytes = 0u64;
+        for (charge, n) in self.changes.values() {
+            if charge.process != process || !Rc::ptr_eq(&charge.ledger, &first.ledger) {
+                return Err(E::InvalidCall);
+            }
+            let old = charge.pins.get();
+            if acquire {
+                old.checked_add(*n).ok_or(E::OutOfMemory)?;
+            } else if old < *n {
+                return Err(E::InvalidCall);
+            }
+            if (acquire && old == 0) || (!acquire && old == *n) {
+                bytes = bytes.checked_add(charge.bytes).ok_or(E::OutOfMemory)?;
+            }
+        }
+        if bytes != 0 {
+            let mut ledger = first.ledger.borrow_mut();
+            if acquire {
+                if bytes > ledger.budget.saturating_sub(ledger.total.usage) {
+                    return Err(E::OutOfMemory);
+                }
+                ledger.account(process).ok_or(E::OutOfMemory)?.usage += bytes;
+                ledger.total.usage += bytes;
+            } else {
+                ledger.total.usage -= bytes;
+                ledger.accounts.get_mut(&process).unwrap().usage -= bytes;
+                ledger.prune(process);
+            }
+        }
+        for (charge, n) in self.changes.into_values() {
+            let old = charge.pins.get();
+            charge.pins.set(if acquire { old + n } else { old - n });
+        }
+        Ok(())
+    }
 }
 
 impl Drop for AllocationCharge {
     fn drop(&mut self) {
-        if self.bytes == 0 {
+        if self.bytes == 0 || !self.resident() {
             return;
         }
         let mut ledger = self.ledger.borrow_mut();
@@ -126,4 +201,39 @@ impl Drop for AllocationCharge {
         ledger.accounts.get_mut(&self.process).unwrap().usage -= self.bytes;
         ledger.prune(self.process);
     }
+}
+
+#[test]
+fn residency_preflights_budget_and_duplicate_references_as_one_change() {
+    use crate::graphics::RenderError as E;
+    let budget = AdapterBudget::default();
+    let first = Rc::new(budget.charge(1, 32).unwrap());
+    let second = Rc::new(budget.charge(1, 64).unwrap());
+    let batch = |items: &[&Rc<AllocationCharge>], acquire| {
+        let mut b = ResidencyBatch::default();
+        for item in items {
+            b.add(item).unwrap();
+        }
+        b.apply(acquire)
+    };
+    assert_eq!(
+        batch(&[&first, &second, &second], false),
+        Err(E::InvalidCall)
+    );
+    assert_eq!(budget.info(1).current_usage, 96);
+    batch(&[&first, &second], false).unwrap();
+    assert_eq!(budget.info(1).current_usage, 0);
+    budget.change_limit(90);
+    assert_eq!(batch(&[&first, &second], true), Err(E::OutOfMemory));
+    assert!(!first.resident() && !second.resident());
+    assert_eq!(budget.info(1).current_usage, 0);
+    budget.change_limit(96);
+    batch(&[&first, &first, &second], true).unwrap();
+    assert_eq!(budget.info(1).current_usage, 96);
+    batch(&[&first], false).unwrap();
+    assert!(first.resident());
+    batch(&[&first], false).unwrap();
+    assert_eq!(budget.info(1).current_usage, 64);
+    drop((first, second));
+    assert_eq!(budget.info(1).current_usage, 0);
 }

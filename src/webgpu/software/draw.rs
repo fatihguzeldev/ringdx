@@ -183,6 +183,7 @@ pub(super) struct State {
     count_reduction: Option<wgpu::ComputePipeline>,
     statistics_reduction: Option<wgpu::ComputePipeline>,
     mesh_statistics: Option<wgpu::ComputePipeline>,
+    mesh_expansion: Option<wgpu::ComputePipeline>,
 }
 
 struct Capture {
@@ -1629,6 +1630,73 @@ impl<'a> ColorBindings<'a> {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn expand_mesh(
+        &mut self,
+        layout: crate::graphics::modern::MeshPrimitiveLayout,
+        buffers: [&BufferMemory; 3],
+        grid: &BufferMemory,
+    ) -> Result<()> {
+        let [vertices, indices, arguments] = buffers;
+        let groups = arguments.size() / 20;
+        if !(1..=256).contains(&layout.primitives)
+            || !(1..=256).contains(&layout.vertices)
+            || !(2..=3).contains(&layout.corners)
+            || !(16..=512).contains(&layout.stride)
+            || layout.vertex_stride > layout.stride
+            || !(layout.stride | layout.vertex_stride).is_multiple_of(16)
+            || grid.size() < 16
+            || !(1..=65535).contains(&groups)
+            || !arguments.size().is_multiple_of(20)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let rows = layout.vertices + layout.primitives * (1 + layout.corners);
+        let words = layout.primitives * (layout.corners + u32::from(layout.cull));
+        if u64::from(rows * layout.stride) * u64::from(groups) > u64::from(vertices.size())
+            || u64::from(words * 4) * u64::from(groups) > u64::from(indices.size())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let vertices = self.realize_buffer_memory(vertices)?;
+        let indices = self.realize_buffer_memory(indices)?;
+        let arguments = self.realize_buffer_memory(arguments)?;
+        let grid = self.realize_buffer_memory(grid)?;
+        let shape = uniform(
+            &self.device,
+            &[
+                layout.vertices,
+                layout.primitives,
+                layout.corners,
+                layout.vertex_stride / 4,
+                layout.stride / 4,
+                u32::from(layout.cull),
+            ],
+        );
+        let pipeline = self.software.draw.mesh_expansion.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Mesh primitive expansion",
+                include_str!("draw/expand_mesh.wgsl"),
+                "expand",
+            )
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(
+            &mut encoder,
+            &self.device,
+            pipeline,
+            &[&vertices, &indices, &arguments, &shape, &grid],
+            [groups, 1],
+            None,
+        );
+        self.queue.submit([encoder.finish()]);
+        for buffer in buffers {
+            self.mark_buffer_memory_written(buffer);
+        }
+        Ok(())
+    }
+
     pub(in crate::webgpu) fn merge_mesh_statistics(
         &mut self,
         primary: &BufferMemory,

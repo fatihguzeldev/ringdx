@@ -4,11 +4,12 @@
 async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
+    const PRIMITIVE: &[u8] = include_bytes!("../support/dxil/primitive.ms.dxil");
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
-    const RESULT_BYTES: u32 = 4608 + 7 * 256 + 32;
+    const RESULT_BYTES: u32 = 7168 + 32;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let arguments = [1u32, 1, 2, 1, 2, 1, 1];
@@ -81,6 +82,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.words(176, &[10, 3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     h.host.words(224, &[15, 28, 0, 0, 0, 0, 0, 0, 0, 1]);
     let pso = create!(PipelineState12, 47, 96);
+    let primitive = h.map_shader(PRIMITIVE);
+    h.host.memory[136..152]
+        .copy_from_slice(bytemuck::cast_slice(&[primitive, PRIMITIVE.len() as u64]));
+    let primitive = create!(PipelineState12, 47, 96);
     let child = h.map_shader(CHILD);
     let amplify = h.map_shader(AMPLIFY);
     h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
@@ -154,9 +159,13 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (1024, 2, 1),
         (3584, 1, 1),
         (4096, 2, 1),
+        (7168, 2, 1),
         (1536, 2, 8),
         (4608, 2, 8),
     ] {
+        if offset == 7168 {
+            call!(list, 25, &[primitive]);
+        }
         if rows == 8 {
             call!(
                 list,
@@ -262,6 +271,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
                 &h.bytes()[at..at + 32]
             )));
         }
+    }
+    // Both triangles reference the same vertices, but only the first
+    // triangle survives. Its per-primitive color must reach every corner.
+    if h.bytes()[7168..7200] != h.bytes()[1024..1056] {
+        return Err(js(format!(
+            "mesh primitive color or culling {:?}",
+            &h.bytes()[7168..7200]
+        )));
     }
     for (offset, direct) in [(3584, 512), (4096, 1024)] {
         if h.bytes()[offset..offset + 32] != h.bytes()[direct..direct + 32] {

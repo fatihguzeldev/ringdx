@@ -159,6 +159,18 @@ pub struct MeshChildren<'a> {
     pub arguments: &'a BufferMemory,
 }
 
+/// Source rows and the interleaved vertex format for a mesh group.
+/// The per-primitive values follow the per-vertex registers.
+#[derive(Clone, Copy)]
+pub struct MeshPrimitiveLayout {
+    pub vertices: u32,
+    pub primitives: u32,
+    pub corners: u32,
+    pub vertex_stride: u32,
+    pub stride: u32,
+    pub cull: bool,
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,

@@ -314,6 +314,8 @@ fn counted_indirect_kernel_validates_on_the_portable_profile() {
     for shader in [
         include_str!("../../webgpu/indirect.wgsl"),
         include_str!("../../webgpu/mesh_children.wgsl"),
+        include_str!("../../webgpu/software/draw/expand_mesh.wgsl"),
+        include_str!("../../webgpu/software/draw/merge_mesh_statistics.wgsl"),
     ] {
         let module = naga::front::wgsl::parse_str(shader).unwrap();
         naga::valid::Validator::new(

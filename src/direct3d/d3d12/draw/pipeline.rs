@@ -244,9 +244,6 @@ impl Device {
             )?;
         }
         let l = mesh.layout;
-        if l.expand() {
-            return Err(Error::UNSUPPORTED);
-        }
         let topology = if l.corners == 2 {
             Assembly::Lines
         } else {
@@ -280,8 +277,16 @@ impl Device {
         pso.mesh = Some(Rc::new(mesh::Producer {
             parent,
             shader: Rc::new(mesh.compute),
-            vertex_bytes: l.vertices * l.stride,
-            index_bytes: l.primitives * l.corners * 4,
+            vertex_bytes: l.vertex_rows() * l.stride,
+            index_bytes: l.index_words() * 4,
+            expansion: l.expand().then_some(modern::MeshPrimitiveLayout {
+                vertices: l.vertices,
+                primitives: l.primitives,
+                corners: l.corners,
+                vertex_stride: l.vertex_stride,
+                stride: l.stride,
+                cull: l.cull,
+            }),
             stride: l.stride,
         }));
         Ok(pso)

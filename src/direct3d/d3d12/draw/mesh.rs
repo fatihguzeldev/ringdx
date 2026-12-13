@@ -9,6 +9,7 @@ use window::Window;
 pub(super) struct Producer {
     pub parent: Option<dxbc::Amplification>,
     pub shader: Rc<dxbc::ComputeShader>,
+    pub expansion: Option<modern::MeshPrimitiveLayout>,
     pub vertex_bytes: u32,
     pub index_bytes: u32,
     pub stride: u32,

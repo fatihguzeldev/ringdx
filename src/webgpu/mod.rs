@@ -1306,6 +1306,15 @@ impl Render for Renderer {
         self.limits.max_storage_buffer_binding_size
     }
 
+    fn expand_mesh_primitives(
+        &mut self,
+        layout: crate::graphics::modern::MeshPrimitiveLayout,
+        buffers: [&crate::graphics::modern::BufferMemory; 3],
+        grid: &crate::graphics::modern::BufferMemory,
+    ) -> Result<()> {
+        self.expand_mesh(layout, buffers, grid)
+    }
+
     fn plan_mesh_children(
         &mut self,
         batch: &crate::graphics::modern::MeshChildren<'_>,

@@ -141,6 +141,9 @@ impl<'a> Window<'a> {
                 )?;
                 params
             };
+            if let Some(layout) = self.mesh.expansion {
+                renderer.expand_mesh_primitives(layout, self.output.buffers(), arguments)?;
+            }
             graphics.retire(
                 renderer,
                 queries,

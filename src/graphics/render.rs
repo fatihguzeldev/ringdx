@@ -1212,6 +1212,14 @@ pub trait Renderer {
     fn indirect_mesh_buffer_limit(&self) -> u64 {
         0
     }
+    fn expand_mesh_primitives(
+        &mut self,
+        _layout: super::modern::MeshPrimitiveLayout,
+        _buffers: [&super::modern::BufferMemory; 3],
+        _grid: &super::modern::BufferMemory,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn plan_mesh_children(
         &mut self,
         _batch: &super::modern::MeshChildren<'_>,

@@ -537,7 +537,10 @@ impl Device {
             if acquire {
                 lease.validate()?;
             } else {
-                if !lease.active.get() {
+                if !lease.active.get()
+                    || matches!(&lease.resource, Resource::Texture(texture)
+                        if texture.interop_images().any(|image| image.overlay_readers() != Some(0)))
+                {
                     return Err(Error::INVALID_CALL);
                 }
                 lease
@@ -623,6 +626,14 @@ impl Device {
             || allocation.levels.iter().any(|image| image.is_offered())
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        // Check before allocating a first lease or publishing a guest reference.
+        if allocation
+            .levels
+            .iter()
+            .any(|image| image.overlay_readers() != Some(0))
+        {
+            return Err(Error::INVALID_CALL);
         }
         self.1.queue.ready()?;
         if bridge.queues.iter().any(CommandQueue::has_pending_work) {

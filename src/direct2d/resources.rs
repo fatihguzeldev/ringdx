@@ -226,6 +226,9 @@ pub(crate) trait BitmapSurface: std::any::Any {
     fn cpu_readable(&self) -> bool {
         false
     }
+    fn accessible(&self, _writing: bool) -> bool {
+        true
+    }
 }
 impl BitmapSurface for dxgi::BackBuffer {
     fn device(&self) -> &dxgi::Device {
@@ -356,7 +359,16 @@ impl Bitmap {
             id: self.storage_id(),
         })
     }
+    fn check_surface(&self, writing: bool) -> Result<()> {
+        if let Backing::Surface(surface) = &self.0.backing
+            && !surface.accessible(writing)
+        {
+            return Err(Error::WRONG_STATE);
+        }
+        Ok(())
+    }
     pub(super) fn readable(&self) -> Result<()> {
+        self.check_surface(false)?;
         self.image()
             .overlay_readers()
             .ok_or(Error::BITMAP_BOUND_AS_TARGET)
@@ -370,6 +382,7 @@ impl Bitmap {
         })
     }
     fn writable(&self) -> Result<()> {
+        self.check_surface(true)?;
         match self.image().overlay_readers() {
             Some(0) => Ok(()),
             Some(_) => Err(Error::WRONG_STATE),

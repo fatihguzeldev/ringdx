@@ -31,6 +31,10 @@ impl d2::BitmapSurface for Surface {
     fn device(&self) -> &dxgi::Device {
         self.texture().device.dxgi_device()
     }
+    fn accessible(&self, writing: bool) -> bool {
+        // Ordinary 11-on-12 textures acquire a lease only at first checkout.
+        self.texture().check_keyed_access(writing).is_ok()
+    }
     fn cpu_readable(&self) -> bool {
         matches!(
             self.texture().desc().usage,
@@ -107,10 +111,9 @@ impl Process {
         match &texture.storage {
             TextureStorage::BackBuffer(buffer)
                 if buffer.direct_queue().is_none() && buffer.is_writable() => {}
-            // Wrapped and keyed resources require access checks at every use.
             TextureStorage::Owned(storage)
-                if storage.on12.get().is_none()
-                    && storage.shared.is_none()
+                if storage.shared.is_none()
+                    && texture.image().tiled_resource().is_none()
                     && !texture.is_shared_read_only()
                     && storage.typeless_color.is_none()
                     && (storage.desc.usage == TextureUsage::Default || readback) => {}

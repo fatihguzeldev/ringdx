@@ -1367,6 +1367,11 @@ impl Render for Renderer {
         self.encode_feedback(request, predicate)
     }
 
+    fn supports_pattern_clear(&self) -> bool {
+        self.limits.max_storage_buffers_per_shader_stage >= 1
+            && self.limits.max_compute_invocations_per_workgroup >= 64
+            && self.limits.max_compute_workgroup_size_x >= 64
+    }
     fn clear_modern_buffer(
         &mut self,
         buffer: &crate::graphics::modern::BufferMemory,

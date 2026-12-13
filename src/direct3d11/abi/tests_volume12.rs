@@ -10,6 +10,7 @@ struct Transfers {
     copies: Vec<(u64, u64)>,
     planes: Vec<(TextureAspect, u32, bool)>,
     buffers: Vec<[u32; 3]>,
+    fills: Vec<(std::ops::Range<u32>, Vec<u32>)>,
 }
 
 impl Renderer for Transfers {
@@ -43,6 +44,19 @@ impl Renderer for Transfers {
             layout.plane_byte_len(image, aspect).unwrap(),
             layout.to_image,
         ));
+        Ok(())
+    }
+    fn supports_pattern_clear(&self) -> bool {
+        true
+    }
+    fn clear_modern_buffer_pattern(
+        &mut self,
+        _: &BufferMemory,
+        range: std::ops::Range<u32>,
+        words: &[u32],
+        _: Option<&crate::graphics::modern::Predicate>,
+    ) -> std::result::Result<(), RenderError> {
+        self.fills.push((range, words.to_vec()));
         Ok(())
     }
     fn copy_modern_buffer(
@@ -406,5 +420,32 @@ fn batched_copies_snapshot_wide_arrays_and_reject_interdependent_writes() {
         let lists = h.store(400, &list.to_le_bytes()[..n]);
         call!(q, 10, &[1, lists]).unwrap();
         assert_eq!(gpu.buffers, [[4, 0, 16], [4, 16, 16], [0, 0, 64]]);
+        let fills = h.store(448, &dst.to_le_bytes()[..n]);
+        words(&mut h, 456, &[2, 0, 0x1234, 0, 0, 0, 0, 2, 3]);
+        h.store(496, &dst.to_le_bytes()[..n]);
+        words(&mut h, 504, &[48, 0, 1, 2, 3, 4, 0, 12, u32::MAX]);
+        for (offset, format, width, count) in [
+            (48, 66, 0, 0),
+            (50, 0, 12, 1),
+            (48, 0, 3, 1),
+            (48, 42, 4, 1),
+        ] {
+            words(&mut h, 504, &[offset]);
+            words(&mut h, 528, &[format, width, count]);
+            let bad = make!(GraphicsCommandList12_12, 12, 0, 0, a, 0);
+            call!(bad, 97, &[2, fills]).unwrap();
+            assert_eq!(call!(bad, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
+        words(&mut h, 528, &[7, 0, u32::MAX]);
+        let fill = make!(GraphicsCommandList12_12, 12, 0, 0, a, 0);
+        call!(fill, 97, &[2, fills]).unwrap();
+        h.store(448, &[0; 96]);
+        call!(fill, 9, &[]).unwrap();
+        h.store(400, &fill.to_le_bytes()[..n]);
+        call!(q, 10, &[1, lists]).unwrap();
+        assert_eq!(
+            gpu.fills,
+            [(2..8, vec![0x12341234]), (48..60, vec![1, 2, 3])]
+        );
     }
 }

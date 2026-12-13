@@ -61,6 +61,23 @@ impl Process {
                     copy_resource(list, d, s)?;
                 }
             }
+            97 => {
+                // UINT64 Offset aligns the descriptor to eight bytes in both ABIs.
+                let data = array(h, a[1], n, 48)?;
+                let mut fills = storage(n)?;
+                for desc in data.chunks_exact(48) {
+                    let word = |at| memory::at_u32(desc, at);
+                    fills.push(api::Fill {
+                        buffer: self.buffer12(h, memory::at_pointer(h, desc, 0))?,
+                        offset: narrow(u64::from_le_bytes(desc[8..16].try_into().unwrap()))?,
+                        value: std::array::from_fn(|i| word(16 + 4 * i)),
+                        format: word(32),
+                        width: word(36),
+                        count: word(40),
+                    });
+                }
+                list.fill_buffers(fills)?;
+            }
             _ => unreachable!(),
         }
         Ok(())

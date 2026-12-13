@@ -1289,6 +1289,10 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    /// Pattern clears include sub-word edges, typed repeats and predicates.
+    fn supports_pattern_clear(&self) -> bool {
+        false
+    }
     fn clear_modern_buffer(
         &mut self,
         _buffer: &super::modern::BufferMemory,

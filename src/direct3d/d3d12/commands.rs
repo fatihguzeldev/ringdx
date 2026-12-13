@@ -5,6 +5,8 @@ mod enhanced;
 pub(crate) use enhanced::Barriers;
 mod feedback;
 pub(crate) use feedback::{Decoded, Region as FeedbackRegion};
+mod pattern;
+pub(crate) use pattern::Fill;
 mod resolve;
 mod texture_copy;
 use super::{
@@ -175,6 +177,7 @@ pub(super) enum Command {
     DispatchMesh([u32; 3]),
     UavBarrier(Option<Buffer>),
     ClearUav(super::root::heap::Clear),
+    Fill(pattern::BufferFill),
     ClearBufferTarget(super::BufferRenderTarget, [f32; 4], Rc<[Rect]>),
     Alias(Option<Resource>, Option<Resource>),
     Access(Resource, ResourceState, bool),

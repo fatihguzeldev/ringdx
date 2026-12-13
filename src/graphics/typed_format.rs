@@ -464,7 +464,6 @@ fn normalized_16_expansion_keeps_single_step_and_signed_endpoints() {
     assert!(normalized_16(32767u16.to_le_bytes(), false) < 0.5);
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 impl TypedFormat {
     pub(crate) fn packed16_channels(self) -> Option<[u32; 4]> {
         match self {
@@ -475,6 +474,7 @@ impl TypedFormat {
         }
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn decode_packed16(self, word: u16) -> [f32; 4] {
         let widths = self.packed16_channels().unwrap();
         let mut color = [0., 0., 0., 1.];

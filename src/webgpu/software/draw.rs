@@ -1650,7 +1650,11 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        let rows = layout.vertices + layout.primitives * (1 + layout.corners);
+        let rows = if layout.vertex_stride == layout.stride {
+            layout.vertices
+        } else {
+            layout.vertices + layout.primitives * (1 + layout.corners)
+        };
         let words = layout.primitives * (layout.corners + u32::from(layout.cull));
         if u64::from(rows * layout.stride) * u64::from(groups) > u64::from(vertices.size())
             || u64::from(words * 4) * u64::from(groups) > u64::from(indices.size())

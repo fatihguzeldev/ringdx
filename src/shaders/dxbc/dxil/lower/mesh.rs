@@ -33,7 +33,8 @@ impl Layout {
         self.stride != self.vertex_stride || self.cull
     }
     pub fn vertex_rows(self) -> u32 {
-        self.vertices + u32::from(self.expand()) * self.primitives * (1 + self.corners)
+        self.vertices
+            + u32::from(self.stride != self.vertex_stride) * self.primitives * (1 + self.corners)
     }
     pub fn index_words(self) -> u32 {
         self.primitives * (self.corners + u32::from(self.cull))
@@ -513,6 +514,12 @@ fn mesh_combined_byte_limits_include_parent_data() {
 
 #[test]
 fn primitive_values_and_cull_bits_have_disjoint_group_storage() {
+    let cull = MeshShader::parse(include_bytes!(
+        "../../../../../tests/support/dxil/cull_only.ms.dxil"
+    ))
+    .unwrap();
+    assert_eq!(cull.layout.vertex_rows(), cull.layout.vertices);
+    assert_eq!(cull.layout.index_words(), 8);
     let ms = MeshShader::parse(include_bytes!(
         "../../../../../tests/support/dxil/primitive.ms.dxil"
     ))

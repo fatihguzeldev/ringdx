@@ -30,7 +30,8 @@ fn expand(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lan
     if n == 0u { return; }
     let first = packet.y;
     let base = packet.z;
-    let expanded = base + shape.vertices + shape.primitives;
+    let has_attributes = shape.vertex_words < shape.stride;
+    let expanded = select(base, base + shape.vertices + shape.primitives, has_attributes);
     // Four adjacent primitives per lane. Scan lane totals first.
     let begin = lane * 4u;
     let stop = min(n, begin + 4u);
@@ -57,6 +58,11 @@ fn expand(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lan
         if (active_mask & (1u << (i - begin))) == 0u { continue; }
         for (var j = 0u; j < shape.corners; j++) {
             let v = before * shape.corners + j;
+            // A cull-only group keeps the original vertex rows intact.
+            if !has_attributes {
+                indices[first + v] = source[i][j];
+                continue;
+            }
             indices[first + v] = v;
             let dst = (expanded + v) * shape.stride;
             let vertex = (base + source[i][j]) * shape.stride;

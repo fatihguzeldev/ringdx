@@ -98,7 +98,7 @@ pub(super) fn declare(
                     words.extend([0x0300_005a, 0x0010_6000, slot]);
                     0
                 }
-                (File::Srv | File::Uav, 2 | 10..=12, _) | (File::Srv, 7, _) => {
+                (File::Srv | File::Uav, 1 | 2 | 4..=7 | 9..=12, _) => {
                     let write = file == File::Uav;
                     let layout = match (file, extra) {
                         (File::Srv, [samples, layout]) if md.number(*samples)? == 0 => *layout,
@@ -113,26 +113,15 @@ pub(super) fn declare(
                         }
                         _ => return Err(ShaderError::unsupported(at, "mesh view flags")),
                     };
-                    if matches!(kind, 2 | 7 | 10) {
+                    if kind <= 10 {
                         let component = texture_component(md, layout, at)?;
                         let (opcode, operand) = if write {
                             (0x0400_009c, 0x0011_e000)
                         } else {
                             (0x0400_0058, 0x0010_7000)
                         };
-                        let dimension = match kind {
-                            7 => {
-                                result.texture_arrays.insert(id);
-                                8
-                            }
-                            10 => {
-                                result
-                                    .typed_buffers
-                                    .insert((u32::from(write), id), component == 0x5555);
-                                1
-                            }
-                            _ => 3,
-                        };
+                        let dimension =
+                            result.declare_view(u32::from(write), id, kind, component, at)?;
                         words.extend([opcode | dimension << 11, operand, slot, component]);
                         0
                     } else {

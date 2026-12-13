@@ -23,10 +23,16 @@ impl Body {
         else {
             return Err(invalid(at));
         };
-        if self.sig.texture_arrays.contains(&texture.id()) != map.array {
+        let dim = self.texture(0, texture)?;
+        let required = if map.array {
+            super::TextureDimension::D2Array
+        } else {
+            super::TextureDimension::D2
+        };
+        if dim != required {
             return Err(invalid(at));
         }
-        let coords = self.sample_coords(texture, [u, v, layer])?;
+        let coords = self.texture_coords(dim, &[u, v, layer], true)?;
         let mut operands = Vec::with_capacity(18);
         index.emit(&mut operands, 0x0021_e0f2);
         texture.emit(&mut operands, 0x0020_7e46);

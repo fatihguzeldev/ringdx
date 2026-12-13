@@ -18,7 +18,7 @@ use super::{
     metadata::Metadata,
     values::{HandleIndex, Values},
 };
-use crate::shaders::dxbc::container::Parts;
+use crate::shaders::dxbc::{TextureDimension, container::Parts};
 
 struct Body {
     code: Vec<u32>,
@@ -104,18 +104,26 @@ impl Body {
         Ok(index)
     }
 
-    fn sample_coords(&mut self, index: HandleIndex, [u, v, layer]: [Value; 3]) -> Result<[u32; 2]> {
-        let array = self.sig.texture_arrays.contains(&index.id());
-        if self.sig.typed_buffers.contains_key(&(0, index.id()))
-            || matches!(layer, Value::Undef) == array
-        {
+    fn texture(&self, class: u32, index: HandleIndex) -> Result<TextureDimension> {
+        self.sig
+            .textures
+            .get(&(class, index.id()))
+            .copied()
+            .ok_or_else(|| invalid(self.at))
+    }
+
+    fn texture_coords(
+        &mut self,
+        dim: TextureDimension,
+        coords: &[Value],
+        sample: bool,
+    ) -> Result<[u32; 2]> {
+        let n = dim.coordinate_mask().count_ones() as usize;
+        if n > coords.len() || !coords[n..].iter().all(|v| matches!(v, Value::Undef)) {
             return Err(invalid(self.at));
         }
-        if array {
-            Ok([0x0010_0246, self.vector(&[u, v, layer], true)?])
-        } else {
-            Ok([0x0010_0046, self.vector(&[u, v], true)?])
-        }
+        let token = [0x0010_0006, 0x0010_0046, 0x0010_0246, 0x0010_0e46][n - 1];
+        Ok([token, self.vector(&coords[..n], sample)?])
     }
 
     fn feedback(&mut self, operands: &mut Vec<u32>, enabled: bool) -> Result<Option<u32>> {
@@ -372,11 +380,11 @@ impl Body {
                     Handle { class: 3, index: s },
                     u,
                     v,
-                    layer,
-                    Undef,
-                    Constant(0, false),
-                    Constant(0, false),
-                    Undef,
+                    z,
+                    w,
+                    Undef | Constant(0, false),
+                    Undef | Constant(0, false),
+                    Undef | Constant(0, false),
                     lod,
                 ],
             ) => {
@@ -391,7 +399,7 @@ impl Body {
                     }
                     _ => return Err(bad()),
                 };
-                let coords = self.sample_coords(index, [u, v, layer])?;
+                let coords = self.texture_coords(self.texture(0, index)?, &[u, v, z, w], true)?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, feedback)?;
@@ -409,14 +417,6 @@ impl Body {
             (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
                 self.scalar(234, args, false)?
             }
-            // DXBC shares its load/store opcodes between textures and
-            // typed buffers. Reject a mismatched DXIL handle before those
-            // opcodes lose the distinction and discard the Y coordinate.
-            (66 | 67, _, &[Handle { class, index }, ..])
-                if self.sig.typed_buffers.contains_key(&(class, index.id())) =>
-            {
-                return Err(bad());
-            }
             (
                 66,
                 "textureLoad.i32" | "textureLoad.f32",
@@ -431,7 +431,7 @@ impl Body {
                     layer,
                     Undef | Constant(0, false),
                     Undef | Constant(0, false),
-                    Undef,
+                    Undef | Constant(0, false),
                 ],
             ) => {
                 let zero = Constant(0, false);
@@ -440,15 +440,19 @@ impl Body {
                     (1, Undef) => (163, 0x0021_ee46, zero),
                     _ => return Err(bad()),
                 };
-                let layer = match (
-                    class == 0 && self.sig.texture_arrays.contains(&index.id()),
-                    layer,
-                ) {
-                    (false, Undef) => zero,
-                    (true, v) if !matches!(v, Undef) => v,
-                    _ => return Err(bad()),
-                };
-                let coords = self.vector(&[x, y, layer, level], false)?;
+                let dim = self.texture(class, index)?;
+                if matches!(dim, TextureDimension::Cube | TextureDimension::CubeArray) {
+                    return Err(bad());
+                }
+                let n = dim.coordinate_mask().count_ones() as usize;
+                let mut xyz = [x, y, layer, level];
+                for coord in &mut xyz[n..3] {
+                    if !matches!(coord, Undef) {
+                        return Err(bad());
+                    }
+                    *coord = zero;
+                }
+                let coords = self.vector(&xyz, false)?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, reads_status)?;
@@ -476,7 +480,7 @@ impl Body {
                     Handle { class: 1, index },
                     x,
                     y,
-                    Undef,
+                    z,
                     r,
                     g,
                     b,
@@ -484,11 +488,12 @@ impl Body {
                     Constant(15, false),
                 ],
             ) => {
-                let coords = self.vector(&[x, y], false)?;
+                let coords = self.texture_coords(self.texture(1, index)?, &[x, y, z], false)?;
                 let color = self.vector(&[r, g, b, a], name.ends_with("f32"))?;
                 self.emit(164, &[], |out| {
                     index.emit(out, 0x0021_e0f2);
-                    out.extend([0x0010_0046, coords, 0x0010_0e46, color]);
+                    out.extend(coords);
+                    out.extend([0x0010_0e46, color]);
                 })?;
                 return Ok(None);
             }
@@ -509,11 +514,15 @@ impl Body {
                 if !buffer && (mip.float(at)? || (class == 1 && mip.number(at)? != 0)) {
                     return Err(bad());
                 }
-                let mask = match (buffer, class) {
-                    (true, _) => 1,
-                    (false, 0) if self.sig.texture_arrays.contains(&index.id()) => 0b1111,
-                    (false, 0) => 0b1011,
-                    (false, _) => 0b0011,
+                let mask = if buffer {
+                    1
+                } else {
+                    let dimensions = match self.texture(class, index)? {
+                        TextureDimension::Cube => 3,
+                        TextureDimension::CubeArray => 7,
+                        d => d.coordinate_mask(),
+                    };
+                    dimensions | if class == 0 { 8 } else { 0 }
                 };
                 let dst = self.temp()?;
                 let opcode = if buffer { 121 } else { 61 | (2 << 11) };

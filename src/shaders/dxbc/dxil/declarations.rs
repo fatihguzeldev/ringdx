@@ -1,6 +1,6 @@
 use super::signature::{Signature, declare_register};
 use super::{Result, ShaderError, Value, metadata::Metadata};
-use crate::shaders::dxbc::{GeometryInput, TessellationDomain, container::Parts};
+use crate::shaders::dxbc::{GeometryInput, TessellationDomain, TextureDimension, container::Parts};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FeedbackMap {
@@ -31,8 +31,43 @@ pub(super) struct Signatures {
     pub input: Signature,
     pub output: Signature,
     pub feedback: std::collections::BTreeMap<u32, FeedbackMap>,
-    pub texture_arrays: std::collections::BTreeSet<u32>,
+    pub textures: std::collections::BTreeMap<(u32, u32), TextureDimension>,
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
+}
+
+impl Signatures {
+    // DXIL resource kinds and DXBC dimension tokens use different numbering.
+    // Preserve the declared shape by class and ID before relocating registers.
+    pub(super) fn declare_view(
+        &mut self,
+        class: u32,
+        id: u32,
+        kind: u32,
+        component: u32,
+        at: usize,
+    ) -> Result<u32> {
+        use TextureDimension::*;
+        let key = (class, id);
+        if self.typed_buffers.contains_key(&key) || self.textures.contains_key(&key) {
+            return Err(ShaderError::invalid(at, "duplicate DXIL view"));
+        }
+        let (dimension, token) = match kind {
+            1 => (D1, 2),
+            2 => (D2, 3),
+            4 => (D3, 5),
+            5 if class == 0 => (Cube, 6),
+            6 => (D1Array, 7),
+            7 => (D2Array, 8),
+            9 if class == 0 => (CubeArray, 10),
+            10 => {
+                self.typed_buffers.insert(key, component == 0x5555);
+                return Ok(1);
+            }
+            _ => return Err(ShaderError::unsupported(at, "DXIL view dimension")),
+        };
+        self.textures.insert(key, dimension);
+        Ok(token)
+    }
 }
 
 pub(super) fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
@@ -260,9 +295,8 @@ pub(super) fn declarations(
         })?;
         (input, output, patch)
     };
-    let mut texture_arrays = std::collections::BTreeSet::new();
+    let mut views = Signatures::default();
     let mut feedback = std::collections::BTreeMap::new();
-    let mut typed_buffers = std::collections::BTreeMap::new();
     if resources != 0 {
         let classes = md.node(resources)?;
         if classes.len() != 4 {
@@ -286,31 +320,34 @@ pub(super) fn declarations(
                         .ok_or_else(invalid)?
                 };
                 let (opcode, reg, param) = match (class, kind, extra) {
-                    (0, 7, [samples, component]) if md.number(*samples)? == 0 => {
-                        texture_arrays.insert(md.number(id)?);
-                        (
-                            88 | 8 << 11,
-                            0x7000,
-                            Some(texture_component(md, *component, at)?),
-                        )
-                    }
-                    (0, 2 | 10, [samples, component]) if md.number(*samples)? == 0 => (
-                        88 | (if kind == 10 { 1 } else { 3 }) << 11,
-                        0x7000,
-                        Some(texture_component(md, *component, at)?),
-                    ),
-                    (1, 2 | 10, [coherent, counter, rov, component])
-                        if [
-                            md.number(*coherent)?,
-                            md.number(*counter)?,
-                            md.number(*rov)?,
-                        ] == [0; 3] =>
-                    {
-                        (
-                            156 | (if kind == 10 { 1 } else { 3 }) << 11,
-                            0x1e000,
-                            Some(texture_component(md, *component, at)?),
-                        )
+                    (0 | 1, 1 | 2 | 4..=7 | 9 | 10, _) => {
+                        let layout = match (class, extra) {
+                            (0, [samples, layout]) if md.number(*samples)? == 0 => *layout,
+                            (1, [coherent, counter, rov, layout])
+                                if [
+                                    md.number(*coherent)?,
+                                    md.number(*counter)?,
+                                    md.number(*rov)?,
+                                ] == [0; 3] =>
+                            {
+                                *layout
+                            }
+                            _ => return Err(ShaderError::unsupported(at, "DXIL view flags")),
+                        };
+                        let component = texture_component(md, layout, at)?;
+                        let dimension = views.declare_view(
+                            class as u32,
+                            md.number(id)?,
+                            kind,
+                            component,
+                            at,
+                        )?;
+                        let (op, file) = if class == 0 {
+                            (88, 0x7000)
+                        } else {
+                            (156, 0x1e000)
+                        };
+                        (op | dimension << 11, file, Some(component))
                     }
                     (1, 17 | 18, [coherent, counter, rov, layout])
                         if version >= 5
@@ -369,9 +406,6 @@ pub(super) fn declarations(
                     _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),
                 };
                 let id = md.number(id)?;
-                if class < 2 && kind == 10 {
-                    typed_buffers.insert((class as u32, id), param == Some(0x5555));
-                }
                 let length = 6 + u32::from(param.is_some());
                 words.extend([opcode | length << 24, reg | 3 << 20, id, first, last]);
                 words.extend(param);
@@ -380,22 +414,16 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
-        mesh_resources: Vec::new(),
-        mesh: None,
-        mesh_workgroup: [0; 3],
-        payload_bytes: 0,
-        amplification: None,
         output_points,
         hull,
         stage,
-        texture_arrays,
         feedback,
         domain,
         width,
         patch,
-        typed_buffers,
         input,
         output,
         threads,
+        ..views
     })
 }

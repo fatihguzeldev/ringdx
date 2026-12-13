@@ -268,6 +268,7 @@ mod tests {
             fixture!("swizzle.cs"),
             fixture!("typed.cs"),
             fixture!("typed_dims.cs"),
+            fixture!("shapes.cs"),
             fixture!("typed_buffer.cs"),
             fixture!("dimensions.cs"),
         ] {

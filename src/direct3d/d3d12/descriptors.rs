@@ -62,17 +62,26 @@ impl Buffer {
 
 impl Bindings {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>, read: S) -> Result<()> {
+        self.validate_with_uavs(states, read, self)
+    }
+
+    pub(super) fn validate_with_uavs<'a>(
+        &'a self,
+        states: &mut GroupStates<'a>,
+        read: S,
+        uavs: &Self,
+    ) -> Result<()> {
         if self.heaps.iter().flatten().any(|heap| !heap.resident()) {
             return Err(Error::INVALID_CALL);
         }
         // Writable storage is exclusive across one dispatch, including disjoint
         // placed buffers backed by one WebGPU allocation.
-        for (slot, write) in self.writes.iter().enumerate() {
+        for (slot, write) in uavs.writes.iter().enumerate() {
             let Some(write) = write else { continue };
             if self
                 .reads
                 .iter()
-                .chain(&self.writes[..slot])
+                .chain(self.writes.iter().take(slot))
                 .flatten()
                 .any(|other| other.buffer.id() == write.buffer.id())
             {
@@ -80,7 +89,7 @@ impl Bindings {
             }
         }
         for array in &self.arrays {
-            array.validate(self, states, read)?;
+            array.validate(uavs, states, read)?;
         }
         for (&(register, slot), view) in &self.resources {
             let usage = match register {

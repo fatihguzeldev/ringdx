@@ -333,15 +333,18 @@ impl<'a> Graphics<'a> {
             depth.validate_depth(states, pipeline.output.as_deref())?;
         }
         if let Some(views) = self.views {
+            // The pixel table owns the UAV slots shared by all five stages.
+            let writes = views[1].as_deref().ok_or(Error::INVALID_ARGUMENT)?;
             for (i, view) in views.iter().enumerate() {
                 if let Some(view) = view {
-                    view.validate(
+                    view.validate_with_uavs(
                         states,
                         if i == 1 {
                             S::PIXEL_SHADER_RESOURCE
                         } else {
                             S::NON_PIXEL_SHADER_RESOURCE
                         },
+                        writes,
                     )?;
                 }
             }
@@ -423,6 +426,9 @@ impl<'a> Graphics<'a> {
         let stages = self
             .views
             .map_or([None; 5], |views| views.each_ref().map(Option::as_deref));
+        for stage in stages.into_iter().flatten() {
+            stage.gather_arrays(renderer)?;
+        }
         let [vertex, _, gs, hs, ds] = stages;
         let resources = |v: Option<&'a Bindings>| modern::TextureBindings {
             textures: v.map_or(&[][..], |v| v.textures.as_slice()),

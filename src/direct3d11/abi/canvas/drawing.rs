@@ -1,4 +1,4 @@
-use super::super::{Export, TextureStorage};
+use super::super::Export;
 use super::*;
 use crate::graphics::PixelFormat;
 use d2::{
@@ -8,6 +8,7 @@ use d2::{
 mod bitmap_brush;
 mod readback;
 mod state;
+mod surface;
 
 pub(in super::super) struct Target {
     text_params: Option<Rc<Canvas>>,
@@ -160,44 +161,6 @@ impl Canvas {
     }
 }
 impl Process {
-    fn surface_bitmap(
-        &self,
-        host: &impl Host,
-        surface: u64,
-        device: &Rc<Canvas>,
-        properties: [u32; 4],
-        options: Option<(u32, Option<d2::ColorContext>)>,
-    ) -> Result<Rc<Canvas>> {
-        let Object::Texture2D(texture) = self.get(host, surface, I::DxgiSurface)? else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
-        let [fmt, mode, x, y] = properties;
-        if fmt != 0 && format(fmt)? != texture.format() {
-            return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into());
-        }
-        let TextureStorage::BackBuffer(buffer) = texture.storage else {
-            return Err(Error::UNSUPPORTED);
-        };
-        let (options, color) = options.unwrap_or((
-            Bitmap::TARGET
-                | if buffer.shader_input() {
-                    0
-                } else {
-                    Bitmap::CANNOT_DRAW
-                },
-            None,
-        ));
-        if options & Bitmap::CANNOT_DRAW == 0 && !buffer.shader_input() {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let bitmap = device
-            .device()?
-            .from_surface(buffer, alpha(mode)?, dpi([x, y], [96.; 2]))?;
-        Ok(Rc::new(Canvas::Bitmap {
-            factory: device.factory()?.clone(),
-            bitmap: bitmap.with_properties(options, color)?,
-        }))
-    }
     fn create_compatible_target(
         &mut self,
         host: &mut impl Host,
@@ -245,7 +208,11 @@ impl Process {
         out: u64,
     ) -> Result<u64> {
         let context = if let Some(view) = &view {
-            device.device()?.create_render_target(view.bitmap()?)?
+            let bitmap = view.bitmap()?;
+            if bitmap.options() & Bitmap::TARGET == 0 {
+                return Err(d2::Error::INVALID_TARGET.into());
+            }
+            device.device()?.create_render_target(bitmap)?
         } else {
             device.device()?.create_device_context()
         };
@@ -308,10 +275,7 @@ impl Process {
             unreachable!()
         };
         let d3d = if surface.is_some() {
-            let Object::Texture2D(texture) = self.get(host, source, I::DxgiSurface)? else {
-                return Err(Error::INVALID_ARGUMENT);
-            };
-            texture.device()
+            self.bitmap_surface(host, source)?.texture().device()
         } else {
             let Object::Device(device) = self.get(host, source, I::DxgiDevice)? else {
                 return Err(Error::INVALID_ARGUMENT);
@@ -471,6 +435,7 @@ impl Process {
                 }
                 11 => self.color_output(host, a[0], factory, bitmap.color_context().cloned()),
                 12 => Ok(bitmap.options().into()),
+                13 => self.get_bitmap_surface(host, bitmap, a[0]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Stops { stops, .. } => gradient::stops_call(host, stops, slot, a),

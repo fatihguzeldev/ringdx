@@ -79,6 +79,7 @@ impl Factory {
 }
 
 mod resources;
+pub(crate) use resources::BitmapSurface;
 pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, RenderingPriority};
 mod color;
 pub use color::{ColorContext, ColorSpace};

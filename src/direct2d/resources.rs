@@ -163,13 +163,29 @@ impl Device {
         {
             return Err(Error::INVALID_TARGET);
         }
-        self.check_size(surface.extent())?;
-        validate(surface.image().format(), alpha, dpi)?;
+        self.import_surface(Box::new(surface), alpha, dpi)
+    }
+
+    pub(crate) fn import_surface(
+        &self,
+        surface: Box<dyn BitmapSurface>,
+        alpha: AlphaMode,
+        dpi: Point,
+    ) -> Result<Bitmap> {
+        if !self.0.device.same_device(surface.device()) {
+            return Err(Error::WRONG_RESOURCE_DOMAIN);
+        }
+        let image = surface.image();
+        if image.sample_count() != 1 {
+            return Err(Error::INVALID_TARGET);
+        }
+        self.check_size([image.width(), image.height()])?;
+        validate(image.format(), alpha, dpi)?;
         Ok(Bitmap(Rc::new(Storage {
             device: self.clone(),
             options: 0,
             color: None,
-            backing: Backing::Dxgi(surface),
+            backing: Backing::Surface(surface),
             alpha,
             dpi,
         })))
@@ -202,10 +218,25 @@ impl AlphaMode {
     }
 }
 
+/// Retain the native surface identity, including its device and subresource,
+/// independently of any guest interface pointer or individual bitmap view.
+pub(crate) trait BitmapSurface: std::any::Any {
+    fn device(&self) -> &dxgi::Device;
+    fn image(&self) -> &Image;
+}
+impl BitmapSurface for dxgi::BackBuffer {
+    fn device(&self) -> &dxgi::Device {
+        self.device()
+    }
+    fn image(&self) -> &Image {
+        self.image()
+    }
+}
+
 enum Backing {
     Image(Image),
     // Resolve the current storage every draw. Sequential swap chains can rotate it.
-    Dxgi(dxgi::BackBuffer),
+    Surface(Box<dyn BitmapSurface>),
 }
 struct Storage {
     device: Device,
@@ -280,13 +311,19 @@ impl Bitmap {
         let size = self.pixel_size();
         std::array::from_fn(|i| size[i] as f32 * 96. / self.dpi()[i])
     }
+    pub(crate) fn surface(&self) -> Option<&dyn std::any::Any> {
+        match &self.0.backing {
+            Backing::Surface(surface) => Some(surface.as_ref()),
+            Backing::Image(_) => None,
+        }
+    }
     pub fn storage_id(&self) -> u64 {
         self.image().id()
     }
     pub(super) fn image(&self) -> &Image {
         match &self.0.backing {
             Backing::Image(i) => i,
-            Backing::Dxgi(d) => d.image(),
+            Backing::Surface(d) => d.image(),
         }
     }
     pub(super) fn acquire(&self) -> Result<Writer> {

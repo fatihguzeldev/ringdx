@@ -1,19 +1,23 @@
 // Clear green, then resolve a red MSAA rectangle into its center. Reuse
 // the same descriptor slot before End to check the captured attachment.
 async fn verify_render_pass(renderer: &mut Renderer) -> Result<(), JsValue> {
-    for split in [false, true] {
-        render_pass_case(renderer, split).await?;
+    for (split, batch) in [(false, false), (true, false), (false, true)] {
+        render_pass_case(renderer, split, batch).await?;
     }
     Ok(())
 }
 
-async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), JsValue> {
+async fn render_pass_case(
+    renderer: &mut Renderer,
+    split: bool,
+    batch: bool,
+) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::Process;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], 1024);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(54)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
-    let (queue, result, completion) = record_pass(renderer, &mut p, &mut h, split).await?;
+    let (queue, result, completion) = record_pass(renderer, &mut p, &mut h, split, batch).await?;
     p.invoke(
         &mut h,
         renderer,
@@ -41,7 +45,7 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
     for y in 0..4 {
         for x in 0..4 {
             let center = (1..=2).contains(&x) && (1..=2).contains(&y);
-            let copied = !split && y == 0 && matches!(x, 0 | 3);
+            let copied = !split && y == 0 && (matches!(x, 0 | 3) || batch && x == 1);
             let expected = if copied || center != split {
                 [255, 0, 0, 255]
             } else {
@@ -66,6 +70,7 @@ async fn record_pass(
     p: &mut ringdx::direct3d11::abi::Process,
     h: &mut mapped_guest::Guest,
     split: bool,
+    batch: bool,
 ) -> Result<(u64, u64, Option<u64>), JsValue> {
     use ringdx::direct3d11::abi::Interface;
     let device = h.host.pointer(64).map_err(js)?;
@@ -94,7 +99,11 @@ async fn record_pass(
     }
     let queue = create!(CommandQueue12, 8, 128);
     let allocator = create!(CommandAllocator12, 9, 0);
-    let list = create!(GraphicsCommandList12_11, 12, 0, 0, allocator, 0);
+    let list = if batch {
+        create!(GraphicsCommandList12_12, 12, 0, 0, allocator, 0)
+    } else {
+        create!(GraphicsCommandList12_11, 12, 0, 0, allocator, 0)
+    };
     h.host.words(160, &[3]);
     h.host
         .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1]);
@@ -183,7 +192,7 @@ async fn record_pass(
         h.host.words(768, &[1, 1, 0, 2, 2, 1]);
         call!(list, 16, &[560, 0, 0, 0, 560, 768]);
         barrier!([0x200, 0x200, 0xc00, 0x800, 0, 7]);
-        record_buffer_self_copy(renderer, p, h, device, list, result).await?;
+        record_buffer_self_copy(renderer, p, h, device, list, result, batch).await?;
     }
     let completion = if split {
         None
@@ -207,6 +216,7 @@ async fn record_buffer_self_copy(
     device: u64,
     list: u64,
     result: u64,
+    batch: bool,
 ) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::Interface;
     macro_rules! call {
@@ -221,17 +231,39 @@ async fn record_buffer_self_copy(
     h.host.memory[80..96].copy_from_slice(&Interface::Resource12.iid());
     call!(device, 27, &[160, 0, 192, 0, 0, 80, 64]);
     let buffer = h.host.pointer(64).map_err(js)?;
-    h.host.memory[512..520].copy_from_slice(&buffer.to_le_bytes());
-    call!(list, 16, &[512, 0, 0, 0, 560, 0]);
+    if batch {
+        // Zero regions copies the full subresource and ignores the pointer.
+        h.host.words(800, &[2, 0, u32::MAX, u32::MAX]);
+        h.host.memory[816..824].copy_from_slice(&buffer.to_le_bytes());
+        h.host.memory.copy_within(560..568, 824);
+        h.host.words(832, &[0, 0, 0, 0, 28, 4, 4, 1, 256, 0]);
+        call!(list, 89, &[1, 800]);
+    } else {
+        h.host.memory[512..520].copy_from_slice(&buffer.to_le_bytes());
+        call!(list, 16, &[512, 0, 0, 0, 560, 0]);
+    }
     h.host.words(680, &[2, 1, 704, 0]);
     h.host.words(704, &[0x200, 0x200, 0x400, 0xc00]);
     h.host.memory[720..728].copy_from_slice(&buffer.to_le_bytes());
     h.host.words(728, &[0, 0, 1024, 0]);
     call!(list, 80, &[1, 680]);
-    call!(list, 15, &[buffer, 12, buffer, 0, 4]);
+    if batch {
+        // Both disjoint writes sample the red corner. Replace the texture
+        // descriptor with their pointer and UINT64 offset arrays.
+        h.host.memory[800..816].copy_from_slice(bytemuck::cast_slice(&[buffer, buffer]));
+        h.host.words(816, &[4, 0, 12, 0, 0, 0, 0, 0, 4, 0, 4, 0]);
+        call!(list, 88, &[2, 800, 816, 800, 832, 848]);
+    } else {
+        call!(list, 15, &[buffer, 12, buffer, 0, 4]);
+    }
     h.host.words(712, &[0xc00, 0x800]);
     call!(list, 80, &[1, 680]);
-    call!(list, 15, &[result, 0, buffer, 0, 1024]);
+    if batch {
+        h.host.memory[816..824].copy_from_slice(&result.to_le_bytes());
+        call!(list, 90, &[1, 816, 800]);
+    } else {
+        call!(list, 15, &[result, 0, buffer, 0, 1024]);
+    }
     Ok(())
 }
 

@@ -368,8 +368,7 @@ impl TypedFormat {
         }
     }
 
-    /// Canonical sampler format and present channels. Only the channel
-    /// count may vary across a family, so border ranges and filtering agree.
+    /// Canonical format for sampler borders and present channels.
     pub(crate) const fn sampling_layout(self) -> (Self, u8) {
         use TypedFormat::*;
         match self {
@@ -400,7 +399,9 @@ impl TypedFormat {
             R32Sint => (Rgba32Sint, 1),
             Rg32Sint => (Rgba32Sint, 3),
             Rgb32Sint => (Rgba32Sint, 7),
-            Rg11B10Float | Rgb9E5Float | Bgr565Unorm | Bgrx8Unorm => (self, 7),
+            Bgr565Unorm | Bgrx8Unorm => (Rgba8Unorm, 7),
+            Rgb10A2Unorm | Bgra5551Unorm | Bgra4444Unorm | Bgra8Unorm => (Rgba8Unorm, 15),
+            Rg11B10Float | Rgb9E5Float => (self, 7),
             _ => (self, 15),
         }
     }

@@ -19,12 +19,16 @@ impl Renderer for Gpu {
         &self,
         format: PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
+        let volume = matches!(
+            format,
+            PixelFormat::Abgr8888 | PixelFormat::Typed(TypedFormat::Rgb10A2Unorm)
+        );
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
-            texture_3d: format == PixelFormat::Abgr8888,
+            texture_3d: volume,
             texture_2d: format.rgba8_target()
                 || matches!(format, PixelFormat::Compressed(_) | PixelFormat::Typed(_)),
-            mip: format == PixelFormat::Abgr8888,
+            mip: volume,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
         }
@@ -866,7 +870,7 @@ fn check_indexed_volumes(device: &Device, heap: &Heap, table: &ShaderTable) {
             .iter()
             .all(|&b| b == 0)
     );
-    let images = [2, 3].map(|layers| {
+    let images = [(2, 28), (3, 24)].map(|(layers, format)| {
         device
             .create_texture_layout(
                 Layout {
@@ -875,10 +879,10 @@ fn check_indexed_volumes(device: &Device, heap: &Heap, table: &ShaderTable) {
                     height: 1,
                     layers,
                     mips: 2,
-                    format: 28,
+                    format,
                 },
                 1,
-                1,
+                0,
                 ResourceState::COMMON,
             )
             .unwrap()

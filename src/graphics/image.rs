@@ -221,6 +221,9 @@ impl PixelFormat {
             }
             Self::Compressed(CompressedFormat::Bc4Snorm) => (Self::Typed(Rgba8Snorm), 1),
             Self::Compressed(CompressedFormat::Bc5Snorm) => (Self::Typed(Rgba8Snorm), 3),
+            Self::Compressed(CompressedFormat::Bc6hSf16) => {
+                (Self::Typed(TypedFormat::Rgba16Float), 7)
+            }
             _ => self
                 .unorm8_channels()
                 .map_or((self, 0xf), |channels| (Self::Abgr8888, channels)),
@@ -1128,6 +1131,31 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_packed_colors_share_only_matching_border_ranges() {
+        use CompressedFormat::{Bc6hSf16, Bc6hUf16};
+        use PixelFormat::{Abgr8888, Compressed, Typed};
+        use TypedFormat::*;
+        for (format, channels) in [
+            (Rgb10A2Unorm, 15),
+            (Bgr565Unorm, 7),
+            (Bgra5551Unorm, 15),
+            (Bgra4444Unorm, 15),
+            (Bgra8Unorm, 15),
+            (Bgrx8Unorm, 7),
+        ] {
+            assert_eq!(Typed(format).indexed_sampling(), (Abgr8888, channels));
+        }
+        for format in [Rgb10A2Uint, Rgb10A2XrBias, Rg11B10Float, Rgb9E5Float] {
+            assert!(!Typed(format).shares_indexed_sampling(Abgr8888));
+        }
+        assert_eq!(
+            Compressed(Bc6hSf16).indexed_sampling(),
+            (Typed(Rgba16Float), 7)
+        );
+        assert!(!Compressed(Bc6hUf16).shares_indexed_sampling(Typed(Rgba16Float)));
+    }
 
     #[test]
     fn indexed_typed_families_preserve_sampler_ranges() {

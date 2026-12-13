@@ -45,6 +45,38 @@ fn usage(device: &Device) -> u64 {
 }
 
 #[test]
+fn sparse_input_views_gather_the_bound_range_even_when_it_reaches_the_end() {
+    let (mut gpu, device, allocator) = setup();
+    let target = device
+        .create_render_target(8, 8, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_reserved_buffer(PAGE, S::COMMON, false)
+        .unwrap();
+    let indices = device
+        .create_reserved_buffer(PAGE, S::COMMON, false)
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&vertices, PAGE - 48, 16);
+    list.set_index_buffer(&indices, PAGE - 6, IndexWidth::U16);
+    list.draw_indexed_instanced(0..3, 0..1, 0);
+    list.close().unwrap();
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.draws, [(true, 0, 0, 0)]);
+    assert_eq!(gpu.copies.len(), 2);
+    for (buffer, size) in [(&vertices, 48), (&indices, 6)] {
+        assert!(gpu.copies.iter().any(|&(src, from, dst, to, n)| {
+            src == buffer.memory().id() && src != dst && (from, to, n) == (PAGE - size, 0, size)
+        }));
+    }
+}
+
+#[test]
 fn queued_mappings_pin_heaps_only_through_the_last_page_and_copy_overlaps_atomically() {
     let (mut gpu, device, _) = setup();
     let queue = device.create_command_queue(QueueType::Copy, 0, 0).unwrap();

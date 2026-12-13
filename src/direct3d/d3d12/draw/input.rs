@@ -1,5 +1,5 @@
-//! Retain IA views independently of their GPU virtual addresses. Only bounded
-//! subranges need an isolated tail for the renderer's out-of-bounds reads.
+//! Retain IA views independently of their GPU virtual addresses. Gather sparse
+//! pages at execution and isolate bounded tails for out-of-bounds reads.
 use super::*;
 
 pub(in crate::direct3d::d3d12) struct View {
@@ -11,7 +11,7 @@ pub(in crate::direct3d::d3d12) struct View {
 impl View {
     fn resolve(&self, gpu: &mut impl Renderer) -> Result<(BufferData, u32)> {
         let memory = self.buffer.memory();
-        if self.start + self.size == memory.size() {
+        if self.start + self.size == memory.size() && memory.tiled_resource().is_none() {
             return Ok((BufferData::Device(memory.clone()), self.start));
         }
         let view = BufferMemory::zeroed(self.size);

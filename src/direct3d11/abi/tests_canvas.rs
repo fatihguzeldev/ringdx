@@ -3438,6 +3438,9 @@ mod paint;
 #[path = "tests_canvas_face.rs"]
 mod face;
 
+#[path = "tests_canvas_glyphs.rs"]
+mod glyphs;
+
 #[path = "tests_canvas_metafile.rs"]
 pub(super) mod metafile;
 

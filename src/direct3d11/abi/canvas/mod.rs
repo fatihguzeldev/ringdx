@@ -230,6 +230,7 @@ impl Canvas {
             Self::RemoteFile(_, record) | Self::RemoteStream(record) => super::weak_native(record),
             Self::Memory(loader) => super::weak_native(loader),
             Self::File(f) | Self::Loader(f) => f.weak_native(),
+            Self::Commands { list, .. } => super::weak_native(list),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Stops { stops, .. } => stops.weak_native(),
             Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
@@ -271,6 +272,7 @@ impl Canvas {
             Self::Properties { .. } => I::D2dProperties,
             Self::Effect { .. } => I::D2dEffect,
             Self::Output { .. } => I::D2dImage,
+            Self::Bitmap { bitmap, .. } if bitmap.is_glyph_image() => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
             Self::Stops { .. } => I::D2dGradientStopCollection1,
             Self::Brush { brush, .. } if brush.linear_gradient().is_some() => {
@@ -521,7 +523,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 | 27..=29 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27..=30 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),

@@ -182,8 +182,35 @@ impl Interface {
             Self::D2dGeometrySink => {
                 const { &[v(2).with_wide_argument(1), v(2), v(2), v(3), v(2)] }
             }
-            Self::D2dFactory2 | Self::D2dFactory3 | Self::D2dFactory4 | Self::D2dDevice3 => {
-                const { &[h(3)] }
+            Self::D2dFactory2
+            | Self::D2dFactory3
+            | Self::D2dFactory4
+            | Self::D2dFactory5
+            | Self::D2dDevice3 => const { &[h(3)] },
+            Self::D2dDevice4 => {
+                const {
+                    &[
+                        h(3),
+                        v(2).with_wide_argument(1),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                    ]
+                }
+            }
+            Self::D2dSvgGlyphStyle => {
+                const { &[h(2), v(2), with_float(with_float(h(6), 2), 5), u(1), v(6)] }
+            }
+            Self::D2dDeviceContext4 => {
+                const {
+                    &[
+                        h(2),                       // 108 CreateSvgGlyphStyle
+                        v(10),                      // 109 DrawText
+                        v(7).with_wide_argument(1), // 110 DrawTextLayout
+                        v(6).with_wide_argument(2), // 111 DrawColorBitmapGlyphRun
+                        v(7).with_wide_argument(1), // 112 DrawSvgGlyphRun
+                        with_float(with_float(with_float(h(12).with_wide_argument(2), 4), 8), 9), // 113 GetColorBitmapGlyphImage
+                        with_float(h(12).with_wide_argument(1), 3), // 114 GetSvgGlyphImage
+                    ]
+                }
             }
             Self::D2dDeviceContext3 => const { &[h(2), v(7)] },
             Self::D2dSpriteBatch => const { &[h(10), h(11), h(7), u(1), v(1)] },

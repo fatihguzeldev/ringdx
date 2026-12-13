@@ -1,0 +1,117 @@
+use super::*;
+use crate::directwrite as dw;
+
+// Keep the new IIDs private while the remaining SVG entry points are in progress.
+fn drawing(
+    h: &mut Guest,
+    p: &mut Process,
+    gpu: &mut OverlayBackend,
+    address: u64,
+    slot: u32,
+    args: &[u64],
+) -> Result<u64> {
+    let reference = h.interface(address)?;
+    let Object::Canvas(value) = p.object(reference)?.clone() else {
+        panic!()
+    };
+    let interface = if reference.interface().derives(Interface::D2dDevice) {
+        Interface::D2dDevice4
+    } else {
+        Interface::D2dDeviceContext4
+    };
+    let args = memory::Arguments::new(args);
+    args.count(interface.signature(slot).unwrap().args as usize - 1)?;
+    p.drawing_call(h, gpu, &value, slot, args)
+}
+
+#[test]
+fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let matrix = h.base + 96;
+        let n = memory::pointer_bytes(&h);
+        let face = dw::FontFace::from_bytes(font_test_data::NOTO_HANDWRITING_SBIX, 0).unwrap();
+        let glyph = face
+            .glyph_image(7, 109, dw::GlyphImageFormat::Png as u32)
+            .unwrap();
+        let baseline = 1.5 - glyph.offset[1];
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace4,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let em = 109f32.to_bits() as u64;
+        let dpi = 96f32.to_bits() as u64;
+        let point = u64::from((-2f32).to_bits()) | (u64::from(baseline.to_bits()) << 32);
+        let world = h.store(
+            160,
+            [2f32, 0., 0., 1., 3., 1.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        let ids = h.store(192, &7u16.to_le_bytes());
+        let mut header = face.to_le_bytes()[..n].to_vec();
+        header.extend(109f32.to_le_bytes());
+        header.extend(1u32.to_le_bytes());
+        header.extend(&ids.to_le_bytes()[..n]);
+        header.resize(4 * n + 16, 0);
+        let run = h.store(224, &header);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! modern {
+            ($o:expr,$s:expr,$a:expr) => {
+                drawing(&mut h, &mut p, &mut gpu, $o, $s, $a)
+            };
+        }
+        call!(ctx, 73, &[out]).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        modern!(device, 17, &[1u64 << 34]).unwrap();
+        assert_eq!(modern!(device, 18, &[]), Ok(1u64 << 34));
+        let get = |fmt, output| [fmt, point, face, em, 7, 0, world, dpi, dpi, matrix, output];
+        assert!(modern!(ctx, 113, &get(16, matrix + 4)).is_err());
+        assert_eq!(
+            modern!(ctx, 113, &get(48, out)),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            modern!(ctx, 113, &get(32, out)),
+            Err(dw::Error::NO_COLOR.into())
+        );
+        assert_eq!(memory::read::<24>(&h, matrix).unwrap(), [0; 24]);
+        modern!(ctx, 113, &get(16, out)).unwrap();
+        let image = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(image).unwrap().interface(), Interface::D2dImage);
+        assert_eq!(
+            memory::read::<24>(&h, matrix).unwrap(),
+            [2f32, 0., 0., 1., 7., 2.5]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        modern!(ctx, 113, &get(16, out)).unwrap();
+        assert_eq!(
+            h.interface(image).unwrap().id,
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id
+        );
+        call!(image, 2, &[]).unwrap();
+        let iid = h.store(288, &Interface::D2dBitmap.iid());
+        assert_eq!(call!(image, 0, &[iid, out]), Err(NO_INTERFACE));
+        modern!(device, 17, &[0]).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
+        modern!(ctx, 111, &[16, point, run, 0, 1]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[1].bounds[..2], [2., 1.5]);
+        call!(ctx, 48, &[]).unwrap();
+        modern!(ctx, 111, &[8, point, run, 0, 1]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
+    }
+}

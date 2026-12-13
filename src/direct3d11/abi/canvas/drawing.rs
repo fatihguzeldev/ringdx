@@ -6,6 +6,7 @@ use d2::{
 };
 
 mod bitmap_brush;
+mod glyphs;
 mod gradient_mesh;
 mod image_source;
 mod ink;
@@ -391,7 +392,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15) => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15 | 16) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -413,6 +414,11 @@ impl Process {
                 a,
             ),
             Canvas::DrawingDevice { device, d3d, .. } => match slot {
+                17 => {
+                    device.set_maximum_color_glyph_cache_memory(a[0]);
+                    Ok(0)
+                }
+                18 => Ok(device.maximum_color_glyph_cache_memory()),
                 6 => {
                     device.set_maximum_texture_memory(a[0]);
                     Ok(0)
@@ -1158,6 +1164,8 @@ impl Process {
                     },
                 );
             }
+            111 => return self.draw_bitmap_run(host, ctx, a),
+            113 => return self.glyph_image(host, target, a),
             107 => return self.draw_sprites(host, ctx, a),
             100 => return self.dxgi_image_source(host, target, a),
             105 => return self.transformed_image_source(host, target, a),

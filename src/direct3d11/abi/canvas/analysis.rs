@@ -94,7 +94,11 @@ fn placements(host: &impl Host, a: Arguments<'_>, gdi: bool) -> Result<dw::Measu
 }
 
 impl Process {
-    fn font_face(&self, host: &impl Host, address: u64) -> Result<(dw::FontFace, InterfaceRef)> {
+    pub(super) fn font_face(
+        &self,
+        host: &impl Host,
+        address: u64,
+    ) -> Result<(dw::FontFace, InterfaceRef)> {
         let (Object::Canvas(object), reference) =
             self.get_with_reference(host, address, I::WriteFontFace)?
         else {

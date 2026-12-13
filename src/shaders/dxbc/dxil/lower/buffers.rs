@@ -3,32 +3,56 @@
 use super::{Body, Result, Value, invalid};
 
 impl Body {
-    pub(super) fn buffer_data(
+    pub(super) fn buffer_store(
         &mut self,
-        words: &mut Vec<u32>,
-        lanes: &[Value; 4],
+        index: super::HandleIndex,
+        [address, byte]: [Value; 2],
+        lanes: [Value; 4],
         mask: u32,
         float: bool,
     ) -> Result<()> {
+        let at = self.at;
         let n = match mask {
             1 => 1,
             3 => 2,
             7 => 3,
             15 => 4,
-            _ => return Err(invalid(self.at)),
+            _ => return Err(invalid(at)),
         };
-        if lanes[n..].iter().any(|v| !matches!(v, Value::Undef)) {
-            return Err(invalid(self.at));
+        if address.float(at)? || lanes[n..].iter().any(|v| !matches!(v, Value::Undef)) {
+            return Err(invalid(at));
         }
-        if n == 1 {
-            if lanes[0].float(self.at)? != float {
-                return Err(invalid(self.at));
+        for v in &lanes[..n] {
+            if v.float(at)? != float {
+                return Err(invalid(at));
             }
-            return lanes[0].source(words, self.at);
         }
-        let index = self.vector(&lanes[..n], float)?;
-        words.extend([0x0010_0e46, index]);
-        Ok(())
+        let op = match byte {
+            Value::Undef => 166,
+            _ if !byte.float(at)? => 168,
+            _ => return Err(invalid(at)),
+        };
+        // A store from one load can swizzle its original register directly.
+        let vector = match n {
+            1 => None,
+            _ => Some(match swizzle(&lanes[..n]) {
+                Some(src) => src,
+                None => [0x0010_0e46, self.vector(&lanes[..n], float)?],
+            }),
+        };
+        self.packet(op, |words| {
+            index.emit(words, 0x0021_e002 | mask << 4);
+            address.source(words, at)?;
+            if op == 168 {
+                byte.source(words, at)?;
+            }
+            if let Some(src) = vector {
+                words.extend(src);
+            } else {
+                lanes[0].source(words, at)?;
+            }
+            Ok(())
+        })
     }
 
     // Patching after the control-flow pass also sees extractions made in a
@@ -53,4 +77,27 @@ impl Body {
         }
         Ok(())
     }
+}
+
+fn swizzle(values: &[Value]) -> Option<[u32; 2]> {
+    let Value::Scalar { file: 0, index, .. } = values[0] else {
+        return None;
+    };
+    let mut src = 0x0010_0006;
+    for (i, &v) in values.iter().enumerate() {
+        let Value::Scalar {
+            file: 0,
+            index: other,
+            lane,
+            ..
+        } = v
+        else {
+            return None;
+        };
+        if index != other {
+            return None;
+        }
+        src |= lane << (4 + 2 * i);
+    }
+    Some([src, index])
 }

@@ -60,12 +60,20 @@ impl Body {
         args: &[Value],
         operands: impl FnOnce(&mut Vec<u32>),
     ) -> Result<()> {
+        let at = self.at;
+        self.packet(op, |code| {
+            operands(code);
+            for arg in args {
+                arg.source(code, at)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn packet(&mut self, op: u32, write: impl FnOnce(&mut Vec<u32>) -> Result<()>) -> Result<()> {
         let pos = self.code.len();
         self.code.push(op);
-        operands(&mut self.code);
-        for arg in args {
-            arg.source(&mut self.code, self.at)?
-        }
+        write(&mut self.code)?;
         let count = (self.code.len() - pos) as u32;
         self.code[pos] |= count << 24;
         Ok(())
@@ -371,22 +379,13 @@ impl Body {
                     Constant(mask, false),
                 ],
             ) => {
-                if address.float(at)? || !matches!(mask, 1 | 3 | 7 | 15) {
-                    return Err(bad());
-                }
-                let mut operands = Vec::with_capacity(12);
-                index.emit(&mut operands, 0x0021_e002 | mask << 4);
-                address.source(&mut operands, at)?;
-                let op = match byte {
-                    Undef => 166,
-                    _ if !byte.float(at)? => {
-                        byte.source(&mut operands, at)?;
-                        168
-                    }
-                    _ => return Err(bad()),
-                };
-                self.buffer_data(&mut operands, &[x, y, z, w], mask, name.ends_with("f32"))?;
-                self.instruction(op, &operands, &[])?;
+                self.buffer_store(
+                    index,
+                    [address, byte],
+                    [x, y, z, w],
+                    mask,
+                    name.ends_with("f32"),
+                )?;
                 return Ok(None);
             }
             (78 | 79, _, [Handle { class: 1, index }, rest @ ..]) => {
@@ -578,11 +577,11 @@ impl Body {
                         float: false,
                     }));
                 }
-                if let Some(mask) = self.buffer_masks.get_mut(index as usize) {
-                    *mask |= 1 << lane;
-                }
                 if lane >= u64::from(lanes) {
                     return Err(ShaderError::unsupported(at, "DXIL buffer load component"));
+                }
+                if let Some(mask) = self.buffer_masks.get_mut(index as usize) {
+                    *mask |= 1 << lane;
                 }
                 Ok(Some(Value::Scalar {
                     file: 0,

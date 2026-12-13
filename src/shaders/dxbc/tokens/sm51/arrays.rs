@@ -81,13 +81,35 @@ impl Selector<'_> {
         mask: u32,
         query: bool,
     ) -> Result<(), ShaderError> {
+        let token = self.operand[0];
+        if !(token & 15 == 6 || query && token & 15 == 10) {
+            return Err(ShaderError::unsupported(
+                self.at,
+                "SM5.1 descriptor selector",
+            ));
+        }
+        let selected = self.index(op, self.temps + 1)?;
+        op(
+            167,
+            &[
+                &[WRITE | mask, self.temps],
+                &selected,
+                &[IMM, 0, 0x0010_7e46, self.slot],
+            ],
+        );
+        Ok(())
+    }
+
+    pub(super) fn index(
+        &self,
+        op: &mut impl FnMut(u32, &[&[u32]]),
+        index: u32,
+    ) -> Result<[u32; 2], ShaderError> {
         let invalid = || ShaderError::invalid(self.at, "invalid SM5.1 descriptor selector");
         let unsupported = || ShaderError::unsupported(self.at, "SM5.1 descriptor selector");
         let token = self.operand[0];
         let first = extended_end(self.operand, 0).ok_or_else(invalid)?;
-        if !(token & 15 == 6 || query && token & 15 == 10)
-            || !matches!(&self.operand[1..first], [] | [1 | 0x20001])
-        {
+        if !matches!(&self.operand[1..first], [] | [1 | 0x20001]) {
             return Err(unsupported());
         }
         let (base, relative) = match ((token >> 25) & 7, &self.operand[first + 1..]) {
@@ -96,8 +118,6 @@ impl Selector<'_> {
             (3, [base, v @ ..]) => (*base, v),
             _ => return Err(invalid()),
         };
-        let meta = self.temps;
-        let index = meta + 1;
 
         // The dynamic selector is absolute. A wrapped or too-large index
         // reads (0,0) through the ordinary structured-buffer bounds check.
@@ -108,15 +128,7 @@ impl Selector<'_> {
             op(30, &[&[WRITE | 0x10, index], relative, &delta]);
             [X, index]
         };
-        op(
-            167,
-            &[
-                &[WRITE | mask, meta],
-                &selected,
-                &[IMM, 0, 0x0010_7e46, self.slot],
-            ],
-        );
-        Ok(())
+        Ok(selected)
     }
 }
 

@@ -446,7 +446,9 @@ mod tests {
             .iter()
             .map(|r| (r.file, r.register, r.space))
             .collect::<Vec<_>>();
-        assert_eq!(locations, [(Srv, 3, 2), (Sampler, 0, 0)]);
+        assert_eq!(locations, [(Srv, 3, 2), (Uav, 5, 2), (Sampler, 0, 0)]);
+        assert_eq!(mesh.compute.storage_textures().len(), 1);
+        assert_eq!(mesh.compute.storage_textures()[0].slot, 3);
         validate(mesh.compute.source());
     }
 

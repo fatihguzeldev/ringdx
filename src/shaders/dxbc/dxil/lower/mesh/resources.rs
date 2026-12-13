@@ -110,16 +110,26 @@ pub(super) fn declare(
                 (File::Srv, 11 | 12, [samples, layout]) if md.number(*samples)? == 0 => {
                     buffer(md, words, slot, false, kind, *layout, at)?
                 }
-                (File::Uav, 11 | 12, [coherent, counter, rov, layout])
+                (File::Uav, 2 | 11 | 12, [coherent, counter, rov, layout])
                     if [
                         md.number(*coherent)?,
                         md.number(*counter)?,
                         md.number(*rov)?,
                     ] == [0; 3] =>
                 {
-                    buffer(md, words, slot, true, kind, *layout, at)?
+                    if kind == 2 {
+                        words.extend([
+                            0x0400_009c | 3 << 11,
+                            0x0011_e000,
+                            slot,
+                            texture_component(md, *layout, at)?,
+                        ]);
+                        0
+                    } else {
+                        buffer(md, words, slot, true, kind, *layout, at)?
+                    }
                 }
-                _ => return Err(ShaderError::unsupported(at, "mesh buffer type")),
+                _ => return Err(ShaderError::unsupported(at, "mesh resource type")),
             };
             result.push(MeshResource {
                 file,

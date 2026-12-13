@@ -17,7 +17,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
-    const RESULT_BYTES: u32 = 11264 + 32;
+    const RESULT_BYTES: u32 = 11776 + 12;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
@@ -55,18 +55,18 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     // select independent values, including after changing the pipeline.
     #[rustfmt::skip]
     let signature=[
-        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,288,1,36,
-        u32::from_le_bytes(*b"RTS0"), 244, 1,7,24,1,192,0,
+        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,308,1,36,
+        u32::from_le_bytes(*b"RTS0"), 264, 1,7,24,1,212,0,
         1,7,108, 3,7,120, 4,7,128,
         1,6,136, 3,6,148, 4,5,156, 0,7,164,
         5,2,4, 0,3, 0,0,
         5,2,4, 0,3, 0,0,
-        // Mesh t3 space2 in a descriptor table and static s0.
-        1,172, 0,1,3,2,0,
+        // Mesh t3 and u5 in space2 share a table. Static sampler s0.
+        2,172, 0,1,3,2,0, 1,1,5,2,1,
         0,3,3,3,0,1,1,0,0,0,0,0,7,
     ];
     h.host.words(128, &signature);
-    let root = create!(RootSignature12, 16, 0, 128, 288);
+    let root = create!(RootSignature12, 16, 0, 128, 308);
     let ms = h.map_shader(MESH);
     let ps = h.map_shader(PIXEL);
     h.host.memory[96..176].copy_from_slice(bytemuck::cast_slice(&[
@@ -152,7 +152,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.memory[328..336].copy_from_slice(&source.to_le_bytes());
     h.host.words(336, &[u32::MAX, 4, 0x40]);
     call!(list, 26, &[1, 320]);
-    h.host.words(704, &[0, 1, 1, 0]);
+    h.host.words(704, &[0, 2, 1, 0]);
     let images = create!(DescriptorHeap12, 14, 704);
     call!(images, 9, &[64]);
     let cpu = h.host.pointer(64).map_err(js)?;
@@ -163,6 +163,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     call!(list, 28, &[1, 704]);
     let color = create!(Resource12, 27, 160, 0, 192, 4, 0);
     call!(dev, 20, &[color, 0, rtv]);
+    h.host.words(240, &[4]);
+    let target = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    let step = call!(dev, 15, &[0]);
+    call!(dev, 19, &[target, 0, 0, cpu + step]);
     h.host.words(160, &[3]);
     h.host.words(
         192,
@@ -291,6 +295,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(336, &[u32::MAX, 0x800, 4]);
         call!(list, 26, &[1, 320]);
     }
+    // The three mesh threads write one texel each, independently of the PS.
+    h.host.memory[328..336].copy_from_slice(&target.to_le_bytes());
+    h.host.words(336, &[u32::MAX, 8, 0x800]);
+    call!(list, 26, &[1, 320]);
+    h.host.memory[400..408].copy_from_slice(&target.to_le_bytes());
+    h.host.words(360, &[1, 0, 11776, 0, 28, 3, 1, 1, 256]);
+    h.host.words(448, &[0, 0, 0, 3, 1, 1]);
+    call!(list, 16, &[352, 0, 0, 0, 400, 448]);
     h.host.memory[328..336].copy_from_slice(&counters.to_le_bytes());
     h.host.words(336, &[u32::MAX, 8, 0x800]);
     call!(list, 26, &[1, 320]);
@@ -346,6 +358,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     }
     if h.bytes()[688..700] != bytemuck::cast_slice::<u32, u8>(&[0, 1, 2])[..] {
         return Err(js(format!("mesh UAV words {:?}", &h.bytes()[688..700])));
+    }
+    if h.bytes()[11776..11788] != [[0, 255, 255, 255]; 3].as_flattened()[..] {
+        return Err(js(format!(
+            "mesh texture UAV {:?}",
+            &h.bytes()[11776..11788]
+        )));
     }
     let black = [0u8, 0, 0, 255];
     for (offset, left, right) in [

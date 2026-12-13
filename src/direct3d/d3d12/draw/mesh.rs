@@ -117,7 +117,7 @@ impl<'a> Graphics<'a> {
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let shape = pipeline.shape(renderer, Some(groups))?;
         let capacity = shape.groups;
-        let mut window = Window::new(mesh, shape, self.views);
+        let mut window = Window::new(mesh, shape, self.views)?;
         for first in (0..n).step_by(capacity as usize) {
             let live = capacity.min(n - first);
             let params = BufferMemory::new(

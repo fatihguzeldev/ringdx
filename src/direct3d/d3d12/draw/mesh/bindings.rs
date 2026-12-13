@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Slots<'a> {
+    storage: Vec<Option<modern::StorageTexture<'a>>>,
     textures: &'a [Option<modern::TextureView>],
     samplers: &'a [Option<modern::SamplerBinding>],
     constants: Vec<Option<BufferMemory>>,
@@ -12,17 +13,18 @@ pub(super) struct Slots<'a> {
 }
 
 impl<'a> Slots<'a> {
-    pub(super) fn new(views: Option<&'a Bindings>) -> Self {
+    pub(super) fn new(views: Option<&'a Bindings>, shader: &dxbc::ComputeShader) -> Result<Self> {
         let Some(views) = views else {
-            return Self::default();
+            return Ok(Self::default());
         };
-        Self {
+        Ok(Self {
+            storage: views.storage_textures(shader.storage_textures())?,
             textures: &views.textures,
             samplers: &views.samplers,
             constants: views.constants.clone(),
             reads: views.reads.clone(),
             writes: views.writes.clone(),
-        }
+        })
     }
 }
 
@@ -62,7 +64,7 @@ pub(super) fn dispatch<const I: usize, const O: usize>(
         constants: with_prefix(&mut guest.constants, &mut [Some(constants.clone())]),
         shader_resources: with_prefix(&mut guest.reads, &mut reads.map(view)),
         unordered_access: with_prefix(&mut guest.writes, &mut writes.map(view)),
-        storage_textures: &[],
+        storage_textures: &guest.storage,
         textures: guest.textures,
         samplers: guest.samplers,
     })?;

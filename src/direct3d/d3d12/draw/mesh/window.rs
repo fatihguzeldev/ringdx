@@ -67,23 +67,31 @@ pub(super) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    pub(super) fn new(mesh: &'a Producer, shape: Shape, views: Option<&'a StageViews>) -> Self {
-        let parents = mesh.parent.as_ref().map(|program| Parents {
-            program,
-            slots: Slots::new(views.and_then(|v| v[5].as_deref())),
-            payload: BufferMemory::zeroed(program.stride * shape.groups),
-            ids: BufferMemory::zeroed(16 * shape.children.max(1)),
-            arguments: BufferMemory::zeroed(16),
-        });
+    pub(super) fn new(
+        mesh: &'a Producer,
+        shape: Shape,
+        views: Option<&'a StageViews>,
+    ) -> Result<Self> {
+        let parents = if let Some(program) = &mesh.parent {
+            Some(Parents {
+                program,
+                slots: Slots::new(views.and_then(|v| v[5].as_deref()), &program.compute)?,
+                payload: BufferMemory::zeroed(program.stride * shape.groups),
+                ids: BufferMemory::zeroed(16 * shape.children.max(1)),
+                arguments: BufferMemory::zeroed(16),
+            })
+        } else {
+            None
+        };
         let output = Output::new(mesh, shape.children.max(1));
-        Self {
+        Ok(Self {
             mesh,
-            slots: Slots::new(views.and_then(|v| v[6].as_deref())),
+            slots: Slots::new(views.and_then(|v| v[6].as_deref()), &mesh.shader)?,
             shape,
             parents,
             output,
             reused: false,
-        }
+        })
     }
 
     pub(super) fn encode(

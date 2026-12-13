@@ -47,7 +47,7 @@ impl<'a> Graphics<'a> {
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let shape = pipeline.indirect_shape(renderer)?;
         let capacity = shape.groups;
-        let mut scratch = Window::new(mesh, shape, self.views);
+        let mut scratch = Window::new(mesh, shape, self.views)?;
         let params = BufferMemory::zeroed(RECORD_BYTES);
         let implicit = BufferMemory::new(cmd.max.to_le_bytes().into());
         let stream = cmd.counted().unwrap_or_else(|| cmd.span(&implicit, 0));

@@ -142,6 +142,7 @@ mod tests {
             fixture!("wave.cs"),
             fixture!("predicate.cs"),
             fixture!("partial.cs"),
+            fixture!("rejoin.cs"),
             fixture!("atomic.cs"),
             fixture!("vector.cs"),
             fixture!("pairs.cs"),

@@ -1,4 +1,4 @@
-//! A straight-line compute entry executes with the whole group active.
+//! Group-wide exchanges require all lanes to reach the same barrier.
 //! Partition flattened thread IDs into 32-lane waves. Scratch is reused
 //! after all readers finish and is never shared between waves.
 use super::{Body, Result, ShaderError, Value, invalid};
@@ -112,12 +112,7 @@ impl Body {
         if matches!((op, name, args), (111, "waveGetLaneIndex", [])) {
             return Ok(lane);
         }
-        if !self.entry_block {
-            return Err(ShaderError::unsupported(
-                at,
-                "DXIL wave participation after control flow",
-            ));
-        }
+        self.collective = true;
         match (op, name, args) {
             (110, "waveIsFirstLane", []) => self.scalar(32, &[lane, uint(0)], false),
             (117, "waveReadLaneAt.i32" | "waveReadLaneAt.f32", &[v, _])

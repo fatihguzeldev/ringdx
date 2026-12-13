@@ -25,6 +25,7 @@ struct Block {
     exit: Exit,
     join: usize,
     visited: bool,
+    collective: bool,
 }
 
 struct Phi {
@@ -58,7 +59,6 @@ impl Graph {
             let at = r.offset;
             let bad = || invalid(at);
             let id = blocks.len();
-            body.entry_block = id == 0;
             let target = |i: u64| {
                 usize::try_from(i)
                     .ok()
@@ -145,6 +145,7 @@ impl Graph {
                 exit,
                 join: count,
                 visited: false,
+                collective: std::mem::take(&mut body.collective),
             });
             prefix = true;
         }
@@ -251,6 +252,14 @@ impl Graph {
             let block = &mut self.blocks[id];
             let join = block.join;
             let looping = matches!(block.exit,Exit::Branch(_,a,b) if a==id || b==id);
+            // A top-level join runs after both arms and their phi copies.
+            // No lane may skip an exchange or leave its loop independently.
+            if block.collective && (depth != 0 || looping) {
+                return Err(ShaderError::unsupported(
+                    body.at,
+                    "DXIL wave participation after control flow",
+                ));
+            }
             if looping {
                 body.code.push(0x0100_0030);
             }

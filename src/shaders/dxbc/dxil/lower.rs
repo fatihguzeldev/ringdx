@@ -22,7 +22,7 @@ struct Body {
     temps: u32,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
-    entry_block: bool,
+    collective: bool,
     wave_address: Option<Value>,
     at: usize,
 }
@@ -562,7 +562,7 @@ pub(super) fn program(
         temps: 0,
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
-        entry_block: true,
+        collective: false,
         wave_address: None,
         at,
     };

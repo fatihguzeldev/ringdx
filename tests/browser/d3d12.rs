@@ -189,6 +189,28 @@ impl d3d12::BufferLease for Readback {
     }
 }
 
+const DXIL_COMPUTE: &[&[u8]] = &[
+    include_bytes!("../support/dxil/choose.cs.dxil"),
+    include_bytes!("../support/dxil/branch.cs.dxil"),
+    include_bytes!("../support/dxil/loop.cs.dxil"),
+    include_bytes!("../support/dxil/math.cs.dxil"),
+    include_bytes!("../support/dxil/bits.cs.dxil"),
+    include_bytes!("../support/dxil/division.cs.dxil"),
+    include_bytes!("../support/dxil/atomic.cs.dxil"),
+    include_bytes!("../support/dxil/vector.cs.dxil"),
+    include_bytes!("../support/dxil/pairs.cs.dxil"),
+    include_bytes!("../support/dxil/swizzle.cs.dxil"),
+    include_bytes!("../support/dxil/wide.cs.dxil"),
+    include_bytes!("../support/dxil/wide_div.cs.dxil"),
+    include_bytes!("../support/dxil/wide_loop.cs.dxil"),
+    include_bytes!("../support/dxil/wave.cs.dxil"),
+    include_bytes!("../support/dxil/predicate.cs.dxil"),
+    include_bytes!("../support/dxil/partial.cs.dxil"),
+    include_bytes!("../support/dxil/rejoin.cs.dxil"),
+];
+const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
+const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
+
 async fn verify_dxil_control_flow(
     renderer: &mut Renderer,
     device: &d3d12::Device,
@@ -202,8 +224,11 @@ async fn verify_dxil_control_flow(
     for &x in &input {
         expected.push(if x < 8 { x * 3 / 2 } else { x >> 1 });
     }
-    for (i, &x) in input.iter().enumerate() {
-        let value = if x >= 9 { x + input[7 - i] } else { x * 3 + 2 };
+    let joined: [u32; 8] = std::array::from_fn(|i| {
+        let x = input[i];
+        if x >= 9 { x + input[7 - i] } else { x * 3 + 2 }
+    });
+    for (i, &value) in joined.iter().enumerate() {
         expected.push(value ^ if i < 4 { 11 } else { 19 });
     }
     for i in 0..8 {
@@ -299,9 +324,14 @@ async fn verify_dxil_control_flow(
         let flags = 3 | ((i == 0) as u32) << 2;
         expected.push(prefix + (xor << 4) + (sum << 10) + (8 << 16) + (flags << 24));
     }
-    let (scalars, texture) = bytes.split_at(512);
+    let total = joined.iter().sum::<u32>();
+    for i in 0..8 {
+        expected.push(total ^ joined[..i].iter().sum::<u32>());
+    }
+    let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
-    if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
+    if expected.len() != DXIL_COMPUTE.len() * 8
+        || &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
         || texture != bytemuck::cast_slice::<u32, u8>(&typed)
         || renderer.statistics().readbacks != before + 1
     {
@@ -320,7 +350,7 @@ async fn dispatch_dxil_control_flow(
     let upload = device.create_buffer(HeapType::Upload, 32, S::GENERIC_READ)?;
     upload.write(0, bytemuck::cast_slice(input))?;
     let source = device.create_buffer(HeapType::Default, 32, S::COMMON)?;
-    let result = device.create_buffer(HeapType::Readback, 544, S::COPY_DEST)?;
+    let result = device.create_buffer(HeapType::Readback, DXIL_RESULT_SIZE, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Compute)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.copy_buffer_region(&source, 0, &upload, 0, 32);
@@ -330,27 +360,7 @@ async fn dispatch_dxil_control_flow(
         S::NON_PIXEL_SHADER_RESOURCE,
         Transition::Full,
     );
-    for (i, shader) in [
-        include_bytes!("../support/dxil/choose.cs.dxil").as_slice(),
-        include_bytes!("../support/dxil/branch.cs.dxil"),
-        include_bytes!("../support/dxil/loop.cs.dxil"),
-        include_bytes!("../support/dxil/math.cs.dxil"),
-        include_bytes!("../support/dxil/bits.cs.dxil"),
-        include_bytes!("../support/dxil/division.cs.dxil"),
-        include_bytes!("../support/dxil/atomic.cs.dxil"),
-        include_bytes!("../support/dxil/vector.cs.dxil"),
-        include_bytes!("../support/dxil/pairs.cs.dxil"),
-        include_bytes!("../support/dxil/swizzle.cs.dxil"),
-        include_bytes!("../support/dxil/wide.cs.dxil"),
-        include_bytes!("../support/dxil/wide_div.cs.dxil"),
-        include_bytes!("../support/dxil/wide_loop.cs.dxil"),
-        include_bytes!("../support/dxil/wave.cs.dxil"),
-        include_bytes!("../support/dxil/predicate.cs.dxil"),
-        include_bytes!("../support/dxil/partial.cs.dxil"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, &shader) in DXIL_COMPUTE.iter().enumerate() {
         let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
         let table = device.create_compute_pipeline(shader)?.create_table()?;
         table.write_srv(0, Some((&source, 0..32)))?;
@@ -399,7 +409,7 @@ async fn dispatch_dxil_control_flow(
         &result,
         &dst,
         BufferImageCopy {
-            offset: 512,
+            offset: DXIL_TEXTURE_OFFSET,
             to_image: false,
             ..row
         },
@@ -409,7 +419,7 @@ async fn dispatch_dxil_control_flow(
         .create_command_queue(QueueType::Compute, 0, 0)?
         .execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    result.readback(renderer, 0, 544).await
+    result.readback(renderer, 0, DXIL_RESULT_SIZE).await
 }
 
 async fn structured_counts(

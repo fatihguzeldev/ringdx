@@ -1180,7 +1180,8 @@ impl Process {
                 );
             }
             111 => return self.draw_bitmap_run(host, ctx, a),
-            113 => return self.glyph_image(host, target, a),
+            112 => return self.draw_svg_run(host, ctx, a),
+            113 | 114 => return self.glyph_image(host, target, slot, a),
             107 => return self.draw_sprites(host, ctx, a),
             100 => return self.dxgi_image_source(host, target, a),
             105 => return self.transformed_image_source(host, target, a),

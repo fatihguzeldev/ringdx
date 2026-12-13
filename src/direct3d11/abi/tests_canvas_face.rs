@@ -3,7 +3,7 @@ use crate::directwrite::FontFace;
 
 // Replace a disposable table in a small, otherwise valid font. Keep the
 // directory sorted, as required for binary-searching OpenType readers.
-fn face_with_table(old: [u8; 4], tag: [u8; 4], words: &[u16]) -> FontFace {
+pub(super) fn face_with_table(old: [u8; 4], tag: [u8; 4], words: &[u16]) -> FontFace {
     let mut bytes = font_test_data::NOTOSERIF_AUTOHINT_SHAPING.to_vec();
     let n = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let offset = bytes.len();
@@ -17,7 +17,7 @@ fn face_with_table(old: [u8; 4], tag: [u8; 4], words: &[u16]) -> FontFace {
     FontFace::from_bytes(bytes, 0).unwrap()
 }
 
-fn publish_face(h: &mut Guest, p: &mut Process, font: FontFace) -> u64 {
+pub(super) fn publish_face(h: &mut Guest, p: &mut Process, font: FontFace) -> u64 {
     let out = h.base + 32;
     p.output(
         h,

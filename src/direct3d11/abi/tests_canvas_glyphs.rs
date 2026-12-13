@@ -168,3 +168,100 @@ fn svg_style_retains_brush_identity_and_validates_all_outputs_before_publication
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);
     }
 }
+
+fn svg_face() -> dw::FontFace {
+    let xml=br#"<svg><g id="glyph2"><rect x="0" y="-500" width="500" height="500" fill="context-fill" fill-opacity="context-fill-opacity"/></g></svg>"#;
+    let mut words = vec![0, 0, 10, 0, 0, 1, 2, 2, 0, 14, 0, xml.len() as u16];
+    words.extend(
+        xml.chunks(2)
+            .map(|p| u16::from_be_bytes([p[0], *p.get(1).unwrap_or(&0)])),
+    );
+    super::face::face_with_table(*b"name", *b"SVG ", &words)
+}
+
+#[test]
+fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_needed() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let n = memory::pointer_bytes(&h);
+        let out = h.base + 64;
+        let matrix = h.base + 96;
+        let font = svg_face();
+        let em = font.metrics().units_per_em as f32 / 100.;
+        let face = super::face::publish_face(&mut h, &mut p, font);
+        let ids = h.store(192, &2u16.to_le_bytes());
+        let mut header = face.to_le_bytes()[..n].to_vec();
+        header.extend(em.to_le_bytes());
+        header.extend(1u32.to_le_bytes());
+        header.extend(&ids.to_le_bytes()[..n]);
+        header.resize(4 * n + 16, 0);
+        let run = h.store(224, &header);
+        let point = u64::from(2f32.to_bits()) | (u64::from(8f32.to_bits()) << 32);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! modern {
+            ($s:expr,$a:expr) => {
+                drawing(&mut h, &mut p, &mut gpu, ctx, $s, $a)
+            };
+        }
+        modern!(108, &[out]).unwrap();
+        let style = memory::pointer(&h, out).unwrap();
+        let red = h.store(288, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        let blue = h.store(320, [0f32, 0., 1., 1.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 8, &[red, 0, out]).unwrap();
+        let default = memory::pointer(&h, out).unwrap();
+        call!(ctx, 8, &[blue, 0, out]).unwrap();
+        let paint = memory::pointer(&h, out).unwrap();
+        call!(paint, 4, &[0.5f32.to_bits().into()]).unwrap();
+        call!(style, 4, &[paint]).unwrap();
+        let get = [
+            point,
+            face,
+            em.to_bits().into(),
+            2,
+            0,
+            0,
+            default,
+            style,
+            0,
+            matrix,
+            out,
+        ];
+        modern!(114, &get).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(list).unwrap().interface(),
+            Interface::D2dCommandList
+        );
+        assert_eq!(
+            memory::read::<24>(&h, matrix).unwrap(),
+            [0.01f32, 0., 0., 0.01, 2., 8.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        modern!(114, &get).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(list).unwrap().id
+        );
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        modern!(112, &[point, run, default, style, 0, 0]).unwrap();
+        call!(style, 4, &[0]).unwrap();
+        modern!(112, &[point, run, default, style, 0, 0]).unwrap();
+        call!(paint, 8, &[red]).unwrap();
+        call!(ctx, 30, &[matrix]).unwrap();
+        call!(ctx, 83, &[list, 0, 0, 1, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 3);
+        for quad in &gpu.0 {
+            assert_eq!(quad.bounds, [2., 3., 7., 8.]);
+        }
+        assert_eq!(gpu.0[0].color, [0., 0., 0.5, 0.5]);
+        assert_eq!(gpu.0[1].color, [1., 0., 0., 1.]);
+        assert_eq!(gpu.0[2].color, [0., 0., 0.5, 0.5]);
+    }
+}

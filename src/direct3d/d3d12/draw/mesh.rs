@@ -8,6 +8,7 @@ mod window;
 use window::Window;
 
 pub(super) struct Producer {
+    pub resident: Option<Rc<modern::Pipeline>>,
     pub parent: Option<dxbc::Amplification>,
     pub resources: Vec<dxbc::MeshResource>,
     pub shader: Rc<dxbc::ComputeShader>,

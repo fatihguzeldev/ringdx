@@ -8,6 +8,7 @@ pub(super) struct Shape {
     pub groups: u32,
     children: u32,
     batches: u32,
+    resident: bool,
 }
 
 #[derive(Default)]
@@ -54,13 +55,28 @@ impl GraphicsPipeline {
                 groups: n.min(slots),
                 children: n.min(slots),
                 batches: 1,
+                resident: false,
             });
         };
         let fanout = match bounds {
-            Some(b) => b.fanout,
-            None => parent.indirect_capacity().ok_or(Error::UNSUPPORTED)?,
+            Some(b) => Some(b.fanout),
+            None => parent.indirect_capacity(),
         };
         let available = (limit / u64::from(parent.stride)) as u32;
+        if available == 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        // Avoid provisioning a full child grid per parent when the
+        // amplification shader is the only source of live dimensions.
+        if mesh.resident.is_some() && fanout.is_none_or(|n| n >= 65535 || n > slots) {
+            return Ok(Shape {
+                groups: n.min(available),
+                children: 0,
+                batches: 0,
+                resident: true,
+            });
+        }
+        let fanout = fanout.ok_or(Error::UNSUPPORTED)?;
         let groups = n.min(available).min((slots / fanout.max(1)).max(1));
         if groups == 0 {
             return Err(Error::UNSUPPORTED);
@@ -70,6 +86,7 @@ impl GraphicsPipeline {
             groups,
             children: total.min(slots),
             batches: total.div_ceil(slots),
+            resident: false,
         })
     }
 }
@@ -87,7 +104,7 @@ pub(super) struct Window<'a> {
     slots: Slots<'a>,
     shape: Shape,
     parents: Option<Parents<'a>>,
-    output: Output,
+    output: Option<Output>,
     reused: bool,
 }
 
@@ -108,7 +125,7 @@ impl<'a> Window<'a> {
         } else {
             None
         };
-        let output = Output::new(mesh, shape.children.max(1));
+        let output = (!shape.resident).then(|| Output::new(mesh, shape.children.max(1)));
         Ok(Self {
             mesh,
             slots: Slots::new(views.and_then(|v| v[6].as_deref()), &mesh.shader)?,
@@ -140,10 +157,36 @@ impl<'a> Window<'a> {
                 queries,
                 (&queries.amplification, &mut parent.slots),
             )?;
+            if self.shape.resident {
+                self.reused = true;
+                let live = match groups {
+                    modern::DispatchGroups::Direct([n, _, _]) => n,
+                    // Unused parents have a zero grid after the clear above.
+                    modern::DispatchGroups::Indirect { .. } => self.shape.groups,
+                };
+                return graphics.encode_draw(
+                    renderer,
+                    &Draw {
+                        indexed: false,
+                        range: 0..live,
+                        instances: 0..1,
+                        base_vertex: 0,
+                    },
+                    None,
+                    queries,
+                    Some(Generated {
+                        pipeline: self.mesh.resident.as_ref().ok_or(Error::UNSUPPORTED)?,
+                        data: &parent.payload,
+                        indices: None,
+                        stride: parent.program.stride,
+                    }),
+                );
+            }
         }
+        let output = self.output.as_ref().ok_or(Error::UNSUPPORTED)?;
         for batch in 0..self.shape.batches {
             if self.reused {
-                self.output.reset(renderer)?;
+                output.reset(renderer)?;
             }
             let arguments = if let Some(parent) = &self.parents {
                 renderer.plan_mesh_children(&modern::MeshChildren {
@@ -162,7 +205,7 @@ impl<'a> Window<'a> {
                         buffer: &parent.arguments,
                         offset: 0,
                     },
-                    ([&parent.payload, &parent.ids], self.output.buffers()),
+                    ([&parent.payload, &parent.ids], output.buffers()),
                     queries,
                     (&queries.mesh, &mut self.slots),
                 )?;
@@ -173,22 +216,16 @@ impl<'a> Window<'a> {
                     &self.mesh.shader,
                     params,
                     groups,
-                    ([], self.output.buffers()),
+                    ([], output.buffers()),
                     queries,
                     (&queries.mesh, &mut self.slots),
                 )?;
                 params
             };
             if let Some(layout) = self.mesh.expansion {
-                renderer.expand_mesh_primitives(layout, self.output.buffers(), arguments)?;
+                renderer.expand_mesh_primitives(layout, output.buffers(), arguments)?;
             }
-            graphics.retire(
-                renderer,
-                queries,
-                &self.output,
-                arguments,
-                self.shape.children,
-            )?;
+            graphics.retire(renderer, queries, output, arguments, self.shape.children)?;
             self.reused = true;
         }
         Ok(())

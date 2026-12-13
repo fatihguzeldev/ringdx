@@ -278,9 +278,43 @@ impl Device {
             || parent
                 .as_ref()
                 .is_some_and(|p| p.compute.writes_mesh_uavs(&p.resources));
+        let shader = Rc::new(mesh.compute);
+        #[cfg(target_arch = "wasm32")]
+        let resident = (|| {
+            let pipeline = &pso.pipeline;
+            if parent.is_none()
+                || l.expand()
+                || !mesh.resources.is_empty()
+                || pipeline.inputs.len() != 1
+                || pipeline.requires_serial_pixel_fences()
+                || !pipeline.pixel_uavs.is_empty()
+                || !pipeline.buffer_srvs[1].is_empty()
+                || !pipeline.pixel_storage_textures.is_empty()
+                || pipeline
+                    .software
+                    .as_ref()?
+                    .pixel
+                    .as_ref()
+                    .is_some_and(|p| p.uses_pixel_waves())
+            {
+                return None;
+            }
+            let group = dxbc::ResidentMesh::new(
+                &shader,
+                l.vertex_rows() * l.stride,
+                l.stride,
+                l.index_words() * 4,
+            )?;
+            let mut raster = pipeline.as_ref().clone();
+            raster.software.as_mut()?.mesh = Some(group);
+            Some(Rc::new(raster))
+        })();
+        #[cfg(not(target_arch = "wasm32"))]
+        let resident = None;
         pso.mesh = Some(Rc::new(mesh::Producer {
             parent,
-            shader: Rc::new(mesh.compute),
+            resident,
+            shader,
             resources: mesh.resources,
             vertex_bytes: l.vertex_rows() * l.stride,
             index_bytes: l.index_words() * 4,

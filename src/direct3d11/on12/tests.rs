@@ -1262,3 +1262,59 @@ fn cached_draw_checks_live_wrapper_access_after_checkout_release_and_eviction() 
     set_resident(charge, true);
     draw(&mut gpu).unwrap();
 }
+
+#[test]
+fn wrapped_stream_output_preserves_append_cursor_and_placement() {
+    use crate::direct3d11::{STREAM_OUTPUT_APPEND, StreamOutputTarget};
+    let gpu = Backend::default();
+    let native = explicit(&gpu);
+    let device = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    let ctx = device.immediate_context();
+    let heap = native
+        .create_buffer_heap(d3d12::HeapType::Default, 2 * 65536)
+        .unwrap();
+    let native = native
+        .create_placed_buffer(&heap, 65536, 48, S::COMMON)
+        .unwrap();
+    let wrap = || {
+        device
+            .create_wrapped_buffer(
+                &native,
+                ResourceFlags {
+                    bind: (BufferBind::STREAM_OUTPUT | BufferBind::VERTEX).0,
+                    ..Default::default()
+                },
+                S::STREAM_OUT,
+                S::COMMON,
+            )
+            .unwrap()
+    };
+    let first = wrap();
+    let alias = wrap();
+    assert!(!first.same_object(&alias));
+    assert_eq!(alias.1.base(), 65536);
+    ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
+        buffer: &first,
+        offset: 16,
+    })])
+    .unwrap();
+    ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
+        buffer: &alias,
+        offset: STREAM_OUTPUT_APPEND,
+    })])
+    .unwrap();
+    let cursor = alias.1.stream_cursor.as_ref().unwrap();
+    assert_eq!(cursor.id(), first.1.stream_cursor.as_ref().unwrap().id());
+    assert_eq!(&cursor.cpu_contents().unwrap()[..4], &16u32.to_le_bytes());
+    device
+        .release_wrapped_resources(Some(&[TextureResource::Buffer(first)]))
+        .unwrap();
+    assert_eq!(
+        ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
+            buffer: &alias,
+            offset: 0
+        })]),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(&cursor.cpu_contents().unwrap()[..4], &16u32.to_le_bytes());
+}

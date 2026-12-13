@@ -82,6 +82,10 @@ struct PreparedGeometry {
     vertex_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
     geometry_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
     stream_outputs: [Option<modern::StreamOutputBuffer>; 4],
+    placed_streams: Vec<(
+        modern::StreamOutputBuffer,
+        Rc<crate::direct3d11::resources::BufferStorage>,
+    )>,
 }
 
 struct PreparedTessellation {
@@ -571,13 +575,20 @@ impl ContextState {
         }
         let geometry = geometry
             .map(|plan| -> Result<_> {
+                let mut placed_streams = Vec::new();
                 let stream_outputs = std::array::from_fn(|slot| {
+                    plan.stream_output()?.slots[slot].as_ref()?;
                     let resource = bindings.stream_outputs[slot].as_ref()?;
                     let cursor = resource.stream_cursor.as_ref()?.clone();
-                    Some(modern::StreamOutputBuffer {
-                        memory: resource.memory.clone(),
+                    let output = modern::StreamOutputBuffer::bounded(
+                        &resource.memory,
+                        resource.desc.byte_width,
                         cursor,
-                    })
+                    );
+                    if output.memory.id() != resource.memory.id() {
+                        placed_streams.push((output.clone(), resource.clone()));
+                    }
+                    Some(output)
                 });
                 Ok(PreparedGeometry {
                     vertex_constants: capture_constants(
@@ -592,6 +603,7 @@ impl ContextState {
                     )?,
                     plan,
                     stream_outputs,
+                    placed_streams,
                 })
             })
             .transpose()?;
@@ -788,7 +800,7 @@ impl ImmediateContext {
         let (cursor, offset_stride_capacity) = {
             let bindings = self.context_state().bindings.borrow();
             let buffer = bindings.vertex[0].as_ref().ok_or(Error::INVALID_CALL)?;
-            if buffer.stride == 0 {
+            if buffer.stride == 0 || buffer.resource.is_mapped() {
                 return Err(Error::INVALID_CALL);
             }
             let cursor = buffer
@@ -819,9 +831,11 @@ impl ImmediateContext {
             ..prepared.packet(None, 0..0, 0, 0..0, &stream_queries)
         };
         let scopes = self.context_state().occlusion.borrow().clone();
+        prepared.load_streams(renderer, &self.0)?;
         renderer
             .draw_modern_auto(&draw, &cursor, offset_stride_capacity, &scopes)
-            .map_err(|error| self.0.render_error(error))
+            .map_err(|error| self.0.render_error(error))?;
+        prepared.store_streams(renderer, &self.0)
     }
 
     pub fn draw_instanced_indirect(
@@ -852,14 +866,17 @@ impl ImmediateContext {
         let Some(draw) = self.prepare_indirect_draw(renderer, arguments, offset, indexed)? else {
             return Ok(());
         };
+        let packet = draw.packet()?;
+        draw.prepared.load_streams(renderer, &self.0)?;
         renderer
             .draw_modern_indirect(
-                &draw.packet()?,
+                &packet,
                 &arguments.1.memory,
                 arguments.1.base() + offset,
                 &draw.occlusion,
             )
-            .map_err(|error| self.0.render_error(error))
+            .map_err(|error| self.0.render_error(error))?;
+        draw.prepared.store_streams(renderer, &self.0)
     }
 
     pub async fn draw_instanced_indirect_with_readback(
@@ -892,15 +909,18 @@ impl ImmediateContext {
         let Some(draw) = self.prepare_indirect_draw(renderer, arguments, offset, indexed)? else {
             return Ok(());
         };
+        let packet = draw.packet()?;
+        draw.prepared.load_streams(renderer, &self.0)?;
         renderer
             .draw_modern_indirect_with_readback(
-                &draw.packet()?,
+                &packet,
                 &arguments.1.memory,
                 arguments.1.base() + offset,
                 &draw.occlusion,
             )
             .await
-            .map_err(|error| self.0.render_error(error))
+            .map_err(|error| self.0.render_error(error))?;
+        draw.prepared.store_streams(renderer, &self.0)
     }
 
     fn prepare_indirect_draw(
@@ -980,15 +1000,39 @@ impl ImmediateContext {
             let active = self.context_state().occlusion.borrow();
             (!active.is_empty()).then(|| active.clone())
         };
+        prepared.load_streams(renderer, &self.0)?;
         let result = match scopes {
             None => renderer.draw_modern(&draw),
             Some(scopes) => renderer.draw_modern_with_occlusion(&draw, &scopes),
         };
-        result.map_err(|error| self.0.render_error(error))
+        result.map_err(|error| self.0.render_error(error))?;
+        prepared.store_streams(renderer, &self.0)
     }
 }
 
 impl PreparedDraw {
+    fn load_streams(&self, gpu: &mut impl Renderer, device: &Device) -> Result<()> {
+        if let Some(pass) = &self.geometry {
+            for (window, resource) in &pass.placed_streams {
+                window
+                    .load(gpu, &resource.memory, resource.base())
+                    .map_err(|error| device.render_error(error))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn store_streams(&self, gpu: &mut impl Renderer, device: &Device) -> Result<()> {
+        if let Some(pass) = &self.geometry {
+            for (window, resource) in &pass.placed_streams {
+                window
+                    .store(gpu, &resource.memory, resource.base())
+                    .map_err(|error| device.render_error(error))?;
+            }
+        }
+        Ok(())
+    }
+
     // Bindings survive checkout and Flush. Validate only consumed inputs,
     // including fresh sparse mapping pins, even when reusing the packet.
     fn check_interop(&self, bindings: &Bindings, indexed: bool) -> Result<()> {

@@ -428,6 +428,10 @@ impl Device {
             self.validate_tiled_buffer(desc, indirect)?;
         }
         self.validate_buffer(desc, layout, indirect, None, None, tiled)?;
+        let stream_cursor = desc
+            .bind
+            .contains(BufferBind::STREAM_OUTPUT)
+            .then(|| lease.stream_cursor());
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {
@@ -439,7 +443,7 @@ impl Device {
                     .then(|| memory.range_view(offset, desc.byte_width)),
                 memory: memory.clone(),
                 default_cpu_access: None,
-                stream_cursor: None,
+                stream_cursor,
                 mapped: Cell::new(false),
             }),
         ))

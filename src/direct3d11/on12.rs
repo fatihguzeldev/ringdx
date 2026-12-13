@@ -7,14 +7,14 @@ use super::{
 use super::{Device, Error, FeatureLevel, Result};
 use crate::{
     direct3d::d3d12::{self, CommandQueue, QueueType},
-    graphics::{BlitCompletion, Renderer},
+    graphics::{BlitCompletion, Renderer, modern::BufferMemory},
 };
 use d3d12::{
     ResourceState,
     interop::{Resource, WrappedTiles},
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
 };
@@ -160,7 +160,7 @@ pub struct ResourceFlags {
 
 impl ResourceFlags {
     // D3D11_RESOURCE_FLAGS::BindFlags overrides the complete inferred mask.
-    // Vertex, index and constant binds can only be explicitly requested.
+    // Vertex, index, constant and stream output binds must be explicit.
     fn bindings(self, native: u32, explicit_only: u32) -> Result<u32> {
         let mut inferred = 0;
         for (available, bind) in [
@@ -191,6 +191,7 @@ pub(super) struct Wrapped {
     queue: CommandQueue,
     input: ResourceState,
     output: ResourceState,
+    stream_cursor: OnceCell<BufferMemory>,
     active: Cell<bool>,
     queued: Cell<bool>,
     explicit: bool,
@@ -209,6 +210,14 @@ impl Drop for Wrapped {
 }
 
 impl Wrapped {
+    // Alias wrappers append to the same logical stream, independent
+    // of other buffers placed on the same heap.
+    pub(super) fn stream_cursor(&self) -> BufferMemory {
+        self.stream_cursor
+            .get_or_init(|| BufferMemory::new(super::stream_output::cursor_contents(0)))
+            .clone()
+    }
+
     pub(super) fn accessible(&self) -> bool {
         self.active.get()
             && self.resource.accessible()
@@ -284,6 +293,7 @@ impl Bridge {
             resource,
             input,
             output,
+            stream_cursor: Default::default(),
             active: Cell::new(false),
             queued: Cell::new(false),
             explicit,
@@ -425,10 +435,16 @@ impl Device {
         let bridge = self.bridge()?;
         let tiled = buffer.interop_memory()?.tiled_resource().is_some();
         let indirect = flags.misc & INDIRECT != 0;
-        let bind = BufferBind(flags.bindings(
-            buffer.flags(),
-            (BufferBind::VERTEX | BufferBind::INDEX | BufferBind::CONSTANT).0,
-        )?);
+        let bind = BufferBind(
+            flags.bindings(
+                buffer.flags(),
+                (BufferBind::VERTEX
+                    | BufferBind::INDEX
+                    | BufferBind::CONSTANT
+                    | BufferBind::STREAM_OUTPUT)
+                    .0,
+            )?,
+        );
         if flags.cpu_access != 0
             || flags.misc & !(INDIRECT | RAW | STRUCTURED | if tiled { TILED } else { 0 }) != 0
             || indirect && (!buffer.size().is_multiple_of(4) || bind.contains(BufferBind::CONSTANT))

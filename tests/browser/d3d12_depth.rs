@@ -6,7 +6,7 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
         return Ok(());
     }
     let before = renderer.statistics().readbacks;
-    const PIXELS: u32 = 10;
+    const PIXELS: u32 = 12;
     let vertices = [
         // Locations (3,9) and (9,10) in sixteenths of the viewport pixel.
         [-0.6875f32, -0.1875, 0.25, 1.],
@@ -93,23 +93,29 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
     h.host.memory[1024..1024 + vs.len()].copy_from_slice(&vs);
     h.host.memory[928..937].copy_from_slice(b"POSITION\0");
     h.host.words(944, &[928, 0, 0, 2, 0, 0, 0, 0]);
-    let mut pipelines = [0u64; 4];
+    let mut pipelines = [0u64; 6];
     for (index, pixel) in [
         Vec::new(),
         modern_shader_bytes::load_pixel_shader(3, [0; 4]),
         modern_shader_bytes::check_integer_texture_shader(false, [0, 11, 0, 1]),
         modern_shader_bytes::check_integer_texture_shader(false, [0, 29, 0, 1]),
+        modern_shader_bytes::check_integer_texture_shader(false, [0, 37, 0, 1]),
+        include_bytes!("../support/dxil/exports.ps.dxil").to_vec(),
     ]
     .into_iter()
     .enumerate()
     {
         h.host.memory[256..912].fill(0);
-        h.host.memory[1408..1408 + pixel.len()].copy_from_slice(&pixel);
+        let ps = if pixel.is_empty() {
+            0
+        } else {
+            h.map_shader(&pixel)
+        };
         h.host.memory[256..296].copy_from_slice(bytemuck::cast_slice(&[
             root,
             1024,
             vs.len() as u64,
-            1408,
+            ps,
             pixel.len() as u64,
         ]));
         h.host.words(256 + 164, &[15]);
@@ -117,8 +123,13 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
         h.host.words(256 + 476, &[1]);
         h.host.words(256 + 552, &[944, 0, 1]);
         h.host.words(256 + 572, &[3]);
-        if index == 0 {
+        if index == 0 || index == 5 {
             h.host.words(256 + 496, &[1, 1, 8]);
+            if index == 5 {
+                // Replace passing samples with the shader-supplied reference.
+                h.host
+                    .words(256 + 508, &[1, 0xffff, 1, 1, 3, 8, 1, 1, 3, 8]);
+            }
             h.host.words(256 + 612, &[45, 4]);
         } else {
             h.host.words(256 + 576, &[1, 28]);
@@ -146,7 +157,7 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
     h.host.words(464, &[1]);
     let output = create!(Resource12, 27, 384, 0, 416, 4, 0);
     h.host
-        .words(416, &[3, 0, 0, 0, 4, 0, 2, 0x10001, 44, 4, 0, 0, 2, 0]);
+        .words(416, &[3, 0, 0, 0, 5, 0, 2, 0x10001, 44, 4, 0, 0, 2, 0]);
     let source = create!(Resource12, 27, 384, 0, 416, 0x10, 0);
     let copied = create!(Resource12, 27, 384, 0, 416, 0x10, 0);
     h.host.words(432, &[1, 0, 1]);
@@ -213,6 +224,13 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
         &[dsv, 1, u64::from(0.75f32.to_bits()), 99, 1, 720]
     );
     call!(list, 12, &[6, 1, 0, 0]);
+    // DXIL exports .75 depth and stencil 37 on samples 0 and 2 only.
+    h.host.memory[600..608].copy_from_slice(&copied_dsv.to_le_bytes());
+    call!(list, 46, &[0, 0, 0, 600]);
+    call!(list, 25, &[pipelines[5]]);
+    h.host.words(640, &[4f32.to_bits(), 0]);
+    call!(list, 21, &[1, 640]);
+    call!(list, 12, &[3, 1, 6, 0]);
     call!(list, 46, &[1, 616, 1, 0]);
     // Clearing only stencil ignores the reset pattern and leaves depth 0.875.
     call!(list, 63, &[0, 0, 0]);
@@ -247,6 +265,7 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
         (2, 3, 1u64..=3),
         (1, 2, 3..=3),
         (3, 2, 3..=3),
+        (4, 4, 3..=3),
         (0, 3, 3..=3),
     ] {
         h.host.words(720, &[x, 0, x + 1, 1]);
@@ -289,6 +308,9 @@ async fn verify_depth_positions(renderer: &mut Renderer) -> Result<(), JsValue> 
         depth(223),
         stencil,
         depth(223),
+        stencil,
+        // The average is (.75 + .875) / 2, the maximum stencil is 37.
+        depth(207),
         stencil,
         depth(223),
         stencil,

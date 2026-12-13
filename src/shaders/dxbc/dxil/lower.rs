@@ -30,7 +30,7 @@ struct Body {
     geometry_ids: [bool; 2],
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
-    group_offsets: Vec<(u32, mesh::Bound)>,
+    group_bounds: std::collections::BTreeMap<u32, mesh::Bound>,
     at: usize,
 }
 
@@ -882,7 +882,7 @@ fn function(
         geometry_ids: [false; 2],
         waves: None,
         wave_address: None,
-        group_offsets: Vec::new(),
+        group_bounds: Default::default(),
         at,
     };
     let mut ops = records

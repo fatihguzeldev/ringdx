@@ -118,11 +118,7 @@ impl Body {
                 index,
                 lane: 0,
                 float: false,
-            } => self
-                .group_offsets
-                .iter()
-                .find(|(id, _)| *id == index)
-                .map(|(_, b)| *b),
+            } => self.group_bounds.get(&index).copied(),
             _ => None,
         }
     }
@@ -140,7 +136,7 @@ impl Body {
             float: false,
         } = value
         {
-            self.group_offsets.push((index, Bound { axis, offset }));
+            self.group_bounds.insert(index, Bound { axis, offset });
         }
     }
 

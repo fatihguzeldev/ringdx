@@ -203,6 +203,7 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dBitmapRenderTarget => const { &[h(2)] },
             Self::D2dRenderTarget => {
                 const {
                     &[

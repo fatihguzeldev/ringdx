@@ -146,6 +146,7 @@ interfaces! {
     D2dDeviceContext1 = ("ID2D1DeviceContext1", 0xd37f57e4_6908_459f_a199_e72f24f79987, 95, D2dDeviceContext),
     D2dDevice = ("ID2D1Device", 0x47dd575d_ac05_4cdd_8049_9b02cd16f44c, 9, D2dResource),
     D2dRenderTarget = ("ID2D1RenderTarget", 0x2cd90694_12e2_11dc_9fed_001143a055f9, 57, D2dResource),
+    D2dBitmapRenderTarget = ("ID2D1BitmapRenderTarget", 0x2cd90695_12e2_11dc_9fed_001143a055f9, 58, D2dRenderTarget),
     D2dDeviceContext = ("ID2D1DeviceContext", 0xe8f7fe7a_191c_466d_ad95_975678bda998, 92, D2dRenderTarget),
     D2dProperties = ("ID2D1Properties", 0x483473d7_cd46_4f9d_9d3a_3112aa80159d, 14, Unknown),
     D2dEffect = ("ID2D1Effect", 0x28211a43_7d89_476f_8181_2d6159b220ad, 19, D2dProperties),

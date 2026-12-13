@@ -79,6 +79,7 @@ pub(super) enum Canvas {
         realization: d2::GeometryRealization,
     },
     Target(Box<RefCell<drawing::Target>>),
+    BitmapTarget(Box<RefCell<drawing::Target>>),
     Layer {
         factory: Rc<Canvas>,
         layer: d2::Layer,
@@ -188,6 +189,7 @@ impl Canvas {
             Self::Realization { .. } => I::D2dGeometryRealization,
             Self::State { .. } => I::D2dDrawingStateBlock1,
             Self::Target(_) => I::D2dDeviceContext1,
+            Self::BitmapTarget(_) => I::D2dBitmapRenderTarget,
             Self::Layer { .. } => I::D2dLayer,
             Self::Commands { .. } => I::D2dCommandList,
             Self::Color { .. } => I::D2dColorContext,
@@ -538,6 +540,7 @@ impl Process {
             | Canvas::State { .. }
             | Canvas::Realization { .. }
             | Canvas::Target(_)
+            | Canvas::BitmapTarget(_)
             | Canvas::Layer { .. }
             | Canvas::Commands { .. }
             | Canvas::Bitmap { .. }

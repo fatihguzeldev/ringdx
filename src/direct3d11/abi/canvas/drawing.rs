@@ -199,6 +199,45 @@ impl Process {
             bitmap: bitmap.with_properties(options, color)?,
         }))
     }
+    fn create_compatible_target(
+        &mut self,
+        host: &mut impl Host,
+        target: &Target,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        match a.u32(3) {
+            0 => {}
+            1 => return Err(d2::Error::UNSUPPORTED.into()), // GDI_COMPATIBLE requires an HDC.
+            _ => return Err(Error::INVALID_ARGUMENT),
+        }
+        let logical = (a[0] != 0).then(|| floats(host, a[0])).transpose()?;
+        let pixels = (a[1] != 0).then(|| words(host, a[1])).transpose()?;
+        let [fmt, mode] = if a[2] == 0 {
+            [0; 2]
+        } else {
+            words(host, a[2])?
+        };
+        let context = target.context.create_compatible_render_target_with_format(
+            logical,
+            pixels,
+            (fmt != 0).then(|| format(fmt)).transpose()?,
+            Some(alpha(mode)?),
+        )?;
+        let view = Rc::new(Canvas::Bitmap {
+            factory: target.device.factory()?.clone(),
+            bitmap: context.target().ok_or(d2::Error::INVALID_TARGET)?,
+        });
+        self.canvas_output(
+            host,
+            a[4],
+            Canvas::BitmapTarget(Box::new(RefCell::new(Target {
+                device: target.device.clone(),
+                text_params: None,
+                view: Some(view),
+                context,
+            }))),
+        )
+    }
     fn create_context(
         &mut self,
         host: &mut impl Host,
@@ -301,7 +340,12 @@ impl Process {
     ) -> Result<u64> {
         if slot == 3 {
             let factory = match value.as_ref() {
-                Canvas::Target(target) => target.borrow().device.factory()?.clone(),
+                Canvas::Target(target) | Canvas::BitmapTarget(target) => target
+                    .try_borrow()
+                    .map_err(|_| Error::INVALID_CALL)?
+                    .device
+                    .factory()?
+                    .clone(),
                 _ => value.factory()?.clone(),
             };
             return self.canvas_reference(host, a[0], &factory);
@@ -331,7 +375,15 @@ impl Process {
                 }
                 self.create_context(host, value.clone(), None, a[1])
             }
-            Canvas::Target(target) => self.target_call(
+            Canvas::BitmapTarget(target) if slot == 57 => {
+                let target = target.try_borrow().map_err(|_| Error::INVALID_CALL)?;
+                self.canvas_reference(
+                    host,
+                    a[0],
+                    target.view.as_ref().ok_or(d2::Error::INVALID_TARGET)?,
+                )
+            }
+            Canvas::Target(target) | Canvas::BitmapTarget(target) => self.target_call(
                 host,
                 renderer,
                 &mut *target.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?,
@@ -670,6 +722,7 @@ impl Process {
                 );
             }
             9..=11 => return self.create_gradient(host, target, slot, a),
+            12 => return self.create_compatible_target(host, target, a),
             13 => {
                 let size = (a[0] != 0).then(|| floats(host, a[0])).transpose()?;
                 return self.canvas_output(

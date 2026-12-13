@@ -3087,3 +3087,66 @@ fn mesh_sink_defers_bad_triangles_and_combines_guest_and_geometry_input() {
         assert_eq!(gpu.0[0].color, [0., 1., 0., 1.]);
     }
 }
+
+#[test]
+fn compatible_bitmap_target_owns_one_view_with_its_creation_dpi() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 74, &[bitmap]).unwrap();
+        assert_eq!(
+            call!(ctx, 12, &[0, 0, 0, 1, out]),
+            Err(crate::direct2d::Error::UNSUPPORTED.into())
+        );
+        call!(ctx, 12, &[0, 0, 0, 0, out]).unwrap();
+        let inherited = memory::pointer(&h, out).unwrap();
+        call!(inherited, 54, &[out]).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(memory::read(&h, out).unwrap()),
+            16 | 12u64 << 32
+        );
+        call!(inherited, 50, &[out]).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(memory::read(&h, out).unwrap()),
+            87 | 1u64 << 32
+        );
+
+        let dips = h.store(224, [6f32, 8.].map(f32::to_le_bytes).as_flattened());
+        let pixels = h.store(232, [12u32, 12].map(u32::to_le_bytes).as_flattened());
+        let props = h.store(240, [28u32, 0].map(u32::to_le_bytes).as_flattened());
+        call!(ctx, 12, &[dips, pixels, props, 0, out]).unwrap();
+        let target = memory::pointer(&h, out).unwrap();
+        call!(target, 57, &[out]).unwrap();
+        let view = memory::pointer(&h, out).unwrap();
+        call!(target, 51, &[96f32.to_bits().into(); 2]).unwrap();
+        call!(target, 57, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(view).unwrap().id
+        );
+        call!(target, 48, &[]).unwrap();
+        call!(target, 47, &[0]).unwrap();
+        call!(target, 49, &[0, 0]).unwrap();
+        call!(target, 2, &[]).unwrap();
+        assert_eq!(call!(view, 12, &[]).unwrap(), 1);
+        call!(view, 6, &[out]).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(memory::read(&h, out).unwrap()),
+            28 | 1u64 << 32
+        );
+        call!(view, 7, &[out, out + 4]).unwrap();
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 192.);
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out + 4).unwrap()), 144.);
+        call!(ctx, 74, &[view]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(view).unwrap().id
+        );
+    }
+}

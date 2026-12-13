@@ -112,13 +112,27 @@ impl Process {
         &mut self,
         host: &mut impl Host,
         fallback: &dw::FontFallback,
+        slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
         let p = memory::pointer_bytes(host);
-        memory::validate_output_pair(host, (a[8], 4), (a[9], p))?;
-        memory::validate_output_pair(host, (a[9], p), (a[10], 4))?;
-        memory::validate_output_pair(host, (a[8], 4), (a[10], 4))?;
-        let attrs = attrs(a.u32(5), a.u32(7), a.u32(6))?;
+        let (length_out, font_out, scale_out) = if slot == 4 {
+            (a[7], a[9], a[8])
+        } else {
+            (a[8], a[9], a[10])
+        };
+        memory::validate_output_pair(host, (length_out, 4), (font_out, p))?;
+        memory::validate_output_pair(host, (scale_out, 4), (font_out, p))?;
+        memory::validate_output_pair(host, (length_out, 4), (scale_out, 4))?;
+        let (attrs, axes) = if slot == 4 {
+            let axes = axes::read(host, a[5], a.u32(6))?;
+            (
+                dw::FontAttributes::default().with_axes(axes.iter().copied()),
+                axes,
+            )
+        } else {
+            (attrs(a.u32(5), a.u32(7), a.u32(6))?, Rc::default())
+        };
         let base = if a[3] == 0 {
             fallback.base()
         } else {
@@ -145,14 +159,17 @@ impl Process {
             fallback.map_prefix(&base, &family, attrs, &source.locale, &source.text)
         };
         let font = if let Some((collection, face)) = mapped {
-            let (index, font) = collection.font_for_face(&face).ok_or(dw::Error::NO_FONT)?;
-            let font = font.clone();
-            let collection = Rc::new(Canvas::Collection(collection));
-            let family = Rc::new(Canvas::Family { collection, index });
-            Some(self.export(
-                Object::Canvas(Rc::new(Canvas::Font { family, font })),
-                I::WriteFont,
-            )?)
+            let (object, iid) = if slot == 4 {
+                let instance = face.resource()?.create_face(&axes)?;
+                (Canvas::Face(instance), I::WriteFontFace5)
+            } else {
+                let (index, font) = collection.font_for_face(&face).ok_or(dw::Error::NO_FONT)?;
+                let font = font.clone();
+                let collection = Rc::new(Canvas::Collection(collection));
+                let family = Rc::new(Canvas::Family { collection, index });
+                (Canvas::Font { family, font }, I::WriteFont)
+            };
+            Some(self.export(Object::Canvas(Rc::new(object)), iid)?)
         } else {
             None
         };
@@ -160,15 +177,15 @@ impl Process {
             host,
             &[
                 Write {
-                    address: a[8],
+                    address: length_out,
                     value: Value::Bytes(&(n as u32).to_le_bytes()),
                 },
                 Write {
-                    address: a[9],
+                    address: font_out,
                     value: Value::Interface(font),
                 },
                 Write {
-                    address: a[10],
+                    address: scale_out,
                     value: Value::Bytes(&scale.to_le_bytes()),
                 },
             ],

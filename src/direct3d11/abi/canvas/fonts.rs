@@ -187,6 +187,14 @@ pub(super) fn found(host: &mut impl Host, a: Arguments<'_>, result: Option<usize
     )
 }
 
+pub(super) fn family_model(model: u32) -> Result<dw::FamilyModel> {
+    match model {
+        0 => Ok(dw::FamilyModel::Typographic),
+        1 => Ok(dw::FamilyModel::WeightStretchStyle),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
+
 impl Process {
     pub(super) fn font_call(
         &mut self,
@@ -198,8 +206,23 @@ impl Process {
         match value.as_ref() {
             Canvas::Collection(c) => match slot {
                 3 => Ok(c.families().len() as u64),
-                7 => self.canvas_output(host, a[0], Canvas::Set(c.font_set())),
-                4 | 8 => {
+                7 | 12 => self.canvas_output(host, a[0], Canvas::Set(c.font_set())),
+                11 => Ok(c.model() as u64),
+                10 => {
+                    let name = name(host, a[0])?;
+                    let axes = axes::read(host, a[1], a.u32(2))?;
+                    let (family, list) = if let Some(index) = c.find_family_name(&name) {
+                        let family = Rc::new(Canvas::Family {
+                            collection: value.clone(),
+                            index,
+                        });
+                        (family, c.family_set(index)?.matching_axes(None, &axes)?)
+                    } else {
+                        (value.clone(), c.font_set().select(&[])?)
+                    };
+                    self.canvas_output(host, a[3], Canvas::List { family, list })
+                }
+                4 | 8 | 9 => {
                     let i = a.u32(0) as usize;
                     c.families().get(i).ok_or(Error::INVALID_ARGUMENT)?;
                     self.canvas_output(
@@ -281,8 +304,22 @@ impl Process {
                         )
                     }
                     6 => self.canvas_output(host, a[0], Canvas::Strings(family.names().clone())),
+                    13 => self.canvas_output(host, a[0], Canvas::Set(c.family_set(*index)?)),
+                    12 => {
+                        let axes = axes::read(host, a[0], a.u32(1))?;
+                        let list = c.family_set(*index)?.matching_axes(None, &axes)?;
+                        self.canvas_output(
+                            host,
+                            a[2],
+                            Canvas::List {
+                                family: value.clone(),
+                                list,
+                            },
+                        )
+                    }
                     8 => {
-                        let list = family.matching_order(attrs(a.u32(0), a.u32(1), a.u32(2))?);
+                        let order = family.matching_order(attrs(a.u32(0), a.u32(1), a.u32(2))?);
+                        let list = c.family_set(*index)?.select(&order)?;
                         self.canvas_output(
                             host,
                             a[3],
@@ -296,7 +333,11 @@ impl Process {
                 }
             }
             Canvas::List { family, list } => match slot {
+                3 if matches!(family.as_ref(), Canvas::Collection(_)) => {
+                    self.canvas_reference(host, a[0], family)
+                }
                 3 => self.font_call(host, family, 3, a),
+                9 => self.canvas_output(host, a[0], Canvas::Set(list.clone())),
                 4 => Ok(list.len() as u64),
                 6 => Ok(if (a.u32(0) as usize) < list.len() {
                     2
@@ -304,13 +345,16 @@ impl Process {
                     0
                 }),
                 5 | 7 | 8 => {
-                    let &index = list.get(a.u32(0) as usize).ok_or(Error::INVALID_ARGUMENT)?;
-                    self.font_call(
-                        host,
-                        family,
-                        if slot == 8 { 11 } else { 5 },
-                        Arguments::new(&[index as u64, a[1]]),
-                    )
+                    let font = list.font(a.u32(0) as usize)?;
+                    let value = if slot == 8 {
+                        Canvas::Reference(font.face.clone())
+                    } else {
+                        Canvas::Font {
+                            family: family.clone(),
+                            font: font.clone(),
+                        }
+                    };
+                    self.canvas_output(host, a[1], value)
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },

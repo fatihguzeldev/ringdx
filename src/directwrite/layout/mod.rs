@@ -166,7 +166,23 @@ impl Factory {
         em_size: f32,
         locale: &str,
     ) -> Result<TextFormat> {
-        let collection = self.system_collection();
+        self.text_format_for_model(
+            FamilyModel::WeightStretchStyle,
+            family,
+            attributes,
+            em_size,
+            locale,
+        )
+    }
+    pub fn text_format_for_model(
+        &self,
+        model: FamilyModel,
+        family: &str,
+        attributes: FontAttributes,
+        em_size: f32,
+        locale: &str,
+    ) -> Result<TextFormat> {
+        let collection = self.system_collection().regroup(model)?;
         let face = collection.face(family, attributes).or_else(|_| {
             collection
                 .fallback(locale)

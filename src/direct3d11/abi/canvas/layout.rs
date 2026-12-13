@@ -188,16 +188,30 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
-            15 => {
+            15 | 54 => {
                 let family = name(host, a[0])?;
-                let locale = name(host, a[6])?;
-                let attributes = attrs(a.u32(2), a.u32(4), a.u32(3))?;
-                let em = f32::from_bits(a.u32(5));
-                let format = if a[1] == 0 {
+                let (i, attributes, axes) = if slot == 54 {
+                    let axes = axes::read(host, a[2], a.u32(3))?;
+                    (
+                        4,
+                        dw::FontAttributes::default().with_axes(axes.iter().copied()),
+                        axes,
+                    )
+                } else {
+                    (5, attrs(a.u32(2), a.u32(4), a.u32(3))?, Rc::default())
+                };
+                let locale = name(host, a[i + 1])?;
+                let em = f32::from_bits(a.u32(i));
+                let mut format = if a[1] == 0 {
                     if let Some(fonts) = host.dwrite_system_fonts(false)? {
                         self.refresh_system_fonts(fonts)
                     }
-                    factory.text_format(&family, attributes, em, &locale)?
+                    let model = if slot == 54 {
+                        dw::FamilyModel::Typographic
+                    } else {
+                        dw::FamilyModel::WeightStretchStyle
+                    };
+                    factory.text_format_for_model(model, &family, attributes, em, &locale)?
                 } else {
                     let c = self.canvas_value(host, a[1], I::WriteFontCollection)?;
                     let Canvas::Collection(c) = c.as_ref() else {
@@ -211,9 +225,10 @@ impl Process {
                         ..TextFormat::new(face, em, &locale)?
                     }
                 };
+                format.style.font_axes = axes;
                 self.canvas_output(
                     host,
-                    a[7],
+                    a[i + 2],
                     Canvas::Format(Box::new(RefCell::new(format)), Default::default()),
                 )
             }

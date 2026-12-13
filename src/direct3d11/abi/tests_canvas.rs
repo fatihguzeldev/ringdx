@@ -913,6 +913,18 @@ fn fallback_builder_pins_a_collection_and_maps_only_the_matching_utf16_prefix() 
         overlap[10] = out + 8;
         assert_eq!(call!(fallback, 3, &overlap), Err(Error::INVALID_ARGUMENT));
         assert_eq!(memory::pointer(&h, out + 8).unwrap(), font);
+        let values = h.store(232, [*b"wght", 600f32.to_le_bytes()].as_flattened());
+        call!(
+            fallback,
+            4,
+            &[57, 5, 3, 0, 0, values, 1, out, out + 4, out + 8]
+        )
+        .unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 2);
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out + 4).unwrap()), 1.25);
+        let face = memory::pointer(&h, out + 8).unwrap();
+        assert_eq!(call!(face, 43, &[72]), Ok(1));
+        assert!(call!(face, 53, &[]).unwrap() > 0);
     }
 }
 

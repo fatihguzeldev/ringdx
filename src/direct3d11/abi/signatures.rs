@@ -342,6 +342,7 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteFontFallback1 => const { &[h(11)] },
             Self::WriteFontFallback => const { &[h(12)] },
             Self::WriteFontFallbackBuilder => const { &[h(9), h(2), h(2)] },
             Self::WriteFontCollection => const { &[u(1), h(3), h(4), h(3)] },
@@ -448,6 +449,13 @@ impl Interface {
             Self::WriteFontFace5 => const { &[u(1), h(3), u(1), h(2), u(2)] },
             Self::WriteFontFace4 => const { &[h(5), u(1), h(6), v(2)] },
             Self::WriteAsyncResult => const { &[Signature::new(1, ReturnKind::Pointer), h(1)] },
+            Self::WriteFactory6 => {
+                const { &[h(7), h(4), h(3), h(4), h(4), h(2), with_float(h(8), 5)] }
+            }
+            Self::WriteFontFamily2 => const { &[h(4), h(2)] },
+            Self::WriteFontList2 => const { &[h(2)] },
+            Self::WriteFontCollection2 => const { &[h(3), h(5), u(1), h(2)] },
+            Self::WriteFontFace6 => const { &[h(3), h(3)] },
             Self::WriteFactory5 => const { &[h(2), h(2), h(4), u(3), h(5)] },
             Self::WriteInMemoryFontFileLoader => const { &[h(6), u(1)] },
             Self::WriteRemoteFontFileLoader => const { &[h(4), h(4), h(5)] },

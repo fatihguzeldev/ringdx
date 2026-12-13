@@ -18,6 +18,7 @@ pub(in super::super) struct Reference {
     pub(super) loader: Rc<Loader>,
     pub(super) record: Rc<Record>,
     pub(super) index: u32,
+    pub(super) axes: Rc<[dw::FontAxisValue]>,
     pub(super) queue: dw::FontDownloads,
 }
 
@@ -39,7 +40,11 @@ impl Record {
 }
 impl Reference {
     pub(super) fn face(&self) -> Result<dw::FontFace> {
-        Ok(self.record.local(&self.loader)?.face(self.index)?)
+        let face = self.record.local(&self.loader)?.face(self.index)?;
+        if self.axes.is_empty() {
+            return Ok(face);
+        }
+        Ok(face.resource()?.create_face(&self.axes)?)
     }
 }
 
@@ -212,31 +217,59 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         let font = &r.record.font;
-        match slot{
-            3|4=>{
-                if slot==4 && a.u32(0)!=0{return Err(if a.u32(0)>3{Error::INVALID_ARGUMENT}else{NOT_IMPLEMENTED});}
-                self.canvas_output(host,a[usize::from(slot==4)],Canvas::Face(r.face()?))
+        match slot {
+            18 => Ok(r.axes.len() as u64),
+            19 => axes::write(host, &r.axes, a[0], a.u32(1), None),
+            3 | 4 | 17 => {
+                if slot == 4 && a.u32(0) != 0 {
+                    return Err(if a.u32(0) > 3 {
+                        Error::INVALID_ARGUMENT
+                    } else {
+                        NOT_IMPLEMENTED
+                    });
+                }
+                self.canvas_output(host, a[usize::from(slot == 4)], Canvas::Face(r.face()?))
             }
-            5=>Ok(self.canvas_value(host,a[0],I::WriteFontFaceReference).is_ok_and(|v|matches!(v.as_ref(),Canvas::RemoteReference(other) if Rc::ptr_eq(&other.record,&r.record)&&other.index==r.index)).into()),
-            6=>Ok(r.index.into()),
-            7=>Ok(0),
-            8=>self.canvas_output(host,a[0],Canvas::RemoteFile(r.loader.clone(),r.record.clone())),
-            9=>Ok(font.local_size()?),
-            10=>Ok(font.metadata()?.size),
-            11=>memory::bytes(host,a[0],&font.metadata()?.validator.to_le_bytes()),
-            12=>Ok(font.locality()?.into()),
-            13..=16=>{
-                let (start,size)=if slot==16{(a[0],a[1])}else{
-                    if slot!=13{
-                        sets::validate_units(host,a[0],a.u32(1))?;
-                        if a.u32(1)==0{return Ok(0);}
+            5 => {
+                let same = self
+                    .canvas_value(host, a[0], I::WriteFontFaceReference)
+                    .is_ok_and(|v| {
+                        let Canvas::RemoteReference(other) = v.as_ref() else {
+                            return false;
+                        };
+                        Rc::ptr_eq(&other.record, &r.record)
+                            && other.index == r.index
+                            && other.axes == r.axes
+                    });
+                Ok(same.into())
+            }
+            6 => Ok(r.index.into()),
+            7 => Ok(0),
+            8 => self.canvas_output(
+                host,
+                a[0],
+                Canvas::RemoteFile(r.loader.clone(), r.record.clone()),
+            ),
+            9 => Ok(font.local_size()?),
+            10 => Ok(font.metadata()?.size),
+            11 => memory::bytes(host, a[0], &font.metadata()?.validator.to_le_bytes()),
+            12 => Ok(font.locality()?.into()),
+            13..=16 => {
+                let (start, size) = if slot == 16 {
+                    (a[0], a[1])
+                } else {
+                    if slot != 13 {
+                        sets::validate_units(host, a[0], a.u32(1))?;
+                        if a.u32(1) == 0 {
+                            return Ok(0);
+                        }
                     }
-                    (0,font.metadata()?.size)
+                    (0, font.metadata()?.size)
                 };
-                r.queue.enqueue(font,start,size)?;
+                r.queue.enqueue(font, start, size)?;
                 Ok(0)
             }
-            _=>Err(NOT_IMPLEMENTED)
+            _ => Err(NOT_IMPLEMENTED),
         }
     }
     pub(super) fn remote_stream(

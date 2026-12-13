@@ -124,7 +124,7 @@ pub(super) enum Canvas {
     },
     List {
         family: Rc<Canvas>,
-        list: Vec<usize>,
+        list: dw::FontSet,
     },
     Font {
         family: Rc<Canvas>,
@@ -195,30 +195,30 @@ impl Canvas {
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory2,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
-            Self::Writing(..) => I::WriteFactory5,
+            Self::Writing(..) => I::WriteFactory6,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference1,
             Self::FontResource(_) => I::WriteFontResource,
             Self::Set(_) => I::WriteFontSet1,
             Self::SetBuilder(_) => I::WriteFontSetBuilder2,
             Self::StringList(_) => I::WriteStringList,
-            Self::Fallback(_) => I::WriteFontFallback,
+            Self::Fallback(_) => I::WriteFontFallback1,
             Self::Builder(_) => I::WriteFontFallbackBuilder,
-            Self::Collection(_) => I::WriteFontCollection1,
-            Self::Family { .. } => I::WriteFontFamily1,
-            Self::List { .. } => I::WriteFontList1,
+            Self::Collection(_) => I::WriteFontCollection2,
+            Self::Family { .. } => I::WriteFontFamily2,
+            Self::List { .. } => I::WriteFontList2,
             Self::Font { .. } => I::WriteFont3,
             Self::Strings(_) => I::WriteLocalizedStrings,
             Self::Http(_) => I::WriteRemoteFontFileLoader,
             Self::RemoteFile(..) => I::WriteFontFile,
             Self::RemoteStream(_) => I::WriteRemoteFontFileStream,
-            Self::RemoteReference(_) => I::WriteFontFaceReference,
+            Self::RemoteReference(_) => I::WriteFontFaceReference1,
             Self::Async(_) => I::WriteAsyncResult,
             Self::Memory(_) => I::WriteInMemoryFontFileLoader,
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
-            Self::Face(_) => I::WriteFontFace5,
+            Self::Face(_) => I::WriteFontFace6,
         }
     }
 }
@@ -292,7 +292,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory5
+            I::WriteFactory6
         } else {
             I::D2dFactory2
         };
@@ -394,7 +394,7 @@ impl Process {
                 44 => self.canvas_output(host, args[0], Canvas::Memory(Rc::default())),
                 45 => self.http_loader(host, args),
                 46 | 47 => self.container_call(host, slot, args),
-                33..=37 => self.create_set(host, factory, queue, slot, args),
+                33..=37 | 48..=53 => self.create_set(host, factory, queue, slot, args),
                 39 => self.canvas_reference(host, args[0], queue),
                 3 | 38 => {
                     let out = usize::from(slot == 38);
@@ -420,10 +420,10 @@ impl Process {
                     let collection = host.dwrite_eudc_fonts(args.u32(1) != 0)?;
                     self.canvas_output(host, args[0], Canvas::Collection(collection))
                 }
-                15 | 16 | 18..=20 => self.create_text(host, factory, slot, args),
+                15 | 16 | 18..=20 | 54 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
-            Canvas::Fallback(f) => self.map_characters(host, f, args),
+            Canvas::Fallback(f) => self.map_characters(host, f, slot, args),
             Canvas::Builder(b) => self.builder_call(host, b, slot, args),
             Canvas::Http(loader) => self.http_call(host, loader, slot, args),
             Canvas::RemoteFile(loader, record) => {

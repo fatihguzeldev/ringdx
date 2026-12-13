@@ -112,6 +112,15 @@ impl Process {
             54 => write(host, &face.font_axis_values()?, a[0], a.u32(1), None),
             55 => Ok(face.has_variations().into()),
             56 => self.canvas_output(host, a[0], Canvas::FontResource(face.resource()?)),
+            58 | 59 => {
+                let model = fonts::family_model(a.u32(0))?;
+                let strings = if slot == 58 {
+                    face.family_names(model)?
+                } else {
+                    face.face_names(model)?
+                };
+                self.canvas_output(host, a[1], Canvas::Strings(strings))
+            }
             57 => Ok(self
                 .face_of(host, a[0], I::WriteFontFace)
                 .is_ok_and(|other| face.same_instance(&other))

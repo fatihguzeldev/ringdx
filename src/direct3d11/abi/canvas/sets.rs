@@ -148,8 +148,20 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
-            33 | 34 => {
-                if slot == 33
+            33 | 34 | 48 => {
+                let axes = if slot == 48 {
+                    axes::read(host, a[3], a.u32(4))?
+                } else {
+                    Rc::default()
+                };
+                let out = if slot == 48 {
+                    a[5]
+                } else if slot == 34 {
+                    a[4]
+                } else {
+                    a[3]
+                };
+                if slot != 34
                     && let Canvas::RemoteFile(loader, record) =
                         self.canvas_value(host, a[0], I::WriteFontFile)?.as_ref()
                 {
@@ -168,10 +180,11 @@ impl Process {
                         record: record.clone(),
                         index: a.u32(1),
                         queue: queue.downloads.clone(),
+                        axes,
                     };
-                    return self.canvas_output(host, a[3], Canvas::RemoteReference(r));
+                    return self.canvas_output(host, out, Canvas::RemoteReference(r));
                 }
-                let (file, i) = if slot == 33 {
+                let (file, i) = if slot != 34 {
                     (self.font_file(host, a[0])?, 1)
                 } else {
                     (Self::local_file(host, a[0], a[1])?, 2)
@@ -183,13 +196,33 @@ impl Process {
                 if a.u32(i + 1) != 0 {
                     return Err(NOT_IMPLEMENTED);
                 }
-                self.canvas_output(host, a[i + 2], Canvas::Reference(file.face(index)?))
+                let mut face = file.face(index)?;
+                if !axes.is_empty() {
+                    face = face.resource()?.create_face(&axes)?;
+                }
+                self.canvas_output(host, out, Canvas::Reference(face))
             }
-            35 => {
+            49 => {
+                let face = self.font_file(host, a[0])?.face(a.u32(1))?;
+                self.canvas_output(host, a[2], Canvas::FontResource(face.resource()?))
+            }
+            35 | 50 => {
                 let set = factory.system_collection().font_set();
-                self.canvas_output(host, a[0], Canvas::Set(set))
+                self.canvas_output(host, a[usize::from(slot == 50)], Canvas::Set(set))
             }
-            36 => self.canvas_output(host, a[0], Canvas::SetBuilder(RefCell::default())),
+            51 | 52 => {
+                let model = fonts::family_model(a.u32(1))?;
+                let c = if slot == 51 {
+                    if let Some(fonts) = host.dwrite_system_fonts(false)? {
+                        self.refresh_system_fonts(fonts);
+                    }
+                    factory.system_collection().regroup(model)?
+                } else {
+                    self.font_set(host, a[0])?.collection_model(model)?
+                };
+                self.canvas_output(host, a[2], Canvas::Collection(c))
+            }
+            36 | 53 => self.canvas_output(host, a[0], Canvas::SetBuilder(RefCell::default())),
             37 => {
                 let collection = self.font_set(host, a[0])?.collection()?;
                 self.canvas_output(host, a[1], Canvas::Collection(collection))

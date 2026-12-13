@@ -188,3 +188,71 @@ fn font_set_axis_overloads_report_counts_before_writing_and_allow_repeated_indic
         assert_eq!(call!(later, 3, &[]), Ok(1));
     }
 }
+
+#[test]
+fn factory6_groups_by_typographic_override_and_returns_axis_aware_lists() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, base) = writing(width);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$s:expr,$a:expr) => {{
+                call!($o, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let iid = h.store(96, &Interface::WriteFactory6.iid());
+        let f = object!(base, 0, &[iid, out]);
+        let system = object!(f, 50, &[0, out]);
+        let reference = object!(system, 22, &[0, out]);
+        let file = object!(reference, 8, &[out]);
+        let resource = object!(f, 49, &[file, 0, out]);
+        assert_eq!(call!(resource, 4, &[]), Ok(0));
+        let settings = [*b"wght", 600f32.to_le_bytes()];
+        let axis = h.store(128, settings.as_flattened());
+        let instance = object!(f, 48, &[file, 0, 0, axis, 1, out]);
+        let builder = object!(f, 53, &[out]);
+        let name = wide(&mut h, 160, "Family");
+        let locale = wide(&mut h, 188, "en");
+        let n = memory::pointer_bytes(&h);
+        let prop = h.store(224, &2u32.to_le_bytes());
+        h.store(224 + n, &name.to_le_bytes()[..n]);
+        h.store(224 + 2 * n, &locale.to_le_bytes()[..n]);
+        call!(builder, 3, &[instance, prop, 1]).unwrap();
+        let set = object!(builder, 6, &[out]);
+        assert_eq!(call!(f, 52, &[set, 2, out]), Err(Error::INVALID_ARGUMENT));
+        let collection = object!(f, 52, &[set, 0, out]);
+        assert_eq!(call!(collection, 11, &[]), Ok(0));
+        let legacy = object!(f, 51, &[0, 1, out]);
+        assert_eq!(call!(legacy, 11, &[]), Ok(1));
+        assert_eq!(object!(collection, 12, &[out]), set);
+        let family = object!(collection, 9, &[0, out]);
+        let list = object!(family, 12, &[axis, 1, out]);
+        let by_name = object!(collection, 10, &[name, axis, 1, out]);
+        assert_eq!(call!(by_name, 4, &[]), Ok(1));
+        let subset = object!(list, 9, &[out]);
+        assert_eq!(call!(subset, 3, &[]), Ok(1));
+        let other = object!(list, 8, &[0, out]);
+        assert_eq!(call!(other, 5, &[instance]), Ok(1));
+        let format = object!(
+            f,
+            54,
+            &[
+                name,
+                collection,
+                axis,
+                1,
+                u64::from(16f32.to_bits()),
+                locale,
+                out
+            ]
+        );
+        assert_eq!(call!(format, 39, &[]), Ok(1));
+        call!(format, 40, &[out, 1]).unwrap();
+        assert_eq!(memory::read::<8>(&h, out).unwrap(), settings.as_flattened());
+    }
+}

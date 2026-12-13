@@ -33,7 +33,7 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
         || !program.instructions.iter().any(|step| {
             matches!(
                 step,
-                Step::If { .. } | Step::Switch(_) | Step::Loop | Step::Return(Some(_))
+                Step::If { .. } | Step::Switch(_) | Step::Loop { .. } | Step::Return(Some(_))
             )
         })
     {
@@ -68,7 +68,7 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                     parent: scope,
                 });
             }
-            Step::Loop => {
+            Step::Loop { .. } => {
                 let node = dependence.node();
                 dependence.link(control, node);
                 blocks.push(frames.len());

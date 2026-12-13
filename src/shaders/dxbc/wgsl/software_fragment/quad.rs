@@ -101,7 +101,7 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
                 )
                 .unwrap();
             }
-            Step::Loop => {
+            Step::Loop { .. } => {
                 writeln!(result, "{{\nlet dx_before{i} = dx_mask;\nvar dx_pending{i} = dx_mask;\nwhile dx_pending{i} != 0u {{\nvar dx_current{i} = dx_pending{i};\ndx_mask = dx_current{i};").unwrap();
                 blocks.push(Block {
                     index: i,

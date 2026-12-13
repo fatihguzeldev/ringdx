@@ -610,7 +610,7 @@ fn emit_bound(program: &crate::shaders::dxbc::tokens::Program, declared: u32) ->
     if program
         .instructions
         .iter()
-        .any(|step| matches!(step, Step::Loop | Step::Call { .. }))
+        .any(|step| matches!(step, Step::Loop { .. } | Step::Call { .. }))
     {
         return declared;
     }

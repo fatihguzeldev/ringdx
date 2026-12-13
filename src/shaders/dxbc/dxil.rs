@@ -198,6 +198,17 @@ mod tests {
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
         let pipeline = Pipeline::link(&vertex, &branch).unwrap();
         assert!(pipeline.source().contains("(input_coverage & ("));
+        assert!(!pipeline.source().contains("subgroup_uniformity"));
+        let (tokens, _) = registers(fixture!("wave_loop.ps")).unwrap();
+        let looping =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        let pipeline = Pipeline::link(&vertex, &looping).unwrap();
+        assert!(pipeline.source().contains("subgroupAny("));
+        assert!(
+            pipeline
+                .source()
+                .contains("@diagnostic(off, subgroup_uniformity) loop {")
+        );
         let (tokens, _) = registers(fixture!("wave64.ps")).unwrap();
         let wide =
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();

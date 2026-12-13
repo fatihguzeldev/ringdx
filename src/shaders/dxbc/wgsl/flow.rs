@@ -50,7 +50,7 @@ impl<'a> Flow<'a> {
                     targets[pc] = alternative.unwrap_or(end) + 1;
                 }
                 Step::EndLoop => blocks.push(Block::Loop(pc)),
-                Step::Loop => {
+                Step::Loop { .. } => {
                     let Some(Block::Loop(end)) = blocks.pop() else {
                         unreachable!("validated DXBC loop");
                     };
@@ -178,7 +178,7 @@ impl Flow<'_> {
             }
             Step::Else
             | Step::EndIf
-            | Step::Loop
+            | Step::Loop { .. }
             | Step::EndLoop
             | Step::SwitchCases(_)
             | Step::EndSwitch

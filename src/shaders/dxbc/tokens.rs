@@ -745,7 +745,9 @@ pub(super) enum Step {
     },
     Else,
     EndIf,
-    Loop,
+    Loop {
+        wave_vote: bool,
+    },
     EndLoop,
     Switch(Source),
     SwitchCases(Vec<Option<u32>>),
@@ -2984,10 +2986,14 @@ impl Program {
                     flow.end_if(&mut defined, at)?;
                     program.instructions.push(Step::EndIf);
                 }
-                48 if controls == 0 => {
+                48 | 0x70f if controls == 0 => {
+                    let wave_vote = code == 0x70f;
+                    if wave_vote && (stage != Stage::Pixel || model == BindingModel::Registers) {
+                        return Err(ShaderError::invalid(at, "unexpected DXIL wave loop"));
+                    }
                     declarations = false;
                     flow.begin_loop(at)?;
-                    program.instructions.push(Step::Loop);
+                    program.instructions.push(Step::Loop { wave_vote });
                 }
                 22 if controls == 0 => {
                     flow.end_loop(&mut defined, at)?;

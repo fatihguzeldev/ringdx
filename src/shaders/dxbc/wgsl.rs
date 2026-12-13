@@ -786,7 +786,14 @@ fn emit_program_with_discard(
                     result.push_str("if dx_return { break; }\n");
                 }
             }
-            Step::Loop => {
+            Step::Loop { wave_vote } => {
+                // The DXIL loop closes all conditional arms before exchanges
+                // and exits only on a subgroupAny vote. Tint can still trace
+                // the vote back to per-pixel coverage. Scope the diagnostic to
+                // this generated loop, never to unrelated guest control flow.
+                if *wave_vote {
+                    result.push_str("@diagnostic(off, subgroup_uniformity) ");
+                }
                 result.push_str("loop {\n");
                 continue;
             }
@@ -1072,7 +1079,7 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         Step::If { .. }
         | Step::Else
         | Step::EndIf
-        | Step::Loop
+        | Step::Loop { .. }
         | Step::EndLoop
         | Step::Switch(_)
         | Step::SwitchCases(_)

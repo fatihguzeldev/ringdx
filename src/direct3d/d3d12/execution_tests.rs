@@ -338,7 +338,7 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
         panic!()
     };
     for cmd in [cpu, args, count] {
-        assert!(cmd.mesh_upload_zero());
+        assert_eq!(cmd.mesh_record_count(), Some(0));
     }
     upload
         .write(
@@ -348,9 +348,9 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
                 .as_flattened(),
         )
         .unwrap();
-    assert!(!cpu.mesh_upload_zero());
-    assert!(!args.mesh_upload_zero());
-    assert!(!count.mesh_upload_zero());
+    assert_eq!(cpu.mesh_record_count(), Some(1));
+    assert_eq!(args.mesh_record_count(), Some(1));
+    assert_eq!(count.mesh_record_count(), None);
     assert!(args.uploaded_mesh().is_none());
     assert!(count.uploaded_mesh().is_none());
     assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4]]));
@@ -358,6 +358,8 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
     assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4], [5, 6, 7]]));
     upload.write(0, &0u32.to_le_bytes()).unwrap();
     assert_eq!(cpu.uploaded_mesh().unwrap().next(), None);
+    assert_eq!(args.mesh_record_count(), Some(0));
+    assert_eq!(count.mesh_record_count(), None);
 }
 
 #[test]

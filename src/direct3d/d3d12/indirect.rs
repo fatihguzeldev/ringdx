@@ -117,6 +117,11 @@ impl CommandList {
     }
 }
 
+fn word(bytes: &[u8], offset: u32) -> u32 {
+    let start = offset as usize;
+    u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap())
+}
+
 impl Indirect {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>) -> Result<()> {
         states.access_buffer_range(
@@ -130,30 +135,33 @@ impl Indirect {
         Ok(())
     }
 
-    // An untouched upload heap has no CPU allocation. Either all-zero
-    // argument records or an all-zero count makes the entire call empty.
-    pub(super) fn mesh_upload_zero(&self) -> bool {
-        let zero = |b: &Buffer| b.heap_type() == HeapType::Upload && b.memory().is_initial_zero();
-        zero(&self.args) || self.count.as_ref().is_some_and(|(b, _)| zero(b))
+    // Only uploads are immutable GPU inputs after mapping capture. Even when
+    // the arguments are GPU-owned, the count can eliminate unused records.
+    pub(super) fn mesh_record_count(&self) -> Option<u32> {
+        if self.max == 0
+            || (self.args.heap_type() == HeapType::Upload && self.args.memory().is_initial_zero())
+        {
+            return Some(0);
+        }
+        let Some((count, offset)) = &self.count else {
+            return Some(self.max);
+        };
+        if count.heap_type() != HeapType::Upload {
+            return None;
+        }
+        if count.memory().is_initial_zero() {
+            return Some(0);
+        }
+        let bytes = count.memory().cpu_contents()?;
+        Some(word(&bytes, *offset).min(self.max))
     }
 
-    // Called during encode, after mapped uploads have been captured. A
-    // default heap can have an older CPU copy while earlier GPU work runs.
     pub(super) fn uploaded_mesh(&self) -> Option<impl Iterator<Item = [u32; 3]>> {
-        let upload = |buffer: &Buffer| {
-            (buffer.heap_type() == HeapType::Upload)
-                .then(|| buffer.memory().cpu_contents())
-                .flatten()
-        };
-        let word = |bytes: &[u8], offset: u32| {
-            let start = offset as usize;
-            u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap())
-        };
-        let count = match &self.count {
-            Some((buffer, offset)) => word(&upload(buffer)?, *offset).min(self.max),
-            None => self.max,
-        };
-        let args = upload(&self.args)?;
+        if self.args.heap_type() != HeapType::Upload {
+            return None;
+        }
+        let count = self.mesh_record_count()?;
+        let args = self.args.memory().cpu_contents()?;
         // Recording checked the full range, including padding and placed offsets.
         Some((0..count).map(move |i| {
             let start = self.offset + i * self.stride;

@@ -40,14 +40,15 @@ impl<'a> Graphics<'a> {
         cmd: &Indirect,
         queries: &Active,
     ) -> Result<()> {
-        if cmd.max == 0 || cmd.mesh_upload_zero() {
-            return Ok(());
-        }
         if let Some(grids) = cmd.uploaded_mesh() {
             // Match the GPU normalizer: out-of-contract grids do no work.
             for groups in grids.filter(|&g| valid_grid(g)) {
                 self.mesh(renderer, groups, queries)?;
             }
+            return Ok(());
+        }
+        let records = cmd.mesh_record_count().unwrap_or(cmd.max);
+        if records == 0 {
             return Ok(());
         }
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
@@ -58,7 +59,7 @@ impl<'a> Graphics<'a> {
         let params = BufferMemory::zeroed(RECORD_BYTES);
         let implicit = BufferMemory::new(cmd.max.to_le_bytes().into());
         let stream = cmd.counted().unwrap_or_else(|| cmd.span(&implicit, 0));
-        for first in 0..stream.records {
+        for first in 0..records {
             let record = CountedIndirect {
                 offset: stream.offset + first * stream.stride,
                 first,

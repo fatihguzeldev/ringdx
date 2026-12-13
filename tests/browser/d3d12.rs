@@ -9,6 +9,7 @@ use ringdx::{
 use wasm_bindgen::JsValue;
 
 include!("nonuniform.rs");
+include!("d3d12_preraster.rs");
 
 pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let adapter = Factory::new(vec![AdapterDesc::new(17)])
@@ -19,6 +20,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .create(1, adapter, renderer)
         .map_err(js)?;
     nonuniform(renderer, &device).await?;
+    verify_preraster(renderer, &device).await?;
     let before = renderer.statistics().readbacks;
     let words = structured_counts(renderer, &device).await.map_err(js)?;
     if words != [9, 42, 42, 0, 3, 77, 26, 125, 125, u32::MAX]

@@ -1,0 +1,133 @@
+// VS+GS and VS+HS+DS share u1 across two targetless draws. Keep each pair
+// resident and observe both the counter word and typed texture in one read.
+async fn verify_preraster(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
+    let before = renderer.statistics().readbacks;
+    let words = preraster_words(renderer, device).await.map_err(js)?;
+    // 3 vertex + 1 geometry + 3 vertex + 1 hull + 7 domain invocations.
+    // Domain writes the second texel. All four stages share one counter.
+    if words != [15, 8, 7] || renderer.statistics().readbacks != before + 1 {
+        return Err(js(format!(
+            "D3D12 graphics stage UAV counts {words:?}, readbacks {}",
+            renderer.statistics().readbacks - before
+        )));
+    }
+    Ok(())
+}
+
+async fn preraster_words(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> d3d12::Result<[u32; 3]> {
+    use ringdx::graphics::{
+        BufferImageCopy, PixelFormat, Rect, TypedFormat,
+        modern::{InputTopology, VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let vertices = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
+    vertices.write(
+        0,
+        bytemuck::cast_slice(&[[-1f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]]),
+    )?;
+    let storage = device.create_buffer(HeapType::Default, 4100, S::UNORDERED_ACCESS)?;
+    let texture = device.create_texture_2d(
+        [2, 1],
+        PixelFormat::Typed(TypedFormat::R32Uint),
+        1,
+        4,
+        S::UNORDERED_ACCESS,
+    )?;
+    let result = device.create_buffer(HeapType::Readback, 520, S::COPY_DEST)?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.set_vertex_buffer(&vertices, 0, 16);
+    for typed in [false, true] {
+        let (vs, gs, (hs, ds)) = if typed {
+            (
+                modern_shader_bytes::typed_uav_vertex_shader(),
+                modern_shader_bytes::typed_uav_geometry_shader(),
+                modern_shader_bytes::typed_uav_tessellation_shaders(),
+            )
+        } else {
+            (
+                modern_shader_bytes::counted_vertex_shader(),
+                modern_shader_bytes::counted_geometry_shader(),
+                modern_shader_bytes::counted_tessellation_shaders(),
+            )
+        };
+        for (shaders, topology) in [
+            (
+                d3d12::ShaderSet {
+                    vertex: &vs,
+                    geometry: &gs,
+                    ..Default::default()
+                },
+                InputTopology::Regular(Assembly::Triangles),
+            ),
+            (
+                d3d12::ShaderSet {
+                    vertex: &vs,
+                    hull: &hs,
+                    domain: &ds,
+                    ..Default::default()
+                },
+                InputTopology::Patch(3),
+            ),
+        ] {
+            let table = device
+                .create_graphics_pipeline_stages(
+                    shaders,
+                    topology,
+                    &[VertexAttribute {
+                        location: 0,
+                        offset: 0,
+                        format: VertexFormat::Float4,
+                    }],
+                )?
+                .create_table()?;
+            if typed {
+                table.vertex().write_texture_uav(1, Some(&texture))?;
+            } else {
+                table
+                    .vertex()
+                    .write_uav_with_counter(1, (&storage, 0..16), (&storage, 4096))?;
+            }
+            list.set_graphics_table(&table);
+            list.draw_instanced(0..3, 0..1);
+            list.uav_barrier(None);
+        }
+    }
+    list.transition_buffer(
+        &storage,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 0, &storage, 4096, 4);
+    list.transition_texture(
+        &texture,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_texture(
+        &result,
+        &texture,
+        BufferImageCopy {
+            offset: 512,
+            pitch: 256,
+            region: Rect {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: 1,
+            },
+            to_image: false,
+        },
+    );
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    let data = result.readback(renderer, 0, 520).await?;
+    Ok([0, 512, 516].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap())))
+}

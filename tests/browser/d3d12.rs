@@ -289,6 +289,14 @@ async fn verify_dxil_control_flow(
     for &x in &input {
         expected.push(u32::from(x > 8) ^ (u32::from(x < 8) << 16));
     }
+    let tail = std::array::from_fn::<_, 8, _>(|i| input[i] + 32 + i as u32);
+    let xor = tail.iter().fold(0, |a, x| a ^ x);
+    let sum = tail.iter().sum::<u32>();
+    for i in 0..8 {
+        let prefix = tail[..i].iter().filter(|&&x| x >= 45).count() as u32;
+        let flags = 3 | ((i == 0) as u32) << 2;
+        expected.push(prefix + (xor << 4) + (sum << 10) + (8 << 16) + (flags << 24));
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -336,6 +344,7 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/wide_loop.cs.dxil"),
         include_bytes!("../support/dxil/wave.cs.dxil"),
         include_bytes!("../support/dxil/predicate.cs.dxil"),
+        include_bytes!("../support/dxil/partial.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

@@ -22,7 +22,7 @@ struct Body {
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
     entry_block: bool,
-    wave_scratch: bool,
+    wave_address: Option<Value>,
     reads_status: bool,
     at: usize,
 }
@@ -464,7 +464,7 @@ impl Body {
             (110..=121 | 135 | 136, _, _) => self.wave(op, name, args)?,
             _ => return Err(ShaderError::unsupported(at, "DXIL intrinsic or overload")),
         };
-        if matches!(op, 71 | 110 | 113 | 114) {
+        if matches!(op, 71 | 110 | 113..=115) {
             return result.predicate(at).map(Some);
         }
         Ok(Some(result))
@@ -704,7 +704,7 @@ pub(super) fn program(
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
         entry_block: true,
-        wave_scratch: false,
+        wave_address: None,
         reads_status: records
             .iter()
             .any(|r| r.block == 12 && r.code == 26 && r.args.get(1) == Some(&4)),
@@ -729,7 +729,7 @@ pub(super) fn program(
     } else {
         flow::lower(&mut body, &mut values, ops, count)?;
     }
-    if body.wave_scratch {
+    if body.wave_address.is_some() {
         words.extend([0x0400_009f, 0x0011_f000, 0, body.sig.threads * 4]);
     }
     for (i, mask) in body.thread_mask.into_iter().enumerate() {

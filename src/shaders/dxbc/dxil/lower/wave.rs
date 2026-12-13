@@ -11,12 +11,15 @@ fn uint(v: u32) -> Value {
 impl Body {
     fn exchange(&mut self, id: Value, source: Value, value: Value) -> Result<Value> {
         let float = value.float(self.at)?;
-        let byte = self.scalar(41, &[id, uint(2)], false)?;
-        let other = self.scalar(41, &[source, uint(2)], false)?;
-        if self.wave_scratch {
+        let byte = if let Some(byte) = self.wave_address {
             self.code.push(0x0100_18be);
-        }
-        self.wave_scratch = true;
+            byte
+        } else {
+            let byte = self.scalar(41, &[id, uint(2)], false)?;
+            self.wave_address = Some(byte);
+            byte
+        };
+        let other = self.scalar(41, &[source, uint(2)], false)?;
         self.instruction(166, &[0x0011_f012, 0], &[byte, value])?;
         self.code.push(0x0100_18be);
         let dst = self.temp()?;
@@ -57,12 +60,22 @@ impl Body {
             value = self.scalar(55, &[lane, before, identity], float)?;
         }
         for stride in [1, 2, 4, 8, 16] {
+            if stride >= self.sig.threads {
+                break;
+            }
             let (peer, active) = if prefix {
                 let ok = self.scalar(80, &[lane, uint(stride)], false)?;
                 let prev = self.scalar(30, &[id, uint(stride.wrapping_neg())], false)?;
                 (self.scalar(55, &[ok, prev, id], false)?, Some(ok))
-            } else {
+            } else if self.sig.threads.is_multiple_of(WIDTH) {
                 (self.scalar(87, &[id, uint(stride)], false)?, None)
+            } else {
+                // In a partial wave the corresponding peer might not exist.
+                // Read the first lane of its subtree, or skip an empty subtree.
+                let other = self.scalar(87, &[id, uint(stride)], false)?;
+                let first = self.scalar(1, &[other, uint(!(stride - 1))], false)?;
+                let ok = self.scalar(79, &[first, uint(self.sig.threads)], false)?;
+                (self.scalar(55, &[ok, first, id], false)?, Some(ok))
             };
             let rhs = self.exchange(id, peer, value)?;
             let combined = if op == 35 {
@@ -82,11 +95,8 @@ impl Body {
     pub(super) fn wave(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
         let at = self.at;
         let threads = self.sig.threads;
-        if threads == 0 || !threads.is_multiple_of(WIDTH) {
-            return Err(ShaderError::unsupported(
-                at,
-                "DXIL wave requires full compute waves",
-            ));
+        if threads == 0 {
+            return Err(ShaderError::unsupported(at, "DXIL wave requires compute"));
         }
         if matches!((op, name, args), (112, "waveGetLaneCount", [])) {
             return Ok(uint(WIDTH));
@@ -121,11 +131,25 @@ impl Body {
                         return Err(invalid(at));
                     }
                     let idx = self.scalar(1, &[*index, uint(WIDTH - 1)], false)?;
-                    self.scalar(60, &[base, idx], false)?
+                    let requested = self.scalar(60, &[base, idx], false)?;
+                    if threads.is_multiple_of(WIDTH) {
+                        requested
+                    } else {
+                        // An inactive lane has no defined value. Use a valid
+                        // lane in this wave, keeping the scratch read in range.
+                        let active = self.scalar(79, &[requested, uint(threads)], false)?;
+                        self.scalar(55, &[active, requested, base], false)?
+                    }
                 } else {
                     base
                 };
                 self.exchange(id, address, v)
+            }
+            (115, "waveActiveAllEqual.i32", &[v]) if !v.float(at)? => {
+                let base = self.scalar(1, &[id, uint(!(WIDTH - 1))], false)?;
+                let first = self.exchange(id, base, v)?;
+                let eq = self.scalar(32, &[v, first], false)?;
+                self.reduce(id, lane, eq, 1, false)
             }
             (113, "waveAnyTrue", &[v])
             | (114, "waveAllTrue", &[v])

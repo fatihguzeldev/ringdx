@@ -7,6 +7,7 @@ use memory::at_u32 as word;
 
 const VS: usize = 1;
 const CS: usize = 6;
+const AS: usize = 24;
 const MS: usize = 25;
 const TAGS: usize = 29;
 
@@ -58,6 +59,42 @@ impl<'a> Stream<'a> {
                 .ok_or(Error::INVALID_ARGUMENT)?;
         }
         Ok(stream)
+    }
+
+    fn program(&self, host: &impl Host) -> Result<usize> {
+        let width = memory::pointer_bytes(host);
+        let mut present = [false; TAGS];
+        for tag in (VS..=CS).chain([AS, MS]) {
+            if let Some(shader) = self.0[tag] {
+                let pointer = memory::at_pointer(host, shader, 0);
+                let length = memory::at_pointer(host, shader, width);
+                if (pointer == 0) != (length == 0) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                present[tag] = pointer != 0;
+            }
+        }
+        if present[AS] && !present[MS] {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        match [VS, CS, MS].map(|tag| present[tag]) {
+            [true, false, false] => Ok(VS),
+            [false, true, false] => Ok(CS),
+            [false, false, true] => {
+                // Mesh shaders replace the input assembler, all traditional
+                // pre-raster stages and stream output. Validate the shape
+                // before following any nested guest bytecode pointers.
+                if present[3..=5].contains(&true)
+                    || self.0[7].is_some_and(|so| word(so, width) != 0 || word(so, 3 * width) != 0)
+                    || self.0[12].is_some_and(|ia| word(ia, width) != 0)
+                    || self.0[13].is_some_and(|cut| word(cut, 0) != 0)
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Ok(MS)
+            }
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 
     fn copy(&self, tag: usize, dst: &mut [u8], at: usize) {
@@ -186,20 +223,16 @@ impl Process {
         }
         let raw = memory::read_vec(h, base, len as usize)?;
         let stream = Stream::parse(&raw, width)?;
-        let has_shader =
-            |tag: usize| stream.0[tag].is_some_and(|s| memory::at_pointer(h, s, 0) != 0);
-        match [VS, CS, MS].map(has_shader) {
-            [true, false, false] => {
-                self.graphics_descriptor12(h, device, a, &stream.graphics(width)?)
-            }
-            [false, true, false] => {
+        match stream.program(h)? {
+            VS => self.graphics_descriptor12(h, device, a, &stream.graphics(width)?),
+            CS => {
                 let mut desc = [0; 7 * 8];
                 for (tag, index) in [(0, 0), (CS, 1), (18, 3), (19, 4), (20, 6)] {
                     stream.copy(tag, &mut desc, index * width);
                 }
                 self.compute_descriptor12(h, device, a, &desc)
             }
-            [false, false, true] => Err(Error::UNSUPPORTED),
+            MS => Err(Error::UNSUPPORTED),
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }

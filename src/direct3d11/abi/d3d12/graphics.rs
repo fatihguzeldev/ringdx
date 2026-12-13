@@ -63,6 +63,19 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn output(&self, h: &impl Host, raw: &[u8]) -> Result<api::OutputState> {
+        let width = memory::pointer_bytes(h);
+        let word = |at| memory::at_u32(raw, at);
+        if word(self.strip_cut + 56) > 1 || word(self.strip_cut + 8) > 8 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if memory::at_pointer(h, raw, self.cache + width) != 0 || word(self.cache + width * 2) != 0
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        output::output(raw, self.blend, self.raster, self.depth, self.strip_cut)
+    }
+
     pub fn new(width: usize) -> Self {
         let blend = if width == 8 { 120 } else { 64 };
         let raster = blend + 328 + 4;
@@ -104,24 +117,14 @@ impl Process {
         raw: &[u8],
     ) -> Result<u64> {
         let width = memory::pointer_bytes(h);
+        let fields = Layout::new(width);
+        let output = fields.output(h, raw)?;
         let Layout {
-            blend,
-            raster,
-            depth,
-            layout,
-            strip_cut,
-            cache,
-            ..
-        } = Layout::new(width);
+            layout, strip_cut, ..
+        } = fields;
         let word = |at| memory::at_u32(raw, at);
         let ptr = |at| memory::at_pointer(h, raw, at);
         let field = |index| ptr(index * width);
-        if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        if ptr(cache + width) != 0 || word(cache + width * 2) != 0 {
-            return Err(Error::UNSUPPORTED);
-        }
         let topology = match word(strip_cut + 4) {
             1 => InputTopology::Regular(Assembly::Points),
             2 => InputTopology::Regular(Assembly::Lines),
@@ -129,7 +132,6 @@ impl Process {
             4 => InputTopology::Patch(0),
             _ => return Err(Error::UNSUPPORTED),
         };
-        let output = output::output(raw, blend, raster, depth, strip_cut)?;
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
         let optional = |index: usize| {

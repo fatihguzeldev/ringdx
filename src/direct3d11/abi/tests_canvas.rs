@@ -3432,3 +3432,5 @@ mod face;
 
 #[path = "tests_canvas_modern.rs"]
 mod modern;
+#[path = "tests_canvas_wic.rs"]
+mod wic;

@@ -154,6 +154,7 @@ struct Guest {
     core_events: Rc<RefCell<Vec<u32>>>,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
+    wic: Option<Rc<dyn crate::direct2d::WicSource>>,
     d2d_commands: Vec<&'static str>,
     outlines: Vec<Vec<crate::directwrite::OutlineSegment>>,
     text_runs: Vec<(u64, Vec<u16>)>,
@@ -171,6 +172,7 @@ impl Guest {
             core_events: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
+            wic: None,
             d2d_commands: Vec::new(),
             outlines: Vec::new(),
             text_runs: Vec::new(),
@@ -375,6 +377,13 @@ impl Host for Guest {
         }
         self.text_refs.set(self.text_refs.get() + 1);
         Ok(())
+    }
+
+    fn d2d_wic_source(&mut self, address: u64) -> Result<Rc<dyn crate::direct2d::WicSource>> {
+        if address != 43 {
+            return Err(POINTER);
+        }
+        self.wic.clone().ok_or(NOT_IMPLEMENTED)
     }
 
     fn d2d_command_sink(

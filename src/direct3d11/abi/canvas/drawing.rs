@@ -707,6 +707,36 @@ impl Process {
         let ctx = &mut target.context;
         let f = |i| f32::from_bits(a.u32(i));
         match slot {
+            5 | 58 => {
+                memory::validate_output(host, a[2], memory::pointer_bytes(host))?;
+                if a[0] == 0 {
+                    return Err(POINTER);
+                }
+                let [fmt, mode, x, y] = if a[1] == 0 {
+                    [0; 4]
+                } else {
+                    words(host, a[1])?
+                };
+                let (options, color) = if slot == 58 && a[1] != 0 {
+                    bitmap_options(self, host, a[1])?
+                } else {
+                    (0, None)
+                };
+                let source = host.d2d_wic_source(a[0])?;
+                let bitmap = ctx.device().create_bitmap_from_wic(
+                    source.as_ref(),
+                    (fmt != 0).then(|| format(fmt)).transpose()?,
+                    (mode != 0).then(|| alpha(mode)).transpose()?,
+                    dpi([x, y], [96.; 2]),
+                )?;
+                return self.canvas_output(
+                    host,
+                    a[2],
+                    target
+                        .device
+                        .bitmap_view(bitmap.with_properties(options, color)?)?,
+                );
+            }
             4 | 57 => {
                 let size = [a.u32(0), (a[0] >> 32) as u32];
                 let [fmt, mode, x, y] = if a[3] == 0 && slot == 57 {

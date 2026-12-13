@@ -287,6 +287,12 @@ pub trait Host {
     fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
         Ok(Default::default())
     }
+    /// Validate and retain an application IWICBitmapSource. The host owns
+    /// the COM reference, pixel format mapping and bounded CopyPixels calls.
+    fn d2d_wic_source(&mut self, _address: u64) -> Result<Rc<dyn crate::direct2d::WicSource>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Retain the guest sink only for this synchronous CommandList::Stream call.
     fn d2d_command_sink(
         &mut self,

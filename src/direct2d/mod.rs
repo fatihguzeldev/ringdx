@@ -79,6 +79,8 @@ impl Factory {
     }
 }
 
+mod wic;
+pub use wic::{WicDescription, WicSource};
 mod resources;
 pub(crate) use resources::BitmapSurface;
 pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, RenderingPriority};

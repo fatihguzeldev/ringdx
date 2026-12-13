@@ -1001,6 +1001,12 @@ impl Renderer {
         if span.records == 0 {
             return Ok(());
         }
+        let window = u64::from(span.records) * u64::from(span.stride);
+        let binding_size = if span.source.tiled_resource().is_some() {
+            window
+        } else {
+            u64::from(span.source.size())
+        };
         if draw.geometry.is_some()
             || draw.tessellation.is_some()
             || !draw.pipeline_statistics.is_empty()
@@ -1010,20 +1016,22 @@ impl Renderer {
             || !draw.pipeline.pixel_uavs.is_empty()
             || !draw.pipeline.pixel_storage_textures.is_empty()
             || !self.can_inline_software_indirect(draw)
-            || u64::from(span.source.size()).next_multiple_of(4)
-                > self.limits.max_storage_buffer_binding_size
+            || binding_size.next_multiple_of(4) > self.limits.max_storage_buffer_binding_size
         {
             return Err(RenderError::Unsupported);
         }
         self.flush()?;
-        let source = self.realize_buffer_memory(span.source)?;
+        let (source, offset) =
+            self.indirect_binding(span.source, u64::from(span.offset), window)?;
+        let (count, count_offset) =
+            self.indirect_binding(span.count, u64::from(span.count_offset), 4)?;
         let kind = InlinePacketKind::Counted {
-            count: self.realize_buffer_memory(span.count)?,
-            count_offset: span.count_offset,
+            count,
+            count_offset: count_offset as u32,
             records: span.records,
             stride: span.stride,
         };
-        self.render_opaque_software(draw, (source, u64::from(span.offset), kind), &[])
+        self.render_opaque_software(draw, (source, offset, kind), &[])
     }
 
     fn render_inline_software_indirect(

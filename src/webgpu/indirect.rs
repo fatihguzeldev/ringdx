@@ -10,6 +10,23 @@ pub(super) struct Normalizer {
 }
 
 impl Renderer {
+    /// Count and argument buffers may be independently reserved. Resolve each
+    /// after earlier GPU writes, retaining byte offsets for dense bindings.
+    pub(super) fn indirect_binding(
+        &mut self,
+        memory: &BufferMemory,
+        offset: u64,
+        size: u64,
+    ) -> Result<(wgpu::Buffer, u64)> {
+        if memory.tiled_resource().is_none() {
+            return Ok((self.realize_buffer_memory(memory)?, offset));
+        }
+        let offset = u32::try_from(offset).map_err(|_| RenderError::InvalidCall)?;
+        let size = u32::try_from(size).map_err(|_| RenderError::InvalidCall)?;
+        let window = self.gather_tiled_buffer(memory, offset, size)?;
+        Ok((self.realize_buffer_memory(&window)?, 0))
+    }
+
     pub(super) fn pack_indirect(&mut self, span: CountedIndirect<'_>) -> Result<BufferMemory> {
         let CountedIndirect {
             source,
@@ -57,8 +74,8 @@ impl Renderer {
 
         // Finish ordered producers and all prior consumers before reusing the packing window.
         self.flush()?;
-        let src = self.realize_buffer_memory(source)?;
-        let cnt = self.realize_buffer_memory(count)?;
+        let (src, src_base) = self.indirect_binding(source, src_base, src_size)?;
+        let (cnt, cnt_base) = self.indirect_binding(count, cnt_base, cnt_size)?;
         let scratch = &mut self.indirect.scratch;
         if scratch
             .as_ref()

@@ -1,7 +1,9 @@
 //! Color contexts keep the original ICC bytes. A conversion is sampled once in
 //! straight RGB. The effect pass handles alpha and trilinear lookup on the GPU.
 use super::*;
+mod profiles;
 use moxcms::{ColorProfile, DataColorSpace, Layout, ToneReprCurve, TransformOptions};
+pub use profiles::{ColorProfileSource, Gamma1, SimpleColorProfile};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,18 +20,19 @@ pub struct ColorContext(Rc<Context>);
 struct Context {
     device: Device,
     space: ColorSpace,
+    source: ColorProfileSource,
     bytes: Box<[u8]>,
     profile: ColorProfile,
 }
 
-fn linear_rgb() -> ColorProfile {
+fn gamma_profile(gamma: f32) -> ColorProfile {
     let mut color = ColorProfile::new_srgb();
     color.cicp = None;
     color.description = None;
-    let linear = Some(ToneReprCurve::Parametric(vec![1.]));
-    color.red_trc = linear.clone();
-    color.green_trc = linear.clone();
-    color.blue_trc = linear;
+    let curve = Some(ToneReprCurve::Parametric(vec![gamma]));
+    color.red_trc = curve.clone();
+    color.green_trc = curve.clone();
+    color.blue_trc = curve;
     color
 }
 
@@ -37,7 +40,7 @@ impl Device {
     pub fn create_color_context(&self, space: ColorSpace, bytes: &[u8]) -> Result<ColorContext> {
         let profile = match (space, bytes.is_empty()) {
             (ColorSpace::Srgb, true) => ColorProfile::new_srgb(),
-            (ColorSpace::ScRgb, true) => linear_rgb(),
+            (ColorSpace::ScRgb, true) => gamma_profile(1.),
             (ColorSpace::Custom, false) if bytes.len() <= 16 * 1024 * 1024 => {
                 let color =
                     ColorProfile::new_from_slice(bytes).map_err(|_| Error::INVALID_ARGUMENT)?;
@@ -51,6 +54,7 @@ impl Device {
         Ok(ColorContext(Rc::new(Context {
             device: self.clone(),
             space,
+            source: ColorProfileSource::Icc,
             bytes: bytes.into(),
             profile,
         })))
@@ -78,7 +82,9 @@ impl ColorContext {
 impl PartialEq for ColorContext {
     fn eq(&self, other: &Self) -> bool {
         self.same_object(other)
-            || (self.color_space() == other.color_space() && self.profile() == other.profile())
+            || (self.source() == other.source()
+                && self.color_space() == other.color_space()
+                && self.profile() == other.profile())
     }
 }
 
@@ -116,12 +122,27 @@ impl Conversion {
     }
 
     fn sample(&self) -> Result<Rc<[Rect]>> {
+        let input = self
+            .source
+            .as_ref()
+            .map_or(ColorProfileSource::Icc, ColorContext::source);
+        let output = self
+            .destination
+            .as_ref()
+            .map_or(ColorProfileSource::Icc, ColorContext::source);
+        let extended = input != ColorProfileSource::Icc || output != ColorProfileSource::Icc;
+        if extended && self.quality != 2 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let n = self.size();
         let count = n * n * n;
+        let ramp = (0..n)
+            .map(|i| input.decode(i as f32 / (n - 1) as f32))
+            .collect::<Vec<_>>();
         let mut values = Vec::with_capacity(count * 3);
         for i in 0..count {
             for j in [i, i / n, i / n / n] {
-                values.push((j % n) as f32 / (n - 1) as f32);
+                values.push(ramp[j % n]);
             }
         }
         let srgb = ColorProfile::new_srgb();
@@ -130,6 +151,7 @@ impl Conversion {
         let mut out = vec![0.; values.len()];
         let mut convert = |from: &ColorProfile, to: &ColorProfile, intent: u32| -> Result<()> {
             let options = TransformOptions {
+                allow_extended_range_rgb_xyz: extended,
                 rendering_intent: intent.try_into().map_err(|_| Error::INVALID_ARGUMENT)?,
                 ..Default::default()
             };
@@ -145,9 +167,14 @@ impl Conversion {
         if self.intents[0] == self.intents[1] {
             convert(source, destination, self.intents[0])?;
         } else {
-            let linear = linear_rgb();
+            let linear = gamma_profile(1.);
             convert(source, &linear, self.intents[0])?;
             convert(&linear, destination, self.intents[1])?;
+        }
+        if extended {
+            for value in &mut values {
+                *value = output.encode(*value);
+            }
         }
         if !values.iter().all(|x| x.is_finite()) {
             return Err(Error::INVALID_ARGUMENT);

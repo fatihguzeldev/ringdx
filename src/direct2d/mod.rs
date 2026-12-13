@@ -89,7 +89,7 @@ pub(crate) use resources::BitmapSurface;
 pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, RenderingPriority};
 mod color;
 mod lookup;
-pub use color::{ColorContext, ColorSpace};
+pub use color::{ColorContext, ColorProfileSource, ColorSpace, Gamma1, SimpleColorProfile};
 pub use lookup::LookupTable3D;
 mod brush;
 pub use brush::{

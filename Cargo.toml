@@ -26,7 +26,7 @@ icu_properties = { version = "2.4", default-features = false, features = ["compi
 icu_segmenter = "2.4"
 lyon_tessellation = "1.0.23"
 miniz_oxide = "0.9"
-moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
+moxcms = { version = "0.9.3", default-features = false, features = ["lut", "extended_range"] }
 png = { version = "0.18", default-features = false }
 read-fonts = "0.47"
 roxmltree = { version = "0.21", default-features = false }

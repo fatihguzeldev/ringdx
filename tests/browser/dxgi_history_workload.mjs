@@ -17,6 +17,42 @@ async function timeFullPasses(timed, probe, canvas, warm, samples) {
   return trace.passes.map(p => p.end - p.start);
 }
 
+// Count observable JS Promise construction and chaining only during the
+// synchronous acquire. The surrounding async workload intentionally waits.
+async function recordHandoff(probe, samples) {
+  const original = globalThis.Promise;
+  const then = original.prototype.then;
+  let armed = false, calls = 0, promises = 0;
+  globalThis.Promise = new Proxy(original, {
+    construct(target, args, derived) {
+      if (armed) promises++;
+      return Reflect.construct(target, args, derived);
+    },
+  });
+  original.prototype.then = function (...args) {
+    if (armed) promises++;
+    return then.apply(this, args);
+  };
+  try {
+    armed = true;
+    Promise.resolve().then(() => {});
+    if (promises !== 2) throw Error("missed Promise controls");
+    armed = false;
+    promises = 0;
+    const values = await probe.measure_keyed_handoff(samples, () => performance.now(), active => {
+      if (armed === active) throw Error("unbalanced observation");
+      armed = active;
+      if (active) calls++;
+    });
+    if (armed || calls !== samples + 1 || promises !== 0)
+      throw Error(`observed ${promises} Promise operations across ${calls} acquisitions`);
+    return { values, calls, promises };
+  } finally {
+    original.prototype.then = then;
+    globalThis.Promise = original;
+  }
+}
+
 async function recordHistory(probe, canvas, kind, warm, samples) {
   const operations = [
     [GPUDevice.prototype, "createTexture", "textureAllocations"],
@@ -210,12 +246,12 @@ try {
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
   await probe.verify_submitted_shares();
-  const handoff = await probe.measure_keyed_handoff(samples, () => performance.now());
+  const { values: handoff, calls, promises } = await recordHandoff(probe, samples);
   scenarios.push({
     name: "keyed-transfer",
     timingFields: ["releaseToAcquireMs", "releaseToSubmitMs", "releaseToCompletionMs"],
     ringdx: Array.from({ length: samples }, (_, i) => Array.from(handoff.slice(i * 3, i * 3 + 3))),
-    stats: { internalReadbacks: 0, textureUploadBytes: 0 },
+    stats: { internalReadbacks: 0, textureUploadBytes: 0, acquisitions: calls, promiseOperations: promises },
   });
   for (const float of [false, true]) {
     const canvas = document.createElement("canvas");

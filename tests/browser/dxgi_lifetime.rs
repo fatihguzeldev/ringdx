@@ -420,6 +420,7 @@ impl Probe {
         &mut self,
         samples: u32,
         clock: &js_sys::Function,
+        observe: &js_sys::Function,
     ) -> Result<Vec<f64>, JsValue> {
         use ringdx::{
             direct3d11::{Device, SharedTextures, Texture2DDesc, TextureBind, TextureUsage},
@@ -457,7 +458,10 @@ impl Probe {
         let baseline = r.statistics();
         let mut rows = Vec::new();
         for i in 0..=samples {
+            // Exercise the uncontended fast path outside the timed handoff.
+            observe.call1(&JsValue::NULL, &JsValue::TRUE)?;
             first.try_acquire(0).map_err(js)?;
+            observe.call1(&JsValue::NULL, &JsValue::FALSE)?;
             producer
                 .immediate_context()
                 .clear_render_target_view(r, &view, [f32::from((i % 2) as u8), 1., 0., 1.])

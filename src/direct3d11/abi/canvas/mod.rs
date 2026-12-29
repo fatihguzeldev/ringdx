@@ -562,6 +562,7 @@ impl Process {
                     args[1],
                     factory.desktop_dpi().map(f32::to_bits),
                 ),
+                14 | 16 => self.create_output_target(host, renderer, &value, slot, args),
                 15 => {
                     let [kind, fmt, mode, x, y, usage, level] = words(host, args[1])?;
                     if kind > 2 || usage != 0 || level != 0 {
@@ -725,6 +726,17 @@ impl Process {
                 self.map_bitmap(host, renderer, id, bitmap, args).await
             }
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
+            Canvas::Target(target, I::D2dHwndRenderTarget | I::D2dDCRenderTarget) if slot >= 57 => {
+                target
+                    .try_borrow_mut()
+                    .map_err(|_| Error::INVALID_CALL)?
+                    .output_call(host, renderer, slot, args)
+            }
+            Canvas::Target(target, I::D2dHwndRenderTarget | I::D2dDCRenderTarget) if slot == 49 => {
+                self.drawing_call(host, renderer, &value, slot, args)?;
+                let output = target.borrow().output()?;
+                output.present(host, renderer).await
+            }
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
             | Canvas::TransformedImageSource { .. }

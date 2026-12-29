@@ -130,7 +130,11 @@ impl Device {
     pub(super) fn check(&self, renderer: &impl Renderer) -> Result<()> {
         self.0.device.check_renderer(renderer).map_err(device_error)
     }
-    async fn synchronize(&self, renderer: &mut impl Renderer, image: &Image) -> Result<()> {
+    pub(crate) async fn synchronize(
+        &self,
+        renderer: &mut impl Renderer,
+        image: &Image,
+    ) -> Result<()> {
         self.check(renderer)?;
         if !image.cpu_is_current() {
             self.dxgi_device()
@@ -436,7 +440,7 @@ impl Bitmap {
     pub fn storage_id(&self) -> u64 {
         self.image().id()
     }
-    pub(super) fn image(&self) -> &Image {
+    pub(crate) fn image(&self) -> &Image {
         match &self.0.backing {
             Backing::Image(i) | Backing::Glyph(i) => i,
             Backing::Surface(d) => d.image(),

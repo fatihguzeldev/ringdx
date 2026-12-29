@@ -56,6 +56,26 @@ impl<'a> BitmapRenderTarget<'a> {
     pub fn size(&self) -> [i32; 2] {
         self.size
     }
+    /// A DC sub-rectangle uses device pixels, independent of the D2D transform.
+    pub(crate) fn visit_rows(
+        &mut self,
+        [l, t, r, b]: [u32; 4],
+        mut visit: impl FnMut(usize, &mut [u8]),
+    ) -> Result<()> {
+        let [w, h] = self.size.map(|n| n as u32);
+        if l >= r || t >= b || r > w || b > h {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        for y in t..b {
+            let row = if self.bottom_up { h - 1 - y } else { y };
+            let start = row as usize * self.pitch + l as usize * 4;
+            visit(
+                (y - t) as usize,
+                &mut self.bytes[start..start + (r - l) as usize * 4],
+            );
+        }
+        Ok(())
+    }
     pub fn draw_glyph_run(
         &mut self,
         origin: [f32; 2],

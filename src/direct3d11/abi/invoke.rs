@@ -29,6 +29,12 @@ impl Process {
                 .dxgi_13_call(host, renderer, reference.interface, object, slot, args)
                 .await;
         }
+        if reference.interface == Interface::D2dGdiInteropRenderTarget {
+            let Object::Canvas(target) = object else {
+                return Err(super::NO_INTERFACE);
+            };
+            return target.interop(host, renderer, slot, args).await;
+        }
         if reference.interface == Interface::D2dMultithread {
             let Object::Canvas(factory) = object else {
                 return Err(super::NO_INTERFACE);

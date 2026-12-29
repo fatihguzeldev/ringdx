@@ -343,6 +343,11 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dHwndRenderTarget => {
+                const { &[u(1), h(2), Signature::new(1, ReturnKind::Pointer)] }
+            }
+            Self::D2dDCRenderTarget => const { &[h(3)] },
+            Self::D2dGdiInteropRenderTarget => const { &[h(3), h(2)] },
             Self::D2dBitmapRenderTarget => const { &[h(2)] },
             Self::D2dRenderTarget => {
                 const {

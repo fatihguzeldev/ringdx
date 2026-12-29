@@ -707,6 +707,11 @@ impl Object {
         }
         let primary = self.primary();
         let public = revision10.map_or(primary, |revision1| d3d10::project(primary, revision1));
+        if requested == Interface::D2dGdiInteropRenderTarget
+            && matches!(self,Self::Canvas(v) if v.gdi_compatible())
+        {
+            return Some(requested);
+        }
         if requested == Interface::D2dMultithread && primary.derives(Interface::D2dFactory) {
             return Some(requested);
         }

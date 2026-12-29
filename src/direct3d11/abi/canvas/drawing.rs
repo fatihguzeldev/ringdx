@@ -10,6 +10,7 @@ mod glyphs;
 mod gradient_mesh;
 mod image_source;
 mod ink;
+mod output;
 mod readback;
 mod sprites;
 mod state;
@@ -17,6 +18,9 @@ mod surface;
 mod svg_style;
 
 pub(in super::super) struct Target {
+    output: output::Binding,
+    gdi: bool,
+    dc: Option<output::Lease>,
     text_params: Option<Rc<Canvas>>,
     pub device: Rc<Canvas>,
     pub view: Option<Rc<Canvas>>,
@@ -195,7 +199,8 @@ impl Process {
     ) -> Result<u64> {
         match a.u32(3) {
             0 => {}
-            1 => return Err(d2::Error::UNSUPPORTED.into()), // GDI_COMPATIBLE requires an HDC.
+            1 if host.dxgi_gdi_available() => {}
+            1 => return Err(d2::Error::UNSUPPORTED.into()),
             _ => return Err(Error::INVALID_ARGUMENT),
         }
         let logical = (a[0] != 0).then(|| floats(host, a[0])).transpose()?;
@@ -211,6 +216,9 @@ impl Process {
             (fmt != 0).then(|| format(fmt)).transpose()?,
             Some(alpha(mode)?),
         )?;
+        if a.u32(3) == 1 && bitmap.pixel_format() != PixelFormat::Argb8888 {
+            return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into());
+        }
         let view = Rc::new(target.device.bitmap_view(bitmap)?);
         let context = target
             .context
@@ -221,6 +229,9 @@ impl Process {
             a[4],
             Canvas::BitmapTarget(Box::new(RefCell::new(Target {
                 device: target.device.clone(),
+                output: output::Binding::Offscreen,
+                gdi: a.u32(3) == 1,
+                dc: None,
                 text_params: None,
                 view: Some(view),
                 context,
@@ -258,6 +269,9 @@ impl Process {
             Canvas::Target(
                 Box::new(RefCell::new(Target {
                     device,
+                    output: output::Binding::Offscreen,
+                    gdi: false,
+                    dc: None,
                     text_params: None,
                     view,
                     context,
@@ -767,6 +781,9 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
+        if target.dc.is_some() && !matches!(slot, 50..=56) {
+            return Err(d2::Error::WRONG_STATE.into());
+        }
         let ctx = &mut target.context;
         let f = |i| f32::from_bits(a.u32(i));
         match slot {

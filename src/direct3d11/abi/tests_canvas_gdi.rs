@@ -45,6 +45,12 @@ impl dw::BitmapDc for Dc {
 }
 
 impl dw::GdiHost for Guest {
+    fn bitmap_from_dc(&mut self, dc: u64) -> dw::Result<dw::BitmapRenderTarget<'_>> {
+        if dc != 18 {
+            return Err(dw::Error::INVALID_ARGUMENT);
+        }
+        dw::BitmapRenderTarget::new(&mut self.memory[768..832], [4, 4], 16, true)
+    }
     fn font_from_dc(&self, dc: u64) -> dw::Result<dw::FontFace> {
         if dc != 18 {
             return Err(dw::Error::INVALID_ARGUMENT);
@@ -158,5 +164,88 @@ fn logfont_queries_work_without_handles_and_dib_borrows_end_before_release() {
         assert_eq!(observed.get(), 0);
         assert_eq!(call!(bitmap, 2, &[]), Ok(0));
         assert!(observed.get() > 0);
+    }
+}
+
+#[test]
+fn window_resize_and_gdi_scopes_publish_only_complete_generations() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut gpu = WindowBackend::default();
+        let out = h.base + 32;
+        let iid = h.store(96, &Interface::D2dFactory.iid());
+        let create = frame(&mut h, 512, &[0, iid, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateFactory, create)).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let props = h.store(
+            128,
+            [0u32, 87, 3, 0, 0, 2, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        let ptr = memory::pointer_bytes(&h);
+        let window = h.store(192, &23u64.to_le_bytes()[..ptr]);
+        h.store(192 + ptr, [2u32, 2, 3].map(u32::to_le_bytes).as_flattened());
+        assert_eq!(
+            call!(factory, 14, &[props, window, out]),
+            Err(crate::direct2d::Error::UNSUPPORTED.into())
+        );
+        h.gdi = Some(Rc::new(Cell::new(0)));
+        call!(factory, 14, &[props, window, out]).unwrap();
+        let target = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(target, 59, &[]), Ok(23));
+        assert_eq!(call!(target, 57, &[]), Ok(0));
+        h.resizable_window = Some([0, 0]);
+        assert_eq!(call!(target, 57, &[]), Ok(1));
+        h.resizable_window = Some([4, 4]);
+        let interop = h.store(240, &Interface::D2dGdiInteropRenderTarget.iid());
+        call!(target, 0, &[interop, out]).unwrap();
+        let gdi = memory::pointer(&h, out).unwrap();
+        let size = h.store(264, [3u32, 4].map(u32::to_le_bytes).as_flattened());
+        let invalid = h.store(272, [0u32, 4].map(u32::to_le_bytes).as_flattened());
+        assert!(call!(target, 58, &[invalid]).is_err());
+        call!(target, 54, &[out]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap(),
+            [2u32, 2].map(u32::to_le_bytes).as_flattened()
+        );
+        assert!(call!(gdi, 4, &[0]).is_err());
+        call!(target, 48, &[]).unwrap();
+        call!(gdi, 3, &[1, out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 117);
+        assert!(call!(gdi, 3, &[1, out]).is_err());
+        assert!(call!(target, 58, &[size]).is_err());
+        call!(gdi, 4, &[0]).unwrap();
+        call!(target, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.presented_rotation, Some(0));
+        call!(target, 58, &[size]).unwrap();
+        call!(target, 54, &[out]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap(),
+            [3u32, 4].map(u32::to_le_bytes).as_flattened()
+        );
+
+        call!(factory, 16, &[props, out]).unwrap();
+        let target = memory::pointer(&h, out).unwrap();
+        let rect = h.store(296, [1u32, 1, 3, 3].map(u32::to_le_bytes).as_flattened());
+        h.memory[768..832].fill(7);
+        assert!(call!(target, 57, &[999, rect]).is_err());
+        call!(target, 57, &[18, rect]).unwrap();
+        call!(target, 0, &[interop, out]).unwrap();
+        let gdi = memory::pointer(&h, out).unwrap();
+        call!(target, 48, &[]).unwrap();
+        call!(gdi, 3, &[0, out]).unwrap();
+        call!(gdi, 4, &[rect]).unwrap_err();
+        call!(gdi, 4, &[0]).unwrap();
+        call!(target, 49, &[0, 0]).unwrap();
+        assert_eq!(&h.memory[808..812], &[42; 4]);
+        assert_eq!(h.memory[768..832].iter().filter(|&&b| b == 7).count(), 60);
+        assert_eq!(h.gdi.as_ref().unwrap().get(), 2);
     }
 }

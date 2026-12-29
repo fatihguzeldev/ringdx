@@ -389,6 +389,9 @@ impl RenderTarget {
         }
         self.failure.is_none()
     }
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.recording
+    }
     pub fn begin_draw(&mut self) {
         if self.recording {
             return self.fail(Error::WRONG_STATE);

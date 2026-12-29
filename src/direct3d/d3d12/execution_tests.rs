@@ -1358,7 +1358,12 @@ fn indirect_views_capture_live_allocations_once_and_clear_only_written_state() {
     let id = vertices.memory().id();
     drop(vertices);
     group.execute(&mut gpu).unwrap();
-    assert_eq!(gpu.counted, [(false, 65537, 16, 32, 232)]);
+    // 36 header words, one five-word address row, 48 vertex bytes,
+    // then the 16-byte VBV before the first draw.
+    assert_eq!(
+        gpu.counted,
+        [(false, 65537, 16, 32, 36 * 4 + 5 * 4 + 48 + 16)]
+    );
     assert_eq!(gpu.copies.len(), 3);
     assert_eq!(gpu.copies[0].0, id);
     assert!(args.memory().cpu_contents().is_none());

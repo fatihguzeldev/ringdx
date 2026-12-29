@@ -126,8 +126,34 @@ impl Body {
         if float != pair[1].float(at)? {
             return Err(invalid(at));
         }
-        // LLVM ordered floating comparisons and signed/unsigned ICmp.
-        // Swapping operands preserves NaN behavior where negation would not.
+        // FCmp uses a four-bit mask of accepted outcomes (equal, greater,
+        // less, unordered). Complementing a predicate flips all four bits.
+        // Keep the common ordered cases on the single-instruction path.
+        if float {
+            match predicate {
+                0 | 15 => return Ok(Value::Boolean(predicate == 15)),
+                6..=9 => {
+                    // Classify from the bits, before any float operation can
+                    // quiet a NaN. UEQ adds the equal outcome to UNO.
+                    let a = self.math(8, "isSpecialFloat.f32", &pair[..1])?;
+                    let b = self.math(8, "isSpecialFloat.f32", &pair[1..])?;
+                    let mut mask = self.scalar(60, &[a, b], false)?;
+                    if matches!(predicate, 6 | 9) {
+                        let equal = self.scalar(24, &pair, false)?;
+                        mask = self.scalar(60, &[mask, equal], false)?;
+                    }
+                    if predicate < 8 {
+                        mask = self.scalar(59, &[mask], false)?;
+                    }
+                    return mask.predicate(at);
+                }
+                10..=13 => {
+                    let ordered = self.compare(15 - predicate, pair)?;
+                    return self.scalar(59, &[ordered], false)?.predicate(at);
+                }
+                _ => {}
+            }
+        }
         let op = match (float, predicate) {
             (true, 1) => 24,
             (true, 2 | 4) => 49,
@@ -163,5 +189,38 @@ impl Body {
             return Err(invalid(at));
         }
         self.scalar(55, &args, float)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shaders::dxbc::{
+        container::Parts,
+        dxil::{decode, lower},
+    };
+
+    #[test]
+    fn all_float_predicates_feed_the_integer_result_of_classify() {
+        let parts = Parts::parse(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/classify.cs.dxil"
+        )))
+        .unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let cmp = records
+            .iter()
+            .position(|r| r.block == 12 && r.code == 28 && r.args[2] == 1)
+            .unwrap();
+        for predicate in 0..=16 {
+            records[cmp].args[2] = predicate;
+            let result = lower::program(&parts, stage, &records, chunk.offset);
+            assert_eq!(
+                result.is_ok(),
+                predicate < 16,
+                "predicate {predicate}: {:?}",
+                result.err()
+            );
+        }
     }
 }

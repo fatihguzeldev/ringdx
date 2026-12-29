@@ -435,6 +435,41 @@ mod tests {
     }
 
     #[test]
+    fn expanded_wave_keeps_typed_texture_and_counter_slots_distinct() {
+        use crate::shaders::dxbc::{
+            BindingModel::Linked, GeometryShader, PackedUavs, UAV_SLOTS, emit_expanded_uavs,
+            registers,
+        };
+        let (gs, registers) = registers(fixture!("wave_counter.gs")).unwrap();
+        let geometry = GeometryShader::parse_with_bindings(&gs, Linked).unwrap();
+        let shader = geometry.uav_shader().unwrap();
+        assert_eq!(shader.texture_uavs().len(), 1);
+        use crate::shaders::dxbc::BindingFile::Uav;
+        let texture = shader.texture_uavs()[0].slot;
+        assert_eq!(registers.location(Uav, texture), (0, 0));
+        assert!(shader.texture_uavs()[0].atomic());
+        assert_eq!(shader.unordered_access_counters().len(), 1);
+        let counter = shader.unordered_access_counters()[0].slot;
+        assert_eq!(registers.location(Uav, counter), (1, 0));
+        assert_eq!((counter, texture), (0, 1));
+        assert_eq!(shader.uav_write_mask(), (1 << counter) | (1 << texture));
+        let mut source = geometry.source().to_owned();
+        emit_expanded_uavs(
+            &mut source,
+            &[shader],
+            &PackedUavs {
+                banks: [0; UAV_SLOTS],
+                count: 1,
+                tiled: 0,
+                tiled_banks: 0,
+            },
+        );
+        assert!(source.contains("fn cs_increment("));
+        assert!(source.contains("dx_stage_bounds[128u + slot]"));
+        assert!(source.contains("subgroupAdd("));
+    }
+
+    #[test]
     fn pre_raster_waves_use_capture_and_stage_subgroups() {
         use crate::shaders::{
             ShaderStage,

@@ -207,7 +207,7 @@ impl Renderer {
         }
         let reflection = shader.sampled_resources();
         let declarations = shader.storage_buffers();
-        let writes = stage_writes::Plan::new(&self.limits, draw, shader.uav_shader().as_slice())?;
+        let writes = stage_writes::Plan::new(self, draw, shader.uav_shader().as_slice())?;
         let buffer_budget = stage_buffers::budget(
             &self.limits,
             shader.constant_buffers(),
@@ -532,6 +532,7 @@ impl Renderer {
             )?;
         }
         self.queue.submit([encoder.finish()]);
+        self.mark_expanded_uavs(draw, captured.is_none().then_some(&plan.capture), &[writes]);
         for scope in draw.pipeline_statistics {
             self.mark_buffer_memory_written(scope);
         }
@@ -1091,7 +1092,9 @@ impl State {
             });
             let sampled = textures::stage_layout_atlas(device, shader.sampled_resources(), atlas);
             let storage = stage_buffers::layout(device, shader.storage_buffers(), budget);
-            let writes = budget.writes.map(|w| w.layout(device));
+            let writes = budget
+                .writes
+                .map(|w| w.layout(device, shader.uav_shader().as_slice()));
             let groups = [
                 Some(&layout),
                 storage.as_ref(),
@@ -1125,11 +1128,7 @@ impl State {
             let source = bias.specialize(source, ResourceStage::Geometry);
             let mut source = atlas.source(source, textures::GROUP);
             if let Some(writes) = budget.writes {
-                crate::shaders::dxbc::emit_expanded_uavs(
-                    source.to_mut(),
-                    shader.uav_shader().as_slice(),
-                    &writes.banks,
-                );
+                writes.emit(&mut source, shader.uav_shader().as_slice());
             }
             let pipeline = kernel(
                 device,

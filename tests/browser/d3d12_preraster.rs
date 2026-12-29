@@ -19,7 +19,102 @@ async fn verify_preraster(renderer: &mut Renderer, device: &d3d12::Device) -> Re
             return Err(js(format!("D3D12 vertex UAV {index} had {value}")));
         }
     }
+    if device.supports_pixel_waves() {
+        let before = renderer.statistics().readbacks;
+        let words = expanded_wave_counters(renderer, device).await.map_err(js)?;
+        // Two primitive invocations claim tickets 0 and 1. The wave reduces
+        // ticket + 1 and adds that sum into each primitive's own texel.
+        if words != [2, 3, 3] || renderer.statistics().readbacks != before + 1 {
+            return Err(js(format!(
+                "D3D12 wave counter and typed UAV words {words:?}"
+            )));
+        }
+    }
     Ok(())
+}
+
+async fn expanded_wave_counters(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> d3d12::Result<[u32; 3]> {
+    use ringdx::graphics::{
+        BufferImageCopy, PixelFormat, Rect, TypedFormat,
+        modern::{InputTopology, VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let vertices = device.create_buffer(HeapType::Upload, 192, S::GENERIC_READ)?;
+    vertices.write(0, bytemuck::cast_slice(&[[1.0f32; 8]; 6]))?;
+    let storage = device.create_buffer(HeapType::Default, 4100, S::UNORDERED_ACCESS)?;
+    let texture = device.create_texture_2d(
+        [2, 1],
+        PixelFormat::Typed(TypedFormat::R32Uint),
+        1,
+        4,
+        S::UNORDERED_ACCESS,
+    )?;
+    let result = device.create_buffer(HeapType::Readback, 520, S::COPY_DEST)?;
+    let table = device
+        .create_graphics_pipeline_stages(
+            d3d12::ShaderSet {
+                vertex: include_bytes!("../support/dxil/passthrough.vs.dxil"),
+                geometry: include_bytes!("../support/dxil/wave_counter.gs.dxil"),
+                ..Default::default()
+            },
+            InputTopology::Regular(Assembly::Triangles),
+            &[0, 1].map(|location| VertexAttribute {
+                location,
+                offset: location * 16,
+                format: VertexFormat::Float4,
+            }),
+        )?
+        .create_table()?;
+    // The typed helper takes linked slots. DXC reads the counter first,
+    // so u1 occupies physical slot 0 and u0 occupies physical slot 1.
+    table.geometry()?.write_texture_uav(1, Some(&texture))?;
+    table
+        .geometry()?
+        .write_uav_with_counter(0, (&storage, 0..16), (&storage, 4096))?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.set_vertex_buffer(&vertices, 0, 32);
+    list.set_graphics_table(&table);
+    // Clipping every fragment cannot suppress geometry side effects.
+    list.set_scissor_rects(&[ringdx::graphics::SignedRect::new(0, 0, 0, 0)]);
+    list.draw_instanced(0..6, 0..1);
+    list.transition_buffer(
+        &storage,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 0, &storage, 4096, 4);
+    list.transition_texture(
+        &texture,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_texture(
+        &result,
+        &texture,
+        BufferImageCopy {
+            offset: 512,
+            pitch: 256,
+            region: Rect {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: 1,
+            },
+            to_image: false,
+        },
+    );
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    let data = result.readback(renderer, 0, 520).await?;
+    Ok([0, 512, 516].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap())))
 }
 
 async fn preraster_words(

@@ -45,7 +45,8 @@ pub(in crate::webgpu) fn budget(
     sampled: SampledResources<'_>,
     bound: &[Option<StorageView>],
 ) -> Result<Budget> {
-    let uniforms = 1 + u32::from(!srvs.is_empty()) + u32::from(writes.is_some());
+    let uniforms =
+        1 + u32::from(!srvs.is_empty()) + writes.map_or(0, |layout| 1 + layout.image_uniforms);
     let spilled = uniforms::spill_bindings(
         limits,
         declarations.iter().map(|constant| {

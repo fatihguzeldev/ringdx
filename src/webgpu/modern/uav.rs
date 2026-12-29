@@ -131,8 +131,31 @@ impl Renderer {
     }
 
     pub(in crate::webgpu) fn mark_pixel_textures(&mut self, draw: &Draw<'_>) {
+        self.mark_stage_textures(draw, u64::MAX);
+    }
+
+    pub(in crate::webgpu) fn mark_expanded_uavs(
+        &mut self,
+        draw: &Draw<'_>,
+        capture: Option<&crate::shaders::dxbc::ComputeShader>,
+        stages: &[Option<&crate::webgpu::compute::stage_writes::Bindings>],
+    ) {
+        // A later pixel stage can have its own UAVs in the common table.
+        // Only publish descriptors touched by the stages just dispatched.
+        let writes = stages.iter().flatten().fold(
+            capture.map_or(0, |shader| shader.uav_write_mask()),
+            |mask, stage| mask | stage.writes,
+        );
+        if writes != 0 {
+            self.mark_stage_buffers(draw, writes);
+            self.mark_stage_textures(draw, writes);
+        }
+    }
+
+    fn mark_stage_textures(&mut self, draw: &Draw<'_>, slots: u64) {
         for binding in &draw.pipeline.pixel_storage_textures {
             if binding.write
+                && slots & (1 << binding.slot) != 0
                 && let Some(view) = draw
                     .pixel_storage_textures
                     .get(binding.slot as usize)
@@ -258,7 +281,15 @@ impl Renderer {
     }
 
     pub(in crate::webgpu) fn mark_pixel_uavs(&mut self, draw: &Draw<'_>) {
-        for usage in draw.pipeline.buffer_uavs_with_data() {
+        self.mark_stage_buffers(draw, u64::MAX);
+    }
+
+    fn mark_stage_buffers(&mut self, draw: &Draw<'_>, slots: u64) {
+        for usage in draw
+            .pipeline
+            .buffer_uavs_with_data()
+            .filter(|usage| slots & (1 << usage.slot) != 0)
+        {
             if let Some(view) = draw
                 .pixel_uavs
                 .get(usage.slot as usize)
@@ -268,9 +299,11 @@ impl Renderer {
                 self.mark_buffer_memory_written(&view.buffer);
             }
         }
-        if draw.pipeline.pixel_uav_counter_mask() != 0 {
-            for (_, counter) in counter_views(draw) {
-                if let Some(counter) = counter {
+        if draw.pipeline.pixel_uav_counter_mask() & slots != 0 {
+            for (slot, counter) in counter_views(draw) {
+                if slots & (1 << slot) != 0
+                    && let Some(counter) = counter
+                {
                     self.mark_counter_written(counter);
                 }
             }

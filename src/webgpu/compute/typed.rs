@@ -564,7 +564,14 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, 0, None)
+        Self::pixel(
+            renderer,
+            draw,
+            &draw.pipeline.pixel_storage_textures,
+            group,
+            0,
+            None,
+        )
     }
 
     pub(in crate::webgpu) fn for_pixel_fallback(
@@ -575,19 +582,42 @@ impl<'a> Inputs<'a> {
         fits: impl Fn(&Self) -> bool,
     ) -> Result<Self> {
         let estimate = |inputs: &Self| fits(inputs).then_some(0);
-        Self::pixel(renderer, draw, group, reserved_textures, Some(&estimate))
+        Self::pixel(
+            renderer,
+            draw,
+            &draw.pipeline.pixel_storage_textures,
+            group,
+            reserved_textures,
+            Some(&estimate),
+        )
+    }
+
+    pub(super) fn for_expanded(
+        renderer: &Renderer,
+        draw: &Draw<'a>,
+        bindings: &[StorageTextureUse],
+    ) -> Result<Self> {
+        Self::pixel(
+            renderer,
+            draw,
+            bindings,
+            crate::shaders::dxbc::EXTENDED_STAGE_UAV_GROUP,
+            0,
+            None,
+        )
     }
 
     fn pixel(
         renderer: &Renderer,
         draw: &Draw<'a>,
+        bindings: &[StorageTextureUse],
         group: u32,
         reserved_textures: u32,
         estimate: Option<&LayoutEstimate<'a, '_>>,
     ) -> Result<Self> {
         Self::prepare(
             renderer,
-            &draw.pipeline.pixel_storage_textures,
+            bindings,
             |slot| {
                 draw.pixel_storage_textures
                     .get(slot)

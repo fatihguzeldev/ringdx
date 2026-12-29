@@ -221,6 +221,7 @@ impl Renderer {
                         [corners, u32::from(assembly.is_some()), 0, 0],
                     )?;
                     self.queue.submit([encoder.finish()]);
+                    self.mark_expanded_uavs(draw, Some(&plan.capture), &[]);
                     for scope in draw.pipeline_statistics {
                         self.mark_buffer_memory_written(scope);
                     }

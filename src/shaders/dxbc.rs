@@ -445,6 +445,11 @@ struct ComputeBufferSrvs {
 }
 
 impl ComputeShader {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uav_write_mask(&self) -> u64 {
+        self.uav_write_mask
+    }
+
     // AS and MS lowering also writes internal payloads, vertices and counts.
     // Only writes to relocated guest descriptors need ALLOW_UAV_WRITES.
     pub(crate) fn writes_mesh_uavs(&self, resources: &[MeshResource]) -> bool {

@@ -667,8 +667,24 @@ impl Renderer {
         self.render_indirect_arguments(draw, &bytes, scopes)
     }
 
+    fn has_expanded_writes(draw: &Draw<'_>) -> bool {
+        draw.geometry.is_some_and(|pass| {
+            pass.pipeline.capture.uav_write_mask() != 0
+                || pass
+                    .pipeline
+                    .stage
+                    .shader()
+                    .is_some_and(|shader| shader.uav_shader().is_some())
+        }) || draw.tessellation.is_some_and(|pass| {
+            pass.pipeline.capture.uav_write_mask() != 0
+                || pass.pipeline.hull.has_unordered_access()
+                || pass.pipeline.domain.has_unordered_access()
+        })
+    }
+
     fn has_draw_effects(draw: &Draw<'_>) -> bool {
         draw.raster_enabled
+            || Self::has_expanded_writes(draw)
             || super::software::requires_primitive_order(draw)
             || !draw.pipeline_statistics.is_empty()
             || draw
@@ -1660,14 +1676,18 @@ impl Renderer {
         let empty_scissor =
             scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
         let empty_viewport = !selects_viewport && (v.width == 0.0 || v.height == 0.0);
-        if !ordered_vertices
-            && let Some(geometry) = draw.geometry
-            && geometry.pipeline.stream_output().is_some_and(|layout| {
-                layout.rasterized_stream.is_none()
-                    || !draw.raster_enabled
-                    || !measuring && (bounds.is_none() || empty_scissor || empty_viewport)
-            })
-        {
+        // Empty raster coverage still runs pre-raster invocations with
+        // observable side effects, including expanded wave collectives.
+        let raster_empty = !draw.raster_enabled
+            || !measuring && (bounds.is_none() || empty_scissor || empty_viewport);
+        let capture_only = draw.geometry.is_some_and(|geometry| {
+            geometry
+                .pipeline
+                .stream_output()
+                .is_some_and(|layout| layout.rasterized_stream.is_none() || raster_empty)
+        });
+        let writes = raster_empty && Self::has_expanded_writes(draw);
+        if !ordered_vertices && (capture_only || writes) {
             if indirect.is_some_and(|args| args.output_layer[1] != 0) {
                 return Ok(());
             }
@@ -1699,7 +1719,9 @@ impl Renderer {
             if let Some(pass) = capture.tessellation {
                 return self.run_tessellation(&capture, pass, scopes, geometry_bounds, false);
             }
-            return self.run_geometry(&capture, geometry, scopes, false, geometry_bounds);
+            if let Some(geometry) = capture.geometry {
+                return self.run_geometry(&capture, geometry, scopes, false, geometry_bounds);
+            }
         }
         let wide_varyings =
             draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables;

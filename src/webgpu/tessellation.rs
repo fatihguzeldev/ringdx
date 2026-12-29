@@ -227,12 +227,8 @@ impl Renderer {
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let storage_views = [pass.hull_buffers, pass.domain_buffers];
         let writes = [
-            stage_writes::Plan::new(
-                &self.limits,
-                draw,
-                &plan.hull.uav_shaders().collect::<Vec<_>>(),
-            )?,
-            stage_writes::Plan::new(&self.limits, draw, plan.domain.uav_shader().as_slice())?,
+            stage_writes::Plan::new(self, draw, &plan.hull.uav_shaders().collect::<Vec<_>>())?,
+            stage_writes::Plan::new(self, draw, plan.domain.uav_shader().as_slice())?,
         ];
         let mut uniforms = Vec::with_capacity(2);
         let mut buffer_budgets = [stage_buffers::Budget::default(); 2];
@@ -684,6 +680,7 @@ impl Renderer {
             &params,
         )?;
         self.queue.submit([encoder.finish()]);
+        self.mark_expanded_uavs(draw, Some(&plan.capture), &[hs_writes, ds_writes]);
         for scope in draw.pipeline_statistics {
             self.mark_buffer_memory_written(scope);
         }
@@ -937,7 +934,7 @@ impl Stage {
         });
         let sampled = textures::stage_layout_atlas(device, resources, atlas);
         let storage = stage_buffers::layout(device, buffers, budget);
-        let writes = budget.writes.map(|w| w.layout(device));
+        let writes = budget.writes.map(|w| w.layout(device, producers));
         let groups = [
             Some(&layout),
             storage.as_ref(),
@@ -970,7 +967,7 @@ impl Stage {
         };
         let mut source = atlas.source(source, textures::GROUP);
         if let Some(writes) = budget.writes {
-            crate::shaders::dxbc::emit_expanded_uavs(source.to_mut(), producers, &writes.banks);
+            writes.emit(&mut source, producers);
         }
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {

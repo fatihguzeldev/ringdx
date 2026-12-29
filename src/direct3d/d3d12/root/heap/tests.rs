@@ -2610,3 +2610,44 @@ fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
         }
     }
 }
+
+#[test]
+fn tier_two_registers_fit_a_single_pair_of_visible_heaps() {
+    use super::super::{Pipeline, Signature};
+    #[rustfmt::skip]
+    let words = [
+        1u32, 2, 24, 0, 0, 0,
+        0, 0, 48, 0, 0, 56,
+        3, 64, 1, 124,
+        0, 999_922, 17, 5, 0,
+        1, 64, 0, 0, 999_922,
+        2, 14, 0, 0, 999_986,
+        3, 2048, 3, 6, 0,
+    ];
+    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let pipeline = Pipeline::new(
+        &device(&Gpu::default()),
+        root.clone(),
+        include_bytes!("../../../../../tests/support/dxil/tier_two.cs.dxil"),
+    )
+    .unwrap();
+    let slots = |file| {
+        pipeline
+            .inputs
+            .iter()
+            .filter(|i| root.regions[i.region].file == file)
+            .count()
+    };
+    assert_eq!(slots(File::Cbv), 14);
+    assert_eq!(slots(File::Uav), 64);
+    assert!(pipeline.inputs.iter().any(|i| matches!(
+        i.projection,
+        Some(Projection::Layers { count: 999_922, .. })
+    )));
+    assert!(
+        pipeline
+            .inputs
+            .iter()
+            .any(|i| matches!(i.projection, Some(Projection::Samplers { count: 2048, .. })))
+    );
+}

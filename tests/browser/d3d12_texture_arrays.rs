@@ -12,7 +12,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const TAIL: u32 = STATUS + 24;
     const STRIPS: u32 = TAIL + 32;
     const DENSE: u32 = STRIPS + 128;
-    const BYTES: u32 = DENSE + 4 * SLOTS;
+    const FILES: u32 = DENSE + 4 * SLOTS;
+    const BYTES: u32 = FILES + 64 * 4;
+    const CONSTANTS: u32 = 768;
     const PAGE: u32 = 1021; // Coprime with the 2048 sampler indices.
     const STRIP_TABLES: [(u32, u32); 2] = [(SLOTS - 512, 1), (SLOTS - 1024, 17)];
     let native_layers = ringdx::graphics::Renderer::device_limits(renderer)
@@ -31,7 +33,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         bytes[520] = 127;
         bytes
     };
-    let mut h = mapped_guest::Guest::new(&BLOCKS, BYTES as usize);
+    let all_stages = ringdx::graphics::Renderer::supports_d3d11_1_unordered_access(renderer);
+    let mut source = vec![0; CONSTANTS as usize + 14 * 256];
+    source[..BLOCKS.len()].copy_from_slice(&BLOCKS);
+    for i in 0..14u32 {
+        let base = (CONSTANTS + i * 256) as usize;
+        source[base..base + 4].copy_from_slice(&((i + 1) * 256).to_le_bytes());
+    }
+    let mut h = mapped_guest::Guest::new(&source, BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -373,7 +382,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         }
     }
     h.host.words(384, &[2]);
-    let size = BLOCKS.len() as u32;
+    let size = source.len() as u32;
     h.host
         .words(896, &[1, 0, 0, 0, size, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let upload = create!(Resource12, 27, 384, 0, 896, 0xac3, 0);
@@ -705,6 +714,87 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(sweep, 9, &[]);
     h.host.memory[608..616].copy_from_slice(&sweep.to_le_bytes());
     call!(queue, 10, &[1, 608]);
+    // Reserve the last 78 slots of the same heap for all 64 UAVs and
+    // 14 constant buffers. Every lane indexes all four descriptor files.
+    if all_stages {
+        h.host.words(
+            128,
+            &[u32::from_le_bytes(*b"DXBC"), 0, 0, 0, 0, 1, 188, 1, 36],
+        );
+        h.host
+            .words(164, &[u32::from_le_bytes(*b"RTS0"), 144, 1, 2, 24, 0, 0, 0]);
+        h.host.words(196, &[0, 0, 48, 0, 0, 56, 3, 64, 1, 124]);
+        h.host.words(
+            236,
+            &[
+                0,
+                SLOTS - 78,
+                17,
+                5,
+                0,
+                1,
+                64,
+                0,
+                0,
+                SLOTS - 78,
+                2,
+                14,
+                0,
+                0,
+                SLOTS - 14,
+                3,
+                2048,
+                3,
+                6,
+                0,
+            ],
+        );
+        let full = create!(RootSignature12, 16, 0, 128, 188);
+        let shader = include_bytes!("../support/dxil/tier_two.cs.dxil");
+        let shader_address = h.map_shader(shader);
+        h.host.memory[256..320].fill(0);
+        h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
+            full,
+            shader_address,
+            shader.len() as u64,
+        ]));
+        let pso = create!(PipelineState12, 11, 256);
+        let constants = call!(upload, 11, &[]) + u64::from(CONSTANTS);
+        for i in 0..14u64 {
+            h.host.memory[560..568].copy_from_slice(&(constants + i * 256).to_le_bytes());
+            h.host.words(568, &[256]);
+            call!(dev, 17, &[560, end - step * (13 - i)]);
+        }
+        h.host.words(384, &[1]);
+        h.host
+            .words(416, &[1, 0, 0, 0, 4, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
+        h.host.words(560, &[0, 1, 0, 0, 1, 4, 0, 0, 0]);
+        let mut outputs = [0; 64];
+        for (i, output) in outputs.iter_mut().enumerate() {
+            *output = create!(Resource12, 27, 384, 0, 416, 8, 0);
+            call!(dev, 19, &[*output, 0, 560, end - step * (77 - i as u64)]);
+        }
+        let allocator = create!(CommandAllocator12, 9, 0);
+        let list = create!(GraphicsCommandList12, 12, 0, 0, allocator, pso);
+        call!(list, 28, &[2, 480]);
+        call!(list, 29, &[full]);
+        call!(list, 31, &[0, gpu]);
+        call!(list, 31, &[1, sampler_gpu]);
+        call!(list, 14, &[1, 1, 1]);
+        h.host.words(528, &[u32::MAX, 8, 0x800]);
+        for (i, output) in outputs.into_iter().enumerate() {
+            h.host.memory[520..528].copy_from_slice(&output.to_le_bytes());
+            call!(list, 26, &[1, 512]);
+            call!(
+                list,
+                15,
+                &[result, u64::from(FILES) + i as u64 * 4, output, 0, 4]
+            );
+        }
+        call!(list, 9, &[]);
+        h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
+        call!(queue, 10, &[1, 608]);
+    }
     call!(result, 8, &[0, 0, 64]);
     let linear = ((129f32 / 255. + 0.055) / 1.055).powf(2.4);
     let matches = |bits: u32, expected: f32| {
@@ -923,7 +1013,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
     }
-    for (index, word) in h.bytes()[DENSE as usize..].chunks_exact(4).enumerate() {
+    for (index, word) in h.bytes()[DENSE as usize..FILES as usize]
+        .chunks_exact(4)
+        .enumerate()
+    {
         let texel = [129., 17., 33.][index % PAGE as usize % 3] / 255.;
         let expected = texel + (index % 2048) as f32 / 2048.;
         let red = f32::from_le_bytes(word.try_into().unwrap());
@@ -932,6 +1025,19 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 "Dense SRV {index} with sampler {} returned {red}, expected {expected}",
                 index % 2048
             )));
+        }
+    }
+    if all_stages {
+        for (i, word) in h.bytes()[FILES as usize..].chunks_exact(4).enumerate() {
+            let texel = [129., 17., 33.][(i * 15871) % PAGE as usize % 3] / 255.;
+            let border = (i * 32 + 31) as f32 / 2048.;
+            let expected = (texel + border).to_bits() + (i as u32 % 14 + 1) * 256;
+            let actual = u32::from_le_bytes(word.try_into().unwrap());
+            if actual.abs_diff(expected) > 1 {
+                return Err(js(format!(
+                    "Combined heap UAV {i} returned {actual:#x}, expected {expected:#x}"
+                )));
+            }
         }
     }
     call!(result, 9, &[0, 0]);

@@ -279,3 +279,70 @@ fn viewport_vectors_use_homogeneous_coordinates_and_stage_overlaps() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn device3_preference_and_state_notifications_share_immediate2() -> Result<()> {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let p = abi::Process::default();
+        let mut r = Recorder::default();
+        macro_rules! call {
+            ($this:expr,$slot:expr,$args:expr) => {
+                p.invoke(&mut h, &mut r, $this, $slot, $args)
+            };
+        }
+        p.direct3drm_create(&mut h, 64)?;
+        let old = h.pointer(64);
+        h.memory[80..96].copy_from_slice(&[
+            0x83, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b,
+            0xc3,
+        ]);
+        call!(old, 0, &[80, 64])?;
+        let factory = h.pointer(64);
+        call!(factory, 14, &[32, 32, 64])?;
+        let d = h.pointer(64);
+        call!(d, 38, &[64])?;
+        let im = h.immediate.clone().unwrap();
+        h.memory[126..162].fill(0xa5);
+        assert_eq!(
+            call!(d, 39, &[0x400, 1, 128]),
+            Err(Error::TEXTURE_FORMAT_NOT_FOUND)
+        );
+        assert_eq!(call!(d, 39, &[0, 3, 128]), Err(Error::BAD_VALUE));
+        assert_eq!(&h.memory[126..162], &[0xa5; 36]);
+        call!(d, 39, &[0x100, 9, 128])?;
+        let expected = [32u32, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000];
+        assert_eq!(
+            &h.memory[128..160],
+            expected.map(u32::to_le_bytes).as_flattened()
+        );
+        assert_eq!([h.memory[127], h.memory[160]], [0xa5; 2]);
+        call!(d, 39, &[0x800, 4, 128])?;
+        assert_eq!(h.memory[132], 0x60);
+        call!(d, 42, &[32, 22, 128])?;
+        assert_eq!(h.memory[128], 2);
+        call!(d, 43, &[32, 0, 4])?;
+        call!(d, 42, &[32, 22, 128])?;
+        assert_eq!(h.memory[128], 4);
+        call!(d, 40, &[22, 2, 0])?;
+        assert_eq!(im.borrow().render_state(22).unwrap(), 2);
+        im.borrow_mut().set_render_state(22, 1).unwrap();
+        call!(d, 40, &[22, 2, 0])?;
+        assert_eq!(im.borrow().render_state(22).unwrap(), 1);
+        call!(d, 40, &[22, 1, 1])?;
+        call!(d, 40, &[22, 2, 0])?;
+        assert_eq!(im.borrow().render_state(22).unwrap(), 2);
+        call!(d, 41, &[2, 0xff801234, 1])?;
+        assert_ne!(im.borrow().light_state(2).unwrap(), 0xff801234);
+        call!(d, 41, &[2, 0xff801234, 0])?;
+        assert_eq!(im.borrow().light_state(2).unwrap(), 0xff801234);
+        assert_eq!(call!(d, 41, &[9, 1, 1]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(d, 43, &[64, 2, 6]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(d, 42, &[32, 42, 128]), Err(Error::BAD_VALUE));
+        assert_eq!(h.memory[128], 4);
+        for o in [d, factory, old] {
+            call!(o, 2, &[])?;
+        }
+    }
+    Ok(())
+}

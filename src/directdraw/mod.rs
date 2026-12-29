@@ -19,6 +19,7 @@ pub(crate) use fullscreen::{OutputOwner, OutputState};
 mod descriptor;
 pub use crate::graphics::PointerWidth;
 pub use descriptor::SurfaceMemory;
+pub(crate) use descriptor::write_format;
 mod blit;
 mod color;
 mod dc;

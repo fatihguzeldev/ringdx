@@ -100,7 +100,7 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         | PixelFormat::Z32FloatS8 => [0; 6],
     }
 }
-pub(super) fn write_format(data: &mut [u8], at: usize, format: PixelFormat) {
+pub(crate) fn write_format(data: &mut [u8], at: usize, format: PixelFormat) {
     put(data, at, 32);
     for (offset, value) in [4, 12, 16, 20, 24, 28]
         .into_iter()

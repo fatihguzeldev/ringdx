@@ -15,6 +15,7 @@ pub struct DeviceData {
     mode: u32,
     updates: Vec<(u32, Update)>,
     options: BTreeMap<(bool, u32), u32>,
+    values: BTreeMap<(bool, u32), u32>,
     state_age: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +90,7 @@ impl Factory {
                 mode: 3,
                 updates: vec![],
                 options: BTreeMap::new(),
+                values: BTreeMap::new(),
                 state_age: 0,
             },
         )
@@ -189,15 +191,7 @@ impl Device {
             .copied()
             .ok_or(Error::TEXTURE_FORMAT_NOT_FOUND)
     }
-    pub fn state_change(&self, kind: u32, index: u32, options: u32) -> Result<()> {
-        let light = match kind {
-            32 => false,
-            64 => true,
-            _ => return Err(Error::BAD_VALUE),
-        };
-        if options & !7 != 0 || options & 6 == 6 {
-            return Err(Error::BAD_VALUE);
-        }
+    fn check_state(&self, light: bool, index: u32) -> Result<()> {
         let device = self.immediate();
         let d = device.try_borrow().map_err(|_| Error::BAD_DEVICE)?;
         if light {
@@ -206,16 +200,110 @@ impl Device {
             d.render_state(index)
         }
         .map_err(|_| Error::BAD_VALUE)?;
-        let mut s = self.edit();
-        if options & 1 == 0 {
-            s.options.insert((light, index), options);
+        Ok(())
+    }
+    pub fn state_change(&self, kind: u32, index: u32, options: u32) -> Result<()> {
+        let light = match kind {
+            32 => false,
+            64 => true,
+            _ => return Err(Error::BAD_VALUE),
+        };
+        if !matches!(options, 2 | 4) {
+            return Err(Error::BAD_VALUE);
         }
-        s.state_age += 1;
+        if index != 0 {
+            self.check_state(light, index)?;
+        }
+        let mut d = self.edit();
+        if index == 0 {
+            d.options.retain(|&(k, _), _| k != light);
+            d.values.retain(|&(k, _), _| k != light);
+        } else {
+            d.values.remove(&(light, index));
+        }
+        d.options.insert((light, index), options);
         self.touch();
         Ok(())
     }
     pub fn state_options(&self, light: bool, index: u32) -> Option<u32> {
-        self.data().options.get(&(light, index)).copied()
+        if index != 0 {
+            self.check_state(light, index).ok()?
+        }
+        let d = self.data();
+        Some(
+            d.options
+                .get(&(light, index))
+                .or_else(|| d.options.get(&(light, 0)))
+                .copied()
+                .unwrap_or(2),
+        )
+    }
+    pub(super) fn notify_state(
+        &self,
+        light: bool,
+        index: u32,
+        value: u32,
+        flags: u32,
+    ) -> Result<()> {
+        if flags > 1 || index == 0 {
+            return Err(Error::BAD_VALUE);
+        }
+        let cached = self.state_options(light, index).ok_or(Error::BAD_VALUE)? == 4;
+        let key = (light, index);
+        if cached && self.data().values.get(&key) == Some(&value) {
+            return Ok(());
+        }
+        if flags == 0 {
+            let device = self.immediate();
+            let mut d = device.try_borrow_mut().map_err(|_| Error::BAD_DEVICE)?;
+            if light {
+                d.set_light_state(index, value)
+            } else {
+                d.set_render_state(index, value)
+            }
+            .map_err(|_| Error::BAD_VALUE)?;
+        }
+        let mut d = self.edit();
+        if cached {
+            d.values.insert(key, value);
+        }
+        d.state_age += 1;
+        self.touch();
+        Ok(())
+    }
+
+    pub(super) fn preferred_dd_format(&self, depths: u32, flags: u32) -> Result<[u8; 32]> {
+        if depths & !0x1f00 != 0 || flags & !15 != 0 || flags & 3 == 3 || flags & 12 == 12 {
+            return Err(Error::BAD_VALUE);
+        }
+        let device = self.immediate();
+        let caps = device
+            .try_borrow()
+            .map_err(|_| Error::BAD_DEVICE)?
+            .version()
+            .capabilities();
+        for &format in caps.textures.iter().rev() {
+            let mut bytes = [0u8; 32];
+            directdraw::write_format(&mut bytes, 0, format);
+            let ddpf = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            let bits = match bytes[12] {
+                4 => 0x1000,
+                8 => 0x800,
+                16 => 0x400,
+                24 => 0x200,
+                32 => 0x100,
+                _ => continue,
+            };
+            let alpha = if ddpf & 1 != 0 { 1 } else { 2 };
+            let palette = if ddpf & 0x20 != 0 { 4 } else { 8 };
+            if ddpf & 0x40 != 0
+                && (depths == 0 || depths & bits != 0)
+                && flags & !(alpha | palette) == 0
+            {
+                return Ok(bytes);
+            }
+        }
+        Err(Error::TEXTURE_FORMAT_NOT_FOUND)
     }
     pub fn on_update(&self, callback: impl Fn(&Device) -> Result<()> + 'static) -> Result<u32> {
         let id = token()?;

@@ -26,8 +26,16 @@ impl Process {
             (36, &[mode]) => d.set_render_mode(mode as u32)?,
             (37, _) => return Ok(d.render_mode().into()),
             (38, &[out]) => h.publish_immediate(out, d.immediate2()?, true)?,
+            (39, &[bits, flags, out]) => {
+                return write(h, out, &d.preferred_dd_format(bits as u32, flags as u32)?);
+            }
+            (40 | 41, &[index, value, flags]) => {
+                d.notify_state(slot == 41, index as u32, value as u32, flags as u32)?
+            }
             (42, &[kind @ (32 | 64), index, out]) => {
-                let flags = d.state_options(kind == 64, index as u32).unwrap_or(0);
+                let flags = d
+                    .state_options(kind == 64, index as u32)
+                    .ok_or(Error::BAD_VALUE)?;
                 return write(h, out, &flags.to_le_bytes());
             }
             (43, &[kind, index, options]) => {

@@ -340,6 +340,7 @@ async fn verify_returned_geometry(
         if wire {
             continue;
         }
+        phase.call1(&JsValue::NULL, &"patch".into())?;
         let reads = renderer.statistics().readbacks;
         device.begin_scene().map_err(js)?;
         device
@@ -366,6 +367,7 @@ async fn verify_returned_geometry(
         if vb.snapshot().map_err(js)?.as_ref() != vertices {
             return Err(js("D3D9On12 explicit geometry readback"));
         }
+        phase.call1(&JsValue::NULL, &"patch".into())?;
         // Retessellation must consume the saved control net after a rewrite.
         let mut lock = vb.lock(0, 0, LockFlags(0)).map_err(js)?;
         lock.bytes_mut().map_err(js)?.fill(0);
@@ -379,7 +381,9 @@ async fn verify_returned_geometry(
             .map_err(js)?;
         device.end_scene().map_err(js)?;
         renderer.submit_pending().map_err(js)?;
+        phase.call1(&JsValue::NULL, &"pixels".into())?;
         renderer.synchronize_image(back.image()).await.map_err(js)?;
+        phase.call1(&JsValue::NULL, &JsValue::NULL)?;
         if !back.image().try_read(|p| p == expected).map_err(js)? {
             return Err(js(
                 "D3D9On12 patched control net differed from original triangle",

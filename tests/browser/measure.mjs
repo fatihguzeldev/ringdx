@@ -949,7 +949,26 @@ async function run() {
   await verifyFixedTessellation(tessellation_mesh_sources());
   await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
-  const candidate = await setup(document.querySelector("#ring"));
+  const request = GPUAdapter.prototype.requestDevice;
+  let grant, candidate;
+  GPUAdapter.prototype.requestDevice = async function (options = {}) {
+    const device = await request.call(this, options);
+    const limits = {};
+    for (const name in device.limits)
+      if (typeof device.limits[name] === "number") limits[name] = device.limits[name];
+    grant = {
+      request: {requiredFeatures: Array.from(options.requiredFeatures ?? []),
+                requiredLimits: {...options.requiredLimits}},
+      features: [...device.features].sort(), limits,
+    };
+    return device;
+  };
+  try {
+    candidate = await setup(document.querySelector("#ring"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = request;
+  }
+  if (!grant) throw Error("Missing device grant for the reference");
   const tiledTier = candidate.tiled_resources_tier();
   const d3d11Limits = candidate.modern_d3d11_limits();
   for (const check of [
@@ -1465,6 +1484,7 @@ async function run() {
     adapter,
     code,
     document.querySelector("#raw"),
+    grant,
   );
   const check = async (ordered) => {
     for (const p of [candidate, baseline]) {
@@ -1573,6 +1593,7 @@ async function run() {
   return {
     browser: navigator.userAgent,
     adapter: { vendor, architecture, device, description },
+    grant,
     features: baseline.features,
     limits: baseline.limits,
     modernD3d11Limits: Object.fromEntries(

@@ -1,6 +1,15 @@
 // Hand-written WebGPU reference for the exact FVF mesh ranges in fixture.rs.
-export async function reference(adapter, code, canvas) {
-  const device = await adapter.requestDevice();
+export async function reference(adapter, code, canvas, grant) {
+  const device = await adapter.requestDevice(grant?.request);
+  if (grant) {
+    const features = [...device.features].sort();
+    if (JSON.stringify(features) !== JSON.stringify(grant.features))
+      throw Error("Reference and RingDX feature grants differ");
+    for (const [key, value] of Object.entries(grant.limits)) {
+      if (device.limits[key] !== value)
+        throw Error(`Reference limit ${key}=${device.limits[key]}, RingDX=${value}`);
+    }
+  }
   const errors = [];
   device.addEventListener("uncapturederror", (event) =>
     errors.push(event.error.message),

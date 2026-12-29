@@ -11,6 +11,8 @@ const names = [
   "dd7-10000-keyed-sprites-2560x1440",
   "d3d7-draw-dd7-flip-1920x1080",
   "dd2-first-present-after-mode-switch",
+  "dd7-gamma-only-800x600",
+  "dd1-10000-clipped-blits-1920x1080",
 ];
 
 // Compare the entire canvas against the known image, independently of RingDX's
@@ -34,14 +36,14 @@ async function verifyCanvas(canvas, mode, frame) {
       if (mode === 0) rgb = x < w / 2 ? changing : 0x0000ff;
       else if (mode === 1) {
         if (x >= 10 && x < 42 && y >= 12 && y < 28) rgb = changing;
-      } else if (mode === 7) {
+      } else if (mode === 7 || mode === 8) {
         rgb = changing;
       } else if (mode === 6) {
         rgb = x >= 10 && x < 42 && y >= 12 && y < 28 ? 0xffffff : changing;
       } else {
         rgb = odd ? 0x0000ff : 0;
         if (
-          (mode === 3 || mode === 5) &&
+          (mode === 3 || mode === 5 || (mode === 9 && x >= 2)) &&
           x < 100 * dx &&
           y < 100 * dy &&
           x % dx < 4 &&
@@ -74,11 +76,57 @@ async function verifyCanvas(canvas, mode, frame) {
   return Array.from(digest, (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
+async function checkLifetime(p) {
+  const submit = GPUQueue.prototype.submit,
+    writeTexture = GPUQueue.prototype.writeTexture,
+    allocate = GPUDevice.prototype.createTexture;
+  let submissions = 0, writes = 0, allocations = 0;
+  GPUQueue.prototype.submit = function (...args) {
+    submissions++;
+    return submit.apply(this, args);
+  };
+  GPUQueue.prototype.writeTexture = function (...args) {
+    writes++;
+    return writeTexture.apply(this, args);
+  };
+  GPUDevice.prototype.createTexture = function (desc) {
+    if (desc.label === "legacy surface") allocations++;
+    return allocate.call(this, desc);
+  };
+  try {
+    const before = p.stats(), start = performance.now();
+    p.queries();
+    const queries = { callsPerOperation: 100000, ms: performance.now() - start,
+      submissions, writes, allocations };
+    if (submissions || writes || allocations || p.stats().some((n,i) => n !== before[i]))
+      throw Error("DirectDraw query emitted GPU work");
+    const restoration = [];
+    for (const count of [1, 32, 512]) {
+      allocations = submissions = 0;
+      const [retiring, both, live, queued, afterWait] =
+        Array.from(await p.restoration(count), Number);
+      const bytes = count * 16 * 16 * 2;
+      const row = { count, allocations, submissions, retiring, both, live, queued, afterWait };
+      if (allocations !== 2 * count || !submissions || retiring !== bytes ||
+          both !== 2 * bytes || live !== bytes || queued !== bytes || afterWait)
+        throw Error("restore/retirement " + JSON.stringify(row));
+      restoration.push(row);
+    }
+    return { queries, restoration };
+  } finally {
+    GPUQueue.prototype.submit = submit;
+    GPUQueue.prototype.writeTexture = writeTexture;
+    GPUDevice.prototype.createTexture = allocate;
+  }
+}
+
 export async function runDirectDraw(warm, samples) {
   const scenarios = [];
+  let lifetime;
   const canvas = document.createElement("canvas");
   const p = await setup_directdraw_workload(canvas, 0);
   try {
+    lifetime = await checkLifetime(p);
     for (const [mode, name] of names.entries()) {
       if (mode) p.configure(mode);
       await p.wait();
@@ -93,7 +141,9 @@ export async function runDirectDraw(warm, samples) {
       const beginPass = GPUCommandEncoder.prototype.beginRenderPass;
       const copyTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
       const writeTexture = GPUQueue.prototype.writeTexture;
-      const stats = { queueSubmissions: 0, renderPasses: 0, identityCopies: 0, textureWrites: 0 };
+      const allocate = GPUDevice.prototype.createTexture;
+      const stats = { queueSubmissions: 0, renderPasses: 0, identityCopies: 0,
+        textureWrites: 0, allocations: 0, gammaWrites: 0 };
       const ringdx = [];
       for (let i = 0; i < warm; i++) {
         p.frame();
@@ -105,8 +155,14 @@ export async function runDirectDraw(warm, samples) {
         stats.queueSubmissions++;
         return submit.apply(this, args);
       };
+      GPUDevice.prototype.createTexture = function (desc) {
+        if (desc.label === "legacy surface") stats.allocations++;
+        return allocate.call(this, desc);
+      };
       GPUQueue.prototype.writeTexture = function (...args) {
         stats.textureWrites++;
+        const tex = args[0].texture;
+        if (mode === 8 && tex.width === 256 && tex.height === 1) stats.gammaWrites++;
         return writeTexture.apply(this, args);
       };
       GPUCommandEncoder.prototype.copyTextureToTexture = function (source, target, size) {
@@ -138,6 +194,7 @@ export async function runDirectDraw(warm, samples) {
           ]);
         }
       } finally {
+        GPUDevice.prototype.createTexture = allocate;
         GPUQueue.prototype.submit = submit;
         GPUQueue.prototype.writeTexture = writeTexture;
         GPUCommandEncoder.prototype.beginRenderPass = beginPass;
@@ -147,12 +204,14 @@ export async function runDirectDraw(warm, samples) {
         Number(v - before[i]),
       );
       Object.assign(stats, { uploads, uploadBytes, readbacks });
-      const stable = [2, 4, 6, 7].includes(mode);
-      const passes = [0, 6, 7].includes(mode) ? 2 : 1;
+      const stable = [2, 4, 6, 7, 8].includes(mode);
+      const passes = [0, 6, 7, 8].includes(mode) ? 2 : 1;
       const expectedBytes =
         mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
-      const keyed = mode === 3 || mode === 5;
+      const keyed = [3, 5, 9].includes(mode);
       if (
+        stats.allocations !== (mode === 7 ? samples : 0) ||
+        (mode === 8 && (stats.gammaWrites !== samples || stats.textureWrites !== samples)) ||
         (keyed && uploadBytes > samples * canvas.width * canvas.height * 2) ||
         stats.queueSubmissions !== samples * passes ||
         (stats.identityCopies !== 0 && stats.identityCopies !== samples) ||
@@ -170,6 +229,7 @@ export async function runDirectDraw(warm, samples) {
   }
   return {
     workload: "dd",
+    lifetime,
     warm,
     samples,
     timingFields: [

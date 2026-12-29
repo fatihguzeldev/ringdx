@@ -10,6 +10,7 @@ pub struct DirectDrawWorkload {
 enum DirectDrawOperation {
     Cycle(dd::Palette),
     Dirty565,
+    Gamma,
     SwitchMode(dd::DirectDraw),
     DrawAndFlip {
         device: Box<d3d::Device>,
@@ -47,13 +48,14 @@ fn dd_scenario(
         1 => (800, 600, PixelFormat::Rgb565),
         2 | 3 | 6 => (1920, 1080, PixelFormat::Xrgb8888),
         4 | 5 => (2560, 1440, PixelFormat::Xrgb8888),
-        7 => (800, 600, PixelFormat::Xrgb8888),
+        7 | 8 => (800, 600, PixelFormat::Xrgb8888),
+        9 => (1920, 1080, PixelFormat::Xrgb8888),
         _ => return Err(js("unknown DirectDraw workload")),
     };
     canvas.set_width(width);
     canvas.set_height(height);
     let dd = dd::DirectDraw::new(match mode {
-        0..=2 => dd::Version::V1,
+        0..=2 | 9 => dd::Version::V1,
         7 => dd::Version::V2,
         _ => dd::Version::V7,
     });
@@ -63,7 +65,7 @@ fn dd_scenario(
         dd.set_display_mode_flags(width, height, 32, 60, 0)
             .map_err(js)?;
     }
-    let desc = if mode < 2 || mode == 7 {
+    let desc = if mode < 2 || matches!(mode, 7 | 8) {
         dd::SurfaceDesc::primary(width, height, format)
     } else {
         dd::SurfaceDesc::flip_chain(width, height, format, 1)
@@ -86,6 +88,14 @@ fn dd_scenario(
         }
         1 => DirectDrawOperation::Dirty565,
         7 => DirectDrawOperation::SwitchMode(dd),
+        8 => {
+            front
+                .backing_image()
+                .map_err(js)?
+                .try_write(|b| b.fill(255))
+                .map_err(js)?;
+            DirectDrawOperation::Gamma
+        }
         6 => {
             let back = front.back_buffer(0).map_err(js)?;
             let mut device = d3d::Device::new(d3d::Version::V7, back).map_err(js)?;
@@ -104,7 +114,13 @@ fn dd_scenario(
         }
         _ => {
             let back = front.back_buffer(0).map_err(js)?;
-            let keyed = matches!(mode, 3 | 5);
+            let keyed = matches!(mode, 3 | 5 | 9);
+            if mode == 9 {
+                let clip = dd::Clipper::new();
+                clip.set_clip_list(Some(&[dd::Rect::new(2, 0, width as i32, height as i32)]))
+                    .map_err(js)?;
+                back.set_clipper(Some(clip));
+            }
             // Distinct backgrounds identify the two real allocations after every flip.
             for (surface, blue) in [(&front, false), (&back, true)] {
                 let image = surface.backing_image().map_err(js)?;
@@ -149,6 +165,98 @@ fn dd_scenario(
 
 #[wasm_bindgen]
 impl DirectDrawWorkload {
+    // Isolate host-only queries from uploads, draws and wait operations.
+    pub fn queries(&self) -> Result<(), JsValue> {
+        let dd = dd::DirectDraw::new(dd::Version::V2);
+        dd.set_cooperative_level(dd::CooperativeLevel::Normal { window: None })
+            .map_err(js)?;
+        let surface = dd
+            .create_surface(dd::SurfaceDesc {
+                system_memory: true,
+                ..dd::SurfaceDesc::offscreen(8, 8, PixelFormat::Rgb565)
+            })
+            .map_err(js)?;
+        let pins = surface.query_interface(dd::Version::V2);
+        let private = surface.query_interface(dd::Version::V4);
+        private.set_private_data([7; 16], dd::PrivateData::Bytes(vec![10, 20, 30, 40]), false);
+        let caps = 0x1000u32.to_le_bytes();
+        for _ in 0..100_000 {
+            std::hint::black_box(dd.display_mode());
+            let mut free = 0;
+            dd.get_available_vid_mem(&caps, None, Some(&mut free))
+                .map_err(js)?;
+            std::hint::black_box(free);
+            pins.page_lock_native(0).map_err(js)?;
+            pins.page_unlock_native(0).map_err(js)?;
+            let mut out = [0; 4];
+            let mut size = 4;
+            private
+                .get_private_data(
+                    &[7; 16],
+                    dd::PointerWidth::Bits32,
+                    &mut size,
+                    Some(&mut out),
+                    |_| unreachable!(),
+                )
+                .map_err(js)?;
+            if std::hint::black_box(out) != [10, 20, 30, 40] {
+                return Err(js("private data changed"));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn restoration(&mut self, count: u32) -> Result<Vec<u64>, JsValue> {
+        let dd = dd::DirectDraw::new(dd::Version::V4);
+        dd.set_cooperative_level(dd::CooperativeLevel::Normal { window: None })
+            .map_err(js)?;
+        let free = dd.available_video_memory().1;
+        let surfaces: Vec<_> = (0..count)
+            .map(|_| dd.create_surface(dd::SurfaceDesc::offscreen(16, 16, PixelFormat::Rgb565)))
+            .collect::<Result<_, _>>()
+            .map_err(js)?;
+        let paint = |gpu: &mut Renderer, surfaces: &[dd::Surface]| -> Result<(), JsValue> {
+            for surface in surfaces {
+                gpu.clear(Clear {
+                    target: &surface.backing_image().map_err(js)?,
+                    depth: None,
+                    rects: &[],
+                    color: Some([1., 0., 0., 1.]),
+                    z: None,
+                    stencil: None,
+                })
+                .map_err(js)?;
+            }
+            gpu.flush().map_err(js)
+        };
+        paint(&mut self.renderer, &surfaces)?;
+        for surface in &surfaces {
+            surface.lose();
+        }
+        dd.compact(&mut self.renderer).map_err(js)?;
+        let retiring = free - dd.available_video_memory().1;
+        dd.restore_all_surfaces().map_err(js)?;
+        paint(&mut self.renderer, &surfaces)?;
+        dd.restore_all_surfaces().map_err(js)?;
+        paint(&mut self.renderer, &surfaces)?;
+        let both = free - dd.available_video_memory().1;
+        self.renderer.wait().await.map_err(js)?;
+        let live = free - dd.available_video_memory().1;
+        // Release the final guest references before the last submission has retired.
+        paint(&mut self.renderer, &surfaces)?;
+        drop(surfaces);
+        dd.compact(&mut self.renderer).map_err(js)?;
+        let queued = free - dd.available_video_memory().1;
+        self.renderer.wait().await.map_err(js)?;
+        Ok(vec![
+            retiring,
+            both,
+            live,
+            queued,
+            free - dd.available_video_memory().1,
+        ])
+    }
+
     pub fn configure(&mut self, mode: u32) -> Result<(), JsValue> {
         let (front, operation) = dd_scenario(&mut self.renderer, &self.canvas, mode)?;
         self.front = Some(front);
@@ -205,6 +313,11 @@ impl DirectDrawWorkload {
                     ..Default::default()
                 };
                 palette.set_entries(1, &[color]).map_err(js)?;
+            }
+            DirectDrawOperation::Gamma => {
+                let mut ramp = [[0; 256]; 3];
+                ramp[usize::from(!odd)] = std::array::from_fn(|i| i as u16 * 257);
+                front.set_gamma(ramp).map_err(js)?;
             }
             DirectDrawOperation::Dirty565 => {
                 let r = dd::Rect::new(10, 12, 42, 28);

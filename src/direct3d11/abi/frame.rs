@@ -314,6 +314,9 @@ impl DesktopAcquireReply {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
+    D2D1SinCos,
+    D2D1Tan,
+    D2D1Vec3Length,
     D2D1CreateFactory,
     D2D1GetGradientMeshInteriorPointsFromCoonsPatch,
     D2D1ComputeMaximumScaleFactor,
@@ -771,10 +774,11 @@ impl Process {
     ) -> Result<Completion> {
         let count = match export {
             Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch => 16,
-            Export::D2D1ComputeMaximumScaleFactor
+            Export::D2D1Tan
+            | Export::D2D1ComputeMaximumScaleFactor
             | Export::D2D1IsMatrixInvertible
             | Export::D2D1InvertMatrix => 1,
-            Export::D2D1MakeRotateMatrix => 3,
+            Export::D2D1SinCos | Export::D2D1Vec3Length | Export::D2D1MakeRotateMatrix => 3,
             Export::D2D1MakeSkewMatrix => 4,
             Export::D2D1CreateFactory => 4,
             Export::D2D1CreateDevice
@@ -810,11 +814,46 @@ impl Process {
             Export::D2D1GetGradientMeshInteriorPointsFromCoonsPatch => {
                 Signature::new(count, ReturnKind::Void)
             }
+            Export::D2D1SinCos | Export::D2D1Tan | Export::D2D1Vec3Length => {
+                let mut signature = Signature::new(
+                    count,
+                    if matches!(export, Export::D2D1SinCos) {
+                        ReturnKind::Void
+                    } else {
+                        ReturnKind::Float
+                    },
+                );
+                signature.float_arguments = if matches!(export, Export::D2D1Vec3Length) {
+                    7
+                } else {
+                    1
+                };
+                signature
+            }
             Export::D2D1ComputeMaximumScaleFactor => Signature::new(count, ReturnKind::Float),
             _ => Signature::new(count, ReturnKind::HResult),
         };
         let words = frame.args(host, signature, None)?;
         let result = match export {
+            Export::D2D1SinCos => {
+                let (s, c) = f32::from_bits(words[0] as u32).sin_cos();
+                host.publish(&[
+                    super::Write {
+                        address: words[1],
+                        value: super::Value::Bytes(&s.to_le_bytes()),
+                    },
+                    super::Write {
+                        address: words[2],
+                        value: super::Value::Bytes(&c.to_le_bytes()),
+                    },
+                ])?;
+                Ok(0)
+            }
+            Export::D2D1Tan => Ok(f32::from_bits(words[0] as u32).tan().to_bits().into()),
+            Export::D2D1Vec3Length => {
+                let [x, y, z] = [0, 1, 2].map(|i| f32::from_bits(words[i] as u32));
+                Ok(x.hypot(y).hypot(z).to_bits().into())
+            }
             Export::D2D1MakeRotateMatrix | Export::D2D1MakeSkewMatrix => {
                 let center = super::canvas::point(words[usize::from(count) - 2]);
                 let x = f32::from_bits(words[0] as u32);

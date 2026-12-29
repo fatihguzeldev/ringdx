@@ -134,6 +134,7 @@ interfaces! {
     D2dDrawingStateBlock = ("ID2D1DrawingStateBlock", 0x28506e39_ebf6_46a1_bb47_fd85565ab957, 8, D2dResource),
     D2dDrawingStateBlock1 = ("ID2D1DrawingStateBlock1", 0x689f1f85_c72e_4e33_8f19_85754efd5ace, 10, D2dDrawingStateBlock),
     D2dLayer = ("ID2D1Layer", 0x2cd9069b_12e2_11dc_9fed_001143a055f9, 5, D2dResource),
+    D2dPrintControl = ("ID2D1PrintControl", 0x2c1d867d_c290_41c8_ae7e_34a98702e9a5, 5, Unknown),
     D2dCommandList = ("ID2D1CommandList", 0xb4f34a19_2383_4d76_94f6_ec343657c3dc, 6, D2dImage),
     D2dImage = ("ID2D1Image", 0x65019f75_8da2_497c_b32c_dfa34e48ede6, 4, D2dResource),
     D2dBitmap = ("ID2D1Bitmap", 0xa2296057_ea42_4099_983b_539fb6505426, 11, D2dImage),

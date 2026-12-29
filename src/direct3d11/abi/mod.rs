@@ -172,6 +172,26 @@ pub trait D2dSvgStreams {
     fn write_svg(&mut self, stream: u64, xml: &[u8]) -> Result<()>;
 }
 
+/// The host owns the fixed-page document and resolves an optional guest
+/// ticket stream only for the duration of AddPage.
+pub trait D2dPrintTarget {
+    fn add_page(
+        &mut self,
+        commands: &crate::direct2d::CommandList,
+        size: [f32; 2],
+        ticket: u64,
+        tags: &mut [u64; 2],
+    ) -> Result<()>;
+    fn close(&mut self) -> Result<()>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct D2dPrintProperties {
+    pub font_subset: u32,
+    pub raster_dpi: f32,
+    pub color_space: u32,
+}
+
 pub use d3d12::{ShaderCache, ShaderCacheRecord};
 
 pub trait Host {
@@ -304,6 +324,16 @@ pub trait Host {
     fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
         Ok(Default::default())
     }
+    /// A rendering-only host has no fixed-page printer target.
+    fn d2d_print_target(
+        &mut self,
+        _wic: u64,
+        _document: u64,
+        _options: Option<D2dPrintProperties>,
+    ) -> Result<Box<dyn D2dPrintTarget>> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Opt in to the Direct2D Factory5, Device4 and DeviceContext4 views.
     /// These require WIC source retention and publication, bounded GDI
     /// metafile parsing and both record and command sink callbacks.

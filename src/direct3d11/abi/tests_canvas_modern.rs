@@ -606,3 +606,143 @@ fn svg_views_require_both_services_and_preserve_factory_identity() {
         }
     }
 }
+
+#[test]
+fn optional_printer_streams_closed_pages_and_retires_the_document_once() {
+    use crate::direct2d as d2;
+    struct Pages(Rc<RefCell<Vec<&'static str>>>);
+    impl d2::CommandSink for Pages {
+        fn command(&mut self, c: &d2::Command) -> d2::Result<()> {
+            if let d2::Command::Clear(_) = c {
+                self.0.borrow_mut().push("clear");
+            }
+            Ok(())
+        }
+    }
+    impl D2dPrintTarget for Pages {
+        fn add_page(
+            &mut self,
+            commands: &d2::CommandList,
+            size: [f32; 2],
+            ticket: u64,
+            tags: &mut [u64; 2],
+        ) -> Result<()> {
+            assert_eq!(size, [720., 960.]);
+            assert_eq!(ticket, 22);
+            self.0.borrow_mut().push("page");
+            commands.stream(self).map_err(|e| e.error)?;
+            *tags = [0x123456789, 0x987654321];
+            Ok(())
+        }
+        fn close(&mut self) -> Result<()> {
+            self.0.borrow_mut().push("close");
+            Ok(())
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 73, &[out]).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(device, 5, &[11, 12, 0, out]), Err(NOT_IMPLEMENTED));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        h.printer = Some(Box::new(Pages(events.clone())));
+        let props = h.store(
+            200,
+            [1u32, 144f32.to_bits(), 1]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(device, 5, &[11, 12, props, out]).unwrap();
+        let control = memory::pointer(&h, out).unwrap();
+        call!(ctx, 67, &[out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        let size = 720f32.to_bits() as u64 | (960f32.to_bits() as u64) << 32;
+        let args = [list, size, 22, out, out + 8];
+        assert_eq!(call!(control, 3, &args), Err(d2::Error::WRONG_STATE.into()));
+        call!(ctx, 74, &[list]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 47, &[0]).unwrap();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        call!(list, 5, &[]).unwrap();
+        assert_eq!(
+            call!(control, 3, &[list, 0, 22, out, out + 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert!(call!(control, 3, &[list, size, 22, out, 1]).is_err());
+        assert!(events.borrow().is_empty());
+        call!(control, 3, &args).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [0x123456789u64, 0x987654321]
+                .map(u64::to_le_bytes)
+                .as_flattened()
+        );
+        call!(control, 3, &[list, size, 22, 0, 0]).unwrap();
+        call!(control, 4, &[]).unwrap();
+        assert_eq!(call!(control, 4, &[]), Err(Error(0x8899002b)));
+        assert_eq!(call!(control, 3, &args), Err(Error(0x8899002b)));
+        assert_eq!(
+            *events.borrow(),
+            ["page", "clear", "page", "clear", "close"]
+        );
+    }
+}
+
+#[test]
+fn scalar_exports_observe_float_registers_and_x86_argument_sizes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        for (export, floats) in [
+            (Export::D2D1SinCos, &[std::f32::consts::FRAC_PI_2][..]),
+            (Export::D2D1Tan, &[-std::f32::consts::FRAC_PI_4][..]),
+            (Export::D2D1Vec3Length, &[-3., 4., 12.][..]),
+        ] {
+            let mut args = floats
+                .iter()
+                .map(|v| v.to_bits() as u64)
+                .collect::<Vec<_>>();
+            if matches!(export, Export::D2D1SinCos) {
+                args.extend([out, out + 4]);
+            }
+            let mut call = frame(&mut h, 512, &args, None);
+            if let Frame::X64 {
+                xmm_low_word,
+                integer,
+                ..
+            } = &mut call
+            {
+                for (i, a) in floats.iter().enumerate() {
+                    xmm_low_word[i] = a.to_bits();
+                    integer[i] = 0;
+                }
+            }
+            let completed = ready(p.invoke_export(&mut h, &mut Backend, export, call)).unwrap();
+            assert_eq!(
+                completed.x86_stack_argument_bytes,
+                if width == PointerWidth::Bits32 {
+                    args.len() as u32 * 4
+                } else {
+                    0
+                }
+            );
+            match (export, completed.value) {
+                (Export::D2D1SinCos, ReturnValue::Void) => {
+                    assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 1.);
+                    assert!(f32::from_le_bytes(memory::read(&h, out + 4).unwrap()).abs() < 1e-6);
+                }
+                (Export::D2D1Tan, ReturnValue::Float(v)) => assert!((v + 1.).abs() < 1e-6),
+                (Export::D2D1Vec3Length, ReturnValue::Float(v)) => assert_eq!(v, 13.),
+                _ => panic!("unexpected scalar result"),
+            }
+        }
+    }
+}

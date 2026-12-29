@@ -22,6 +22,7 @@ mod gradient;
 mod layout;
 mod owned;
 mod paint;
+mod print;
 mod remote;
 mod sets;
 mod stroke;
@@ -166,6 +167,7 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         layer: d2::Layer,
     },
+    Print(print::Control),
     Commands {
         factory: Rc<Canvas>,
         list: Rc<d2::CommandList>,
@@ -357,6 +359,7 @@ impl Canvas {
             Self::Target(_, interface) => *interface,
             Self::BitmapTarget(_) => I::D2dBitmapRenderTarget,
             Self::Layer { .. } => I::D2dLayer,
+            Self::Print(_) => I::D2dPrintControl,
             Self::Commands { .. } => I::D2dCommandList,
             Self::Color { factory, .. } if factory.primary().derives(I::D2dFactory5) => {
                 I::D2dColorContext1
@@ -749,6 +752,7 @@ impl Process {
             | Canvas::Effect { .. }
             | Canvas::Output { .. }
             | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
+            Canvas::Print(control) => self.print_call(host, control, slot, args),
             Canvas::Bitmap { bitmap, .. } if slot == 14 => {
                 self.map_bitmap(host, renderer, id, bitmap, args).await
             }

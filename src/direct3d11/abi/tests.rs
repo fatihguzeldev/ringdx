@@ -165,6 +165,7 @@ struct Guest {
     eudc: crate::directwrite::FontCollection,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
+    printer: Option<Box<dyn D2dPrintTarget>>,
     image_services: bool,
     svg_stream: Option<Vec<u8>>,
     metafile: Option<Rc<dyn crate::direct2d::metafile::Source>>,
@@ -190,6 +191,7 @@ impl Guest {
             eudc: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
+            printer: None,
             image_services: false,
             svg_stream: None,
             metafile: None,
@@ -425,6 +427,24 @@ impl Host for Guest {
     fn d2d_svg_streams(&mut self) -> Option<&mut dyn D2dSvgStreams> {
         self.svg_stream.as_ref()?;
         Some(self)
+    }
+    fn d2d_print_target(
+        &mut self,
+        wic: u64,
+        document: u64,
+        options: Option<D2dPrintProperties>,
+    ) -> Result<Box<dyn D2dPrintTarget>> {
+        let target = self.printer.take().ok_or(NOT_IMPLEMENTED)?;
+        assert_eq!((wic, document), (11, 12));
+        assert_eq!(
+            options,
+            Some(D2dPrintProperties {
+                font_subset: 1,
+                raster_dpi: 144.,
+                color_space: 1
+            })
+        );
+        Ok(target)
     }
     fn d2d_image_services(&self) -> bool {
         self.image_services

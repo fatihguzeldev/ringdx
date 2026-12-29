@@ -444,6 +444,7 @@ impl Process {
                 a,
             ),
             Canvas::DrawingDevice { device, d3d, .. } => match slot {
+                5 => self.create_print_control(host, device, a),
                 17 => {
                     device.set_maximum_color_glyph_cache_memory(a[0]);
                     Ok(0)

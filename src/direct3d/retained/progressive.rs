@@ -250,11 +250,11 @@ impl ProgressiveMesh {
             )
             .map_err(pm_error)?;
         self.header(generation)?;
-        let mut items = file.root.scene(1)?.items.into_iter();
-        let Some(Item::Geometry(g)) = items.next() else {
+        let scene = file.root.scene(1)?;
+        let [g] = scene.geometry.as_slice() else {
             return Err(Error::BAD_PM_DATA);
         };
-        if items.next().is_some() || g.world != IDENTITY {
+        if !scene.callbacks.is_empty() || g.world != IDENTITY {
             return Err(Error::BAD_PM_DATA);
         }
         self.commit_base(generation, &g.mesh)

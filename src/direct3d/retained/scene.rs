@@ -224,8 +224,7 @@ impl Frame {
     }
     pub fn hierarchy_bounds(&self) -> Result<Bounds> {
         let mut bounds = None;
-        for item in self.scene(1)?.items {
-            let Item::Geometry(g) = item else { continue };
+        for g in self.scene(1)?.geometry {
             let b = g.bounds;
             match &mut bounds {
                 Some(old) => {
@@ -372,16 +371,32 @@ impl Geometry {
         Ok(std::array::from_fn(|i| v[i] + ray[i] * t))
     }
 }
-pub(super) enum Item {
-    Geometry(Geometry),
-    User(Frame, UserVisual),
+pub(super) enum Item<'a> {
+    Geometry(&'a Geometry),
+    User(&'a Frame, &'a UserVisual),
 }
 #[derive(Default)]
 pub(super) struct Scene {
-    pub items: Vec<Item>,
+    pub geometry: Vec<Geometry>,
+    // Only user visuals need an insertion point in the contiguous geometry.
+    pub callbacks: Vec<(usize, Frame, UserVisual)>,
     pub lights: Vec<(ObjectId, LightValue)>,
     pub visited: usize,
     pub transformed: usize,
+}
+impl Scene {
+    pub fn items(&self) -> impl Iterator<Item = Item<'_>> {
+        let mut index = 0;
+        let mut callbacks = self.callbacks.iter().peekable();
+        std::iter::from_fn(move || {
+            if let Some((_, frame, user)) = callbacks.next_if(|(before, _, _)| *before == index) {
+                return Some(Item::User(frame, user));
+            }
+            let item = self.geometry.get(index)?;
+            index += 1;
+            Some(Item::Geometry(item))
+        })
+    }
 }
 impl Frame {
     pub(super) fn scene(&self, mask: u32) -> Result<Scene> {
@@ -420,7 +435,9 @@ impl Frame {
                         c.data().mesh.clone()
                     }
                     Visual::User(u) => {
-                        scene.items.push(Item::User(frame.clone(), u));
+                        scene
+                            .callbacks
+                            .push((scene.geometry.len(), frame.clone(), u));
                         continue;
                     }
                 };
@@ -431,7 +448,7 @@ impl Frame {
                     }
                     meshes.extend(m.submeshes().into_iter().rev());
                     let Some(bounds) = m.bounds() else { continue };
-                    scene.items.push(Item::Geometry(Geometry {
+                    scene.geometry.push(Geometry {
                         frame: frame.clone(),
                         groups: m.snapshot(),
                         mesh: m,
@@ -442,7 +459,7 @@ impl Frame {
                         override_material: force,
                         shadow: shadow.clone(),
                         fog,
-                    }))
+                    })
                 }
             }
             for child in frame.children().into_iter().rev() {

@@ -356,7 +356,7 @@ impl Viewport {
         let mode = device.render_mode();
         let mut jobs = vec![];
         let mut transparent = vec![];
-        for item in &scene.items {
+        for item in scene.items() {
             match item {
                 Item::User(frame, user) => {
                     jobs.push(Job::Callback(frame, user));

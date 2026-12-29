@@ -538,3 +538,31 @@ fn edit_in_one_mesh_block_keeps_other_resident_geometry() -> Result<()> {
     assert_ne!(r.prepared[1], r.prepared[5]);
     Ok(())
 }
+
+#[test]
+fn user_visuals_keep_their_insertion_order_around_geometry() -> Result<()> {
+    let factory = Direct3DRMCreate()?;
+    let frame = factory.create_frame(None)?;
+    let user = || factory.create_user_visual(|_, _, _| Ok(true));
+    let first = user()?;
+    let second = user()?;
+    let last = user()?;
+    let mesh = triangle(&factory)?;
+    frame.add_visual(Visual::User(first.clone()))?;
+    frame.add_visual(Visual::User(second.clone()))?;
+    frame.add_visual(Visual::Mesh(mesh.clone()))?;
+    frame.add_visual(Visual::User(last.clone()))?;
+    let scene = frame.scene(1)?;
+    frame.remove_visual(&Visual::User(second.clone()))?;
+    let order = scene
+        .items()
+        .map(|item| match item {
+            Item::User(_, callback) => callback.id(),
+            Item::Geometry(g) => g.mesh.id(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(order, [first.id(), second.id(), mesh.id(), last.id()]);
+    assert_eq!(scene.geometry.len(), 1);
+    assert_eq!(frame.scene(1)?.callbacks.len(), 2);
+    Ok(())
+}

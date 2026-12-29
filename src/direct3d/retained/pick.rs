@@ -39,8 +39,7 @@ impl Frame {
         let at = |t: f32| std::array::from_fn(|i| origin[i] + dir[i] * t);
         let mut hits = vec![];
         let scene = self.scene(2)?;
-        for item in &scene.items {
-            let Item::Geometry(g) = item else { continue };
+        for g in &scene.geometry {
             let bounds = g
                 .frame
                 .explicit_box()

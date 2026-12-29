@@ -7723,3 +7723,51 @@ pub fn indirect_storage_draw() -> (Vec<u8>, Vec<u8>) {
         shader(0x50, &varyings, &[("SV_Target", 0, 0)], &ps),
     )
 }
+
+/// SM4 geometry counts for one eight-component stream. A 128 vertex
+/// invocation reaches the 1,024 scalar limit without a large shader blob.
+#[allow(dead_code)]
+pub fn geometry_output_count(input: u32, count: u32) -> Vec<u8> {
+    let primitive = match input {
+        1 => 1,
+        4 => 6,
+        6 => 7,
+        _ => unreachable!(),
+    };
+    let io = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    #[rustfmt::skip]
+    let program=[
+        0x0100_005d | (primitive<<11),
+        0x0100_085c,0x0200_005e,count,
+        0x0500_0061,0x0020_10f2,input,0,1,
+        0x0400_005f,0x0020_10f2,input,1,
+        0x0400_0067,0x0010_20f2,0,1,
+        0x0300_0065,0x0010_20f2,1,
+        0x0200_0068,1, // dcl_temps 1
+        0x0500_0036,0x0010_0012,0,0x4001,count,
+        0x0100_0030, // loop
+        0x0600_0036,0x0010_20f2,0,0x0020_1e46,input-1,0,
+        0x0600_0036,0x0010_20f2,1,0x0020_1e46,input-1,1,
+        0x0100_0013, // emit
+        0x0700_001e,0x0010_0012,0,0x0010_000a,0,0x4001,u32::MAX,
+        0x0300_0003,0x0010_000a,0, // breakc_z
+        0x0100_0016,
+        0x0100_003e,
+    ];
+    shader(0x0002_0040, &io, &io, &program)
+}
+
+#[allow(dead_code)]
+pub fn sm41_rounding_shader() -> Vec<u8> {
+    // Red and green straddle half an RGBA8 least significant bit. Blue
+    // multiplies a denormal by 2^126, alpha uses the smallest normal.
+    #[rustfmt::skip]
+    let instructions=[
+        0x0300_0065,0x0010_20f2,0,
+        0x0d00_0038,0x0010_20f2,0,
+        0x4002,(0.49f32/255.).to_bits(),(0.51f32/255.).to_bits(),0x0040_0000,0x0080_0000,
+        0x4002,1f32.to_bits(),1f32.to_bits(),0x7e80_0000,0x7e80_0000,
+        0x0100_003e,
+    ];
+    shader(0x41, &[], &[("SV_Target", 0, 0)], &instructions)
+}

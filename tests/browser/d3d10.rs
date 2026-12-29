@@ -742,6 +742,37 @@ async fn verify_d3d10_draw(
         call!(device, 24, [1, targets as u64, 0]);
         call!(device, 25, [0, 0, u64::from(u32::MAX)]);
 
+        // Additive draws must round on every write. Rounding once at
+        // resolve would give 2,2 instead of 0,4 after the fourth draw.
+        let thresholds = modern_shader_bytes::sm41_rounding_shader();
+        host.memory[vertex_start..vertex_start + thresholds.len()].copy_from_slice(&thresholds);
+        call!(
+            device,
+            82,
+            [vertex_start as u64, thresholds.len() as u64, 80]
+        );
+        let shader = host.pointer(80).map_err(js)?;
+        call!(device, 5, [shader]);
+        state[2..10].copy_from_slice(&[1, 2, 2, 1, 2, 2, 1, 15]);
+        host.words(desc, &state);
+        call!(device, 99, [desc as u64, 80]);
+        let additive = host.pointer(80).map_err(js)?;
+        call!(device, 25, [additive, 0, u64::from(u32::MAX)]);
+        host.words(desc, &[0; 4]);
+        call!(device, 35, [rtv0, desc as u64]);
+        for n in 1..=4 {
+            call!(device, 15, [3, 1, 0, 0]);
+            call!(device, 33, [staging, target]);
+            call!(staging, 10, [0, 1, 0, 512]);
+            check_d3d10_pixels(
+                &host,
+                "rounded additive blend and subnormal multiply",
+                [0, n, 0, 255],
+            )?;
+            call!(staging, 11, [0]);
+        }
+        call!(device, 25, [0, 0, u64::from(u32::MAX)]);
+        call!(device, 5, [pixel_shader]);
         host.words(desc, &[2, 2, 1, 12, 28, 1, 0, 0, 8, 0, 4]);
         call!(device, 73, [desc as u64, 0, 80]);
         let cube = host.pointer(80).map_err(js)?;

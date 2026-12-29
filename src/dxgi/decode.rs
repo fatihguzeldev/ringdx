@@ -91,7 +91,6 @@ pub struct DecodeSwapChain {
     limit: u32,
     color_flags: u32,
     statistics: FlipStatistics,
-    statistics_disjoint: std::cell::Cell<bool>,
     pending: VecDeque<BlitCompletion>,
 }
 
@@ -186,7 +185,6 @@ impl DecodeSwapChain {
             limit,
             color_flags: 1 | 2,
             statistics: FlipStatistics::default(),
-            statistics_disjoint: std::cell::Cell::new(true),
             pending: VecDeque::new(),
         })
     }
@@ -251,11 +249,8 @@ impl DecodeSwapChain {
 
     pub(crate) fn latest_timing(&self) -> Result<FlipTiming> {
         self.device.check_live()?;
-        if self.statistics_disjoint.replace(false) {
-            return Err(Error::FRAME_STATISTICS_DISJOINT);
-        }
         self.statistics
-            .latest()
+            .query()
             .ok_or(Error::FRAME_STATISTICS_DISJOINT)
     }
 

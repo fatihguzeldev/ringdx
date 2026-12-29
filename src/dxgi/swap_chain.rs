@@ -430,6 +430,7 @@ impl SwapChain {
     pub(crate) fn fullscreen_mode_changed(&mut self) {
         if self.desc.effect.is_flip() {
             self.fullscreen_resize_required = true;
+            self.version13.invalidate_statistics();
         }
     }
 

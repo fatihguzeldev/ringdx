@@ -139,31 +139,47 @@ pub struct VideoPresentation<'a> {
     pub surface_lease: std::rc::Rc<dyn std::any::Any>,
 }
 
+#[derive(Default)]
+struct FlipSequence {
+    presents: u32,
+    latest: Option<FlipTiming>,
+    queried: bool,
+}
+
 #[derive(Clone, Default)]
-pub struct FlipStatistics(std::rc::Rc<std::cell::Cell<(u32, Option<FlipTiming>)>>);
+pub struct FlipStatistics(std::rc::Rc<std::cell::RefCell<FlipSequence>>);
 
 impl FlipStatistics {
     pub fn record(&self, refresh: u32, clock_ns: u64) {
-        let presents = self.0.get().0.wrapping_add(1);
-        self.0.set((
-            presents,
-            Some(FlipTiming {
-                presents,
-                refresh,
-                clock_ns,
-            }),
-        ));
+        let mut sequence = self.0.borrow_mut();
+        if sequence.latest.is_some_and(|t| clock_ns < t.clock_ns) {
+            sequence.queried = false;
+        }
+        sequence.presents = sequence.presents.wrapping_add(1);
+        sequence.latest = Some(FlipTiming {
+            presents: sequence.presents,
+            refresh,
+            clock_ns,
+        });
     }
 
     pub fn latest(&self) -> Option<FlipTiming> {
-        self.0.get().1
+        self.0.borrow().latest
+    }
+
+    pub(crate) fn query(&self) -> Option<FlipTiming> {
+        let mut sequence = self.0.borrow_mut();
+        if std::mem::replace(&mut sequence.queried, true) {
+            sequence.latest
+        } else {
+            None
+        }
     }
 
     pub(crate) fn replacement(&self) -> Self {
-        Self(std::rc::Rc::new(std::cell::Cell::new((
-            self.0.get().0,
-            None,
-        ))))
+        let next = Self::default();
+        next.0.borrow_mut().presents = self.0.borrow().presents;
+        next
     }
 }
 

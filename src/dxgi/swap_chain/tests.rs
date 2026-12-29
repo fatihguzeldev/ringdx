@@ -460,6 +460,97 @@ fn device_latency_changes_recheck_backpressure_without_retiring_frames() {
 }
 
 #[test]
+fn flip_timing_restarts_on_clock_regression_and_both_mode_transitions() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::FlipSequential,
+        Output::Window {
+            handle: 19,
+            extent: [2; 2],
+        },
+    );
+    let old = chain.presentation_statistics().unwrap().clone();
+    old.record(10, 1000);
+    let disjoint = Err(Error::FRAME_STATISTICS_DISJOINT);
+    assert_eq!(chain.latest_flip_timing(), disjoint);
+    assert_eq!(chain.latest_flip_timing().unwrap().clock_ns, 1000);
+    old.record(11, 800);
+    old.record(12, 840);
+    assert_eq!(chain.latest_flip_timing(), disjoint);
+    assert_eq!(chain.latest_flip_timing().unwrap().clock_ns, 840);
+    for i in 0..2 {
+        chain.fullscreen_mode_changed();
+        old.record(13, 2000);
+        assert_eq!(chain.latest_flip_timing(), disjoint);
+        assert_eq!(chain.latest_flip_timing(), disjoint);
+        ready(chain.resize_buffers(&mut renderer, resize())).unwrap();
+        chain.presentation_statistics().unwrap().record(i, 500);
+        assert_eq!(chain.latest_flip_timing(), disjoint);
+        assert_eq!(chain.latest_flip_timing().unwrap().refresh, i);
+    }
+}
+
+#[test]
+fn restart_and_failed_mode_resize_preserve_two_pending_presents() {
+    let mut r = Cpu::default();
+    let f = Factory::new(vec![AdapterDesc::new(7)]).unwrap();
+    let d = Device::new(f.enum_adapter(0).unwrap(), &r);
+    let mut chain = ready(f.create_swap_chain(
+        &d,
+        &mut r,
+        SwapChainDesc {
+            width: 2,
+            height: 2,
+            buffer_count: 3,
+            format: PixelFormat::Abgr8888,
+            effect: SwapEffect::FlipSequential,
+            output: Output::Window {
+                handle: 19,
+                extent: [2; 2],
+            },
+        },
+    ))
+    .unwrap();
+    let receipts = [BlitCompletion::default(), BlitCompletion::default()];
+    for receipt in &receipts {
+        r.receipt = Some(receipt.clone());
+        ready(chain.present(&mut r, 1, 0)).unwrap();
+    }
+    let before = (
+        chain.present_count(),
+        chain.current_back_buffer_index(),
+        chain.generation(),
+    );
+    assert_eq!(before.0, 2);
+    assert_eq!(
+        ready(chain.present(&mut r, 0, PRESENT_RESTART)),
+        Err(Error::INVALID_CALL)
+    );
+    for receipt in receipts {
+        chain.fullscreen_mode_changed();
+        r.failure = Some(RenderError::OutOfMemory);
+        assert_eq!(
+            ready(chain.resize_buffers(&mut r, resize())),
+            Err(Error::OUT_OF_MEMORY)
+        );
+        assert_eq!(ready(chain.present(&mut r, 0, 0)), Err(Error::INVALID_CALL));
+        assert_eq!(
+            (
+                chain.present_count(),
+                chain.current_back_buffer_index(),
+                chain.generation()
+            ),
+            before
+        );
+        assert!(!receipt.is_complete());
+        receipt.complete();
+    }
+    ready(chain.resize_buffers(&mut r, resize())).unwrap();
+    assert_eq!(chain.generation(), before.2 + 1);
+}
+
+#[test]
 fn a_retiring_frame_does_not_consume_a_replacement_back_buffer_slot() {
     let mut renderer = Cpu::default();
     let mut chain = create(

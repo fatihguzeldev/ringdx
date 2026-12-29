@@ -12,7 +12,6 @@ pub(super) struct Version13 {
     event: Option<FrameLatencyEvent>,
     transform: PresentationTransform,
     statistics: Option<FlipStatistics>,
-    statistics_disjoint: std::cell::Cell<bool>,
 }
 
 impl Version13 {
@@ -22,14 +21,16 @@ impl Version13 {
                 .then(|| FrameLatencyEvent::new(desc.buffer_count - 1, device.loss().clone())),
             transform: PresentationTransform::default(),
             statistics: desc.effect.is_flip().then(FlipStatistics::default),
-            statistics_disjoint: std::cell::Cell::new(true),
         }
+    }
+
+    pub(super) fn invalidate_statistics(&mut self) {
+        self.statistics = self.statistics.as_ref().map(FlipStatistics::replacement);
     }
 
     pub(super) fn resized(&mut self, slots: u32, generation: u64) {
         self.transform.source_extent = [0; 2];
-        self.statistics = self.statistics.as_ref().map(FlipStatistics::replacement);
-        self.statistics_disjoint.set(true);
+        self.invalidate_statistics();
         if let Some(event) = &self.event {
             event.resized(slots - 1, generation);
         }
@@ -169,13 +170,10 @@ impl SwapChain {
 
     pub(crate) fn latest_flip_timing(&self) -> Result<crate::graphics::FlipTiming> {
         self.device.check_live()?;
-        if self.version13.statistics_disjoint.replace(false) {
-            return Err(Error::FRAME_STATISTICS_DISJOINT);
-        }
         self.version13
             .statistics
             .as_ref()
-            .and_then(FlipStatistics::latest)
+            .and_then(FlipStatistics::query)
             .ok_or(Error::FRAME_STATISTICS_DISJOINT)
     }
 }

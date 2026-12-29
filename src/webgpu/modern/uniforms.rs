@@ -68,7 +68,12 @@ pub(super) fn needs_buffer_packing(
                 )
             })
     });
-    if writable_requires_packing {
+    if writable_requires_packing
+        || crate::webgpu::compute::uav_arena::shared_storage(
+            draw.pipeline.pixel_uavs.iter().copied(),
+            draw.pixel_uavs,
+        )
+    {
         return true;
     }
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);

@@ -660,7 +660,7 @@ fn split_barrier_cannot_be_ended_by_another_direct_queue() {
 }
 
 #[test]
-fn unsupported_storage_aliases_fail_before_issuing_a_group_prefix() {
+fn indirect_storage_conflicts_fail_before_issuing_a_group_prefix() {
     let (mut gpu, device, allocator) = setup();
     let heap = device
         .create_buffer_heap(HeapType::Default, 131072)
@@ -694,7 +694,9 @@ fn unsupported_storage_aliases_fail_before_issuing_a_group_prefix() {
             .unwrap()
             .execute(gpu)
     };
-    assert_eq!(execute(&mut gpu), Err(Error::UNSUPPORTED));
+    // Disjoint UAVs in one allocation are valid. The second resource
+    // still needs a UAV-to-indirect transition before argument access.
+    assert_eq!(execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
     table.write_uav(1, None).unwrap();
     assert_eq!(execute(&mut gpu), Err(Error::UNSUPPORTED));
     assert!(gpu.dispatches.is_empty());

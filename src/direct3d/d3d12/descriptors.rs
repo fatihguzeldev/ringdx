@@ -78,19 +78,12 @@ impl Bindings {
         if self.heaps.iter().flatten().any(|heap| !heap.resident()) {
             return Err(Error::INVALID_CALL);
         }
-        // Writable storage is exclusive across one dispatch, including disjoint
-        // placed buffers backed by one WebGPU allocation.
-        for (slot, write) in uavs.writes.iter().enumerate() {
-            let Some(write) = write else { continue };
+        // Simultaneous SRV/UAV access still conflicts. Multiple UAVs
+        // instead share their writable words in the renderer's arena.
+        for write in uavs.writes.iter().flatten() {
             if self
                 .reads
                 .iter()
-                .chain(
-                    self.writes
-                        .iter()
-                        .take(slot)
-                        .filter(|_| !write.buffer.shares_indirect_uavs()),
-                )
                 .flatten()
                 .any(|other| other.buffer.id() == write.buffer.id())
             {

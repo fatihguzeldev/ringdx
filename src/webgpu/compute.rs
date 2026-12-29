@@ -1074,6 +1074,7 @@ fn compute_binding_plan(
     let extra_storage =
         fixed_storage + spilled.count_ones() + u32::from(packed_constants != 0 && !packed_srvs);
     let needs_packing = physical_storage_count + extra_storage > max_storage
+        || uav_arena::shared_storage(uavs.clone().copied(), dispatch.unordered_access)
         || uavs.clone().any(|view| {
             view.binding() >= limits.max_bindings_per_bind_group
                 || storage_view(dispatch, *view).is_some_and(|storage| {
@@ -1486,11 +1487,10 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
             continue;
         };
         let write = storage.access == StorageAccess::ReadWrite;
-        if accesses.iter().any(|&(id, writable)| {
-            id == view.buffer.id()
-                && (write || writable)
-                && !(write && writable && view.buffer.shares_indirect_uavs())
-        }) {
+        if accesses
+            .iter()
+            .any(|&(id, writable)| id == view.buffer.id() && write != writable)
+        {
             return Err(RenderError::InvalidCall);
         }
         storage_range_at_alignment(view, storage.access, 4)?;

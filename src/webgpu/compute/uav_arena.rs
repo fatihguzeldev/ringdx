@@ -201,6 +201,24 @@ impl Sparse {
     }
 }
 
+// WebGPU cannot bind one writable buffer more than once with overlapping
+// ranges. Stage those views together, including unaligned, disjoint views
+// whose physical binding ranges might otherwise overlap after alignment.
+pub(in crate::webgpu) fn shared_storage(
+    writes: impl Iterator<Item = StorageUse>,
+    views: &[Option<StorageView>],
+) -> bool {
+    let mut ids = [0; UAV_SLOTS];
+    let active = writes.filter_map(|u| views.get(u.slot as usize)?.as_ref());
+    for (n, view) in active.enumerate() {
+        if ids[..n].contains(&view.buffer.id()) {
+            return true;
+        }
+        ids[n] = view.buffer.id();
+    }
+    false
+}
+
 impl WritablePlan {
     pub fn prepare(
         writes: impl Iterator<Item = StorageUse>,
@@ -253,44 +271,30 @@ impl WritablePlan {
                 let sparse = result.sparse.get_or_insert_with(Sparse::default);
                 bounds[0] = sparse.add(view, offset, bytes)?;
                 result.layout.tiled |= 1 << slot;
-                result.slots[slot] = Some(Region {
-                    bank: 0,
-                    start: 0,
-                    offset: 0,
-                    bytes: 0,
-                    bounds,
-                    bounds_index,
-                });
             } else {
-                if bytes > limit {
-                    return Err(RenderError::Unsupported);
-                }
                 spans.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
-                spans.push((slot, offset, bytes, bounds, bounds_index));
+                spans.push(crate::webgpu::uav_budget::WritableSpan {
+                    slot,
+                    memory: view.buffer.id(),
+                    offset,
+                    bytes,
+                });
             }
+            result.slots[slot] = Some(Region {
+                bank: 0,
+                start: 0,
+                offset,
+                bytes: 0,
+                bounds,
+                bounds_index,
+            });
         }
         if let Some(sparse) = &mut result.sparse {
             result.size = sparse.place(limit, available)?;
             result.layout.tiled_banks =
                 u8::try_from(result.size.len()).map_err(|_| RenderError::Unsupported)?;
         }
-        spans.sort_unstable_by_key(|&(slot, _, bytes, _, _)| (std::cmp::Reverse(bytes), slot));
-        let mut shared: Option<(u64, Region)> = None;
-        for (slot, offset, bytes, mut bounds, bounds_index) in spans {
-            let view = views[slot].as_ref().unwrap();
-            if view.buffer.shares_indirect_uavs()
-                && let Some((id, region)) = shared
-                && id == view.buffer.id()
-            {
-                // Only the first binding owns the gather and scatter.
-                result.layout.banks[slot] = region.bank as u8;
-                result.slots[slot] = Some(Region {
-                    bounds_index,
-                    bytes: 0,
-                    ..region
-                });
-                continue;
-            }
+        for (group, bytes) in crate::webgpu::uav_budget::writable_ranges(&mut spans, limit)? {
             let best = result
                 .size
                 .iter()
@@ -307,18 +311,18 @@ impl WritablePlan {
                 return Err(RenderError::Unsupported);
             };
             result.size[bank] = start + bytes;
-            result.layout.banks[slot] = bank as u8;
-            bounds[0] += (start / 4) as u32;
-            result.slots[slot] = Some(Region {
-                bank,
-                start,
-                offset,
-                bytes,
-                bounds,
-                bounds_index,
-            });
-            if view.buffer.shares_indirect_uavs() {
-                shared = Some((view.buffer.id(), result.slots[slot].unwrap()));
+            let owner = spans[group.start];
+            for view in &spans[group] {
+                result.layout.banks[view.slot] = bank as u8;
+                let region = result.slots[view.slot].as_mut().unwrap();
+                region.bank = bank;
+                region.start = start + (view.offset - owner.offset);
+                region.bounds[0] += (region.start / 4) as u32;
+                // Keep each descriptor's own bounds and format. Only the
+                // earliest view transfers the union of overlapping bytes.
+                if view.slot == owner.slot {
+                    region.bytes = bytes;
+                }
             }
         }
         result.layout.count =

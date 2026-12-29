@@ -2651,3 +2651,37 @@ fn tier_two_registers_fit_a_single_pair_of_visible_heaps() {
             .any(|i| matches!(i.projection, Some(Projection::Samplers { count: 2048, .. })))
     );
 }
+
+#[test]
+fn overlapping_uavs_keep_their_individual_byte_bounds() {
+    use crate::direct3d::d3d12::state::GroupStates;
+    let device = device(&Gpu::default());
+    let buffer = device
+        .create_buffer(HeapType::Default, 32, ResourceState::UNORDERED_ACCESS)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(include_bytes!(
+            "../../../../../tests/support/dxil/alias_views.cs.dxil"
+        ))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let ranges = [8..20, 4..16, 12..24, 28..32];
+    for (slot, range) in ranges.iter().enumerate() {
+        table
+            .write_uav(slot as u32, Some((&buffer, range.clone())))
+            .unwrap();
+    }
+    let bindings = table.snapshot().unwrap();
+    bindings
+        .validate(
+            &mut GroupStates::default(),
+            ResourceState::NON_PIXEL_SHADER_RESOURCE,
+        )
+        .unwrap();
+    for (slot, range) in ranges.iter().enumerate() {
+        let view = bindings.writes[slot].as_ref().unwrap();
+        assert_eq!(view.buffer.id(), buffer.memory().id());
+        assert_eq!(view.offset..view.offset + view.size, *range);
+    }
+}

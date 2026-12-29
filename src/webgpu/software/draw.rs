@@ -494,6 +494,10 @@ fn fragment_bindings(
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
         let requires_packed = metadata_only
+            || crate::webgpu::compute::uav_arena::shared_storage(
+                draw.pipeline.pixel_uavs.iter().copied(),
+                draw.pixel_uavs,
+            )
             || writes_before_raster(draw) && uavs != 0
             || draw.pixel_uavs.iter().flatten().any(|view| {
                 view.buffer.tiled_resource().is_some() || view.buffer.shares_indirect_uavs()

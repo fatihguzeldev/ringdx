@@ -1,7 +1,9 @@
 async fn nonuniform(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
     let before = renderer.statistics().readbacks;
     let words = nonuniform_dispatch(renderer, device).await.map_err(js)?;
-    if words != [42, 77] || renderer.statistics().readbacks != before + 1 {
+    if words != [42, 77, 0, 0, 41, 42, 43, 44, 0, 85]
+        || renderer.statistics().readbacks != before + 1
+    {
         return Err(js(format!(
             "D3D12 nonuniform CBV and UAV arrays produced {words:?}"
         )));
@@ -89,7 +91,16 @@ async fn nonuniform_dispatch(
         table.write_cbv(slot as u32, Some((&inputs[slot], 0..256)))?;
         table.write_uav(slot as u32, Some((&outputs[slot], 0..4)))?;
     }
-    let result = device.create_buffer(HeapType::Readback, 8, S::COPY_DEST)?;
+    // Raw and structured aliases cover partially overlapping words. The
+    // fourth UAV is outside that union, with an untouched word in the gap.
+    let aliases = device
+        .create_compute_pipeline(include_bytes!("../support/dxil/alias_views.cs.dxil"))?
+        .create_table()?;
+    let shared = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
+    for (slot, range) in [8..20, 4..16, 12..24, 28..32].into_iter().enumerate() {
+        aliases.write_uav(slot as u32, Some((&shared, range)))?;
+    }
+    let result = device.create_buffer(HeapType::Readback, 40, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Compute)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.set_compute_table(&table);
@@ -103,11 +114,20 @@ async fn nonuniform_dispatch(
         );
         list.copy_buffer_region(&result, slot as u32 * 4, output, 0, 4);
     }
+    list.set_compute_table(&aliases);
+    list.dispatch([1; 3]);
+    list.transition_buffer(
+        &shared,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 8, &shared, 0, 32);
     list.close()?;
     let queue = device.create_command_queue(QueueType::Compute, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    let bytes = result.readback(renderer, 0, 8).await?;
+    let bytes = result.readback(renderer, 0, 40).await?;
     Ok(bytes
         .chunks_exact(4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))

@@ -1,5 +1,6 @@
 use super::*;
-use crate::graphics::PixelFormat;
+use crate::graphics::{self as g, Image, PixelFormat};
+use std::rc::Rc;
 
 fn create(objects: &mut Objects, version: Version, width: PointerWidth) -> (ObjectId, ObjectId) {
     let factory = objects.export_factory(Factory::new(version)).unwrap();
@@ -157,6 +158,30 @@ fn texture_container_survives_a_bound_level_and_reexport_after_guest_release() {
     o.release(d).unwrap();
     o.release(f).unwrap();
     assert!(o.entries.is_empty());
+}
+
+#[test]
+fn ex_gpu_thread_priority_preserves_the_last_valid_setting() {
+    let mut objects = Objects::new(1);
+    let (_, ex) = create(&mut objects, Version::D3d9Ex, PointerWidth::Bits64);
+    let device = objects.device_mut(ex).unwrap();
+    assert_eq!(device.gpu_thread_priority(), 0);
+    for priority in -7..=7 {
+        device.set_gpu_thread_priority(priority).unwrap();
+        assert_eq!(device.gpu_thread_priority(), priority);
+        for invalid in [-8, 8, i32::MIN, i32::MAX] {
+            assert_eq!(
+                device.set_gpu_thread_priority(invalid),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(device.gpu_thread_priority(), priority);
+        }
+    }
+    let (_, classic) = create(&mut objects, Version::D3d9, PointerWidth::Bits64);
+    let device = objects.device_mut(classic).unwrap();
+    assert_eq!(device.set_gpu_thread_priority(1), Err(Error::INVALID_CALL));
+    assert_eq!(device.gpu_thread_priority(), 0);
+    assert_eq!(objects.device(ex).unwrap().gpu_thread_priority(), 7);
 }
 
 #[test]
@@ -345,38 +370,118 @@ fn private_data_keeps_native_references_per_view_and_allows_reentrant_release() 
     }
 }
 
+#[derive(Default)]
+struct Cache {
+    images: HashMap<u64, u64>,
+    uploads: usize,
+    streams: Vec<Rc<[u8]>>,
+}
+impl g::Renderer for Cache {
+    fn clear(&mut self, _: g::Clear<'_>) -> std::result::Result<(), g::RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: g::Draw<'_>) -> std::result::Result<(), g::RenderError> {
+        unreachable!()
+    }
+    fn preload(&mut self, s: &Image) -> std::result::Result<(), g::RenderError> {
+        self.uploads += 1;
+        self.images.insert(s.id(), s.revision());
+        Ok(())
+    }
+    fn image_resident(&self, s: &Image) -> bool {
+        self.images.get(&s.id()) == Some(&s.revision())
+    }
+    fn evict(&mut self, image: &Image) -> std::result::Result<(), g::RenderError> {
+        self.images.remove(&image.id());
+        Ok(())
+    }
+    fn preload_buffer(&mut self, b: &Rc<[u8]>) -> std::result::Result<(), g::RenderError> {
+        if !self.streams.iter().any(|old| Rc::ptr_eq(old, b)) {
+            self.streams.push(b.clone());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn ex_residency_requires_a_local_view_and_tracks_destination_eviction() {
+    use g::Renderer;
+    let mut source = Objects::new(1);
+    let mut destination = Objects::new(2);
+    let (_, a) = create(&mut source, Version::D3d9Ex, PointerWidth::Bits32);
+    let (_, b) = create(&mut destination, Version::D3d9Ex, PointerWidth::Bits64);
+    let desc = SharedTextureDesc {
+        width: 4,
+        height: 4,
+        format: PixelFormat::Argb8888,
+        usage: Usage(0),
+    };
+    let mut registry = SharedResources::new();
+    let (original, token) = registry
+        .export_texture(source.device_mut(a).unwrap(), desc)
+        .unwrap();
+    let opened = registry
+        .open_texture(destination.device_mut(b).unwrap(), token, desc)
+        .unwrap();
+    let original = source.export_texture(a, original).unwrap();
+    let opened = destination.export_texture(b, opened).unwrap();
+    let source_level = source.texture_level(original, 0, 0).unwrap();
+    let level = destination.texture_level(opened, 0, 0).unwrap();
+    let producer_image = source.surface(source_level).unwrap().image();
+    let image = destination.surface(level).unwrap().image();
+    assert_eq!(producer_image.id(), image.id());
+    let owner = ResourceRef::Texture(source.texture(original).unwrap());
+    let local = [
+        ResourceRef::Texture(destination.texture(opened).unwrap()),
+        ResourceRef::Surface(destination.surface(level).unwrap()),
+    ];
+
+    let mut producer = Cache::default();
+    let mut consumer = Cache::default();
+    producer.preload(producer_image).unwrap();
+    let a = source.device(a).unwrap();
+    let b = destination.device(b).unwrap();
+    assert_eq!(
+        a.check_resource_residency(&producer, &[owner]),
+        Ok(Residency::GpuAccessible)
+    );
+    assert_eq!(
+        b.check_resource_residency(&consumer, &local),
+        Ok(Residency::SharedMemory)
+    );
+    assert_eq!(
+        b.check_resource_residency(&consumer, &[local[0], owner]),
+        Err(Error::INVALID_CALL)
+    );
+
+    consumer.preload(image).unwrap();
+    assert_eq!(
+        b.check_resource_residency(&consumer, &local),
+        Ok(Residency::GpuAccessible)
+    );
+    assert_eq!(
+        b.check_resource_residency(&consumer, &[owner]),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        b.evict_managed_resources(&mut consumer),
+        Err(Error::INVALID_CALL)
+    );
+    assert!(consumer.image_resident(image));
+    consumer.evict(image).unwrap();
+    assert_eq!(
+        b.check_resource_residency(&consumer, &local),
+        Ok(Residency::SharedMemory)
+    );
+    assert_eq!(
+        a.check_resource_residency(&producer, &[owner]),
+        Ok(Residency::GpuAccessible)
+    );
+    assert_eq!((producer.uploads, consumer.uploads), (1, 1));
+}
+
 #[test]
 fn managed_preload_reuses_resident_levels_and_skips_locked_or_nonmanaged_resources() {
-    use crate::graphics::{self as g, Image};
-    use std::{collections::HashMap, rc::Rc};
-    #[derive(Default)]
-    struct Cache {
-        images: HashMap<u64, u64>,
-        uploads: usize,
-        streams: Vec<Rc<[u8]>>,
-    }
-    impl g::Renderer for Cache {
-        fn clear(&mut self, _: g::Clear<'_>) -> std::result::Result<(), g::RenderError> {
-            unreachable!()
-        }
-        fn draw(&mut self, _: g::Draw<'_>) -> std::result::Result<(), g::RenderError> {
-            unreachable!()
-        }
-        fn preload(&mut self, s: &Image) -> std::result::Result<(), g::RenderError> {
-            self.uploads += 1;
-            self.images.insert(s.id(), s.revision());
-            Ok(())
-        }
-        fn image_resident(&self, s: &Image) -> bool {
-            self.images.get(&s.id()) == Some(&s.revision())
-        }
-        fn preload_buffer(&mut self, b: &Rc<[u8]>) -> std::result::Result<(), g::RenderError> {
-            if !self.streams.iter().any(|old| Rc::ptr_eq(old, b)) {
-                self.streams.push(b.clone());
-            }
-            Ok(())
-        }
-    }
     let mut objs = Objects::new(1);
     let (_, device) = create(&mut objs, Version::D3d9, PointerWidth::Bits32);
     let t = objs

@@ -59,15 +59,19 @@ fn software_wireframe() -> bool {
 fn wireframe_edges(polygon: SoftwarePrimitive) -> array<SoftwarePrimitive, 3> {
     var edges: array<SoftwarePrimitive, 3>;
     let count = polygon.lengths.x;
-    if count < 2u { return edges; }
-    var clockwise = draw_params.raster_state.y != 0u;
+    // Test the snapped, clipped polygon. A clipped polygon can start
+    // with collinear vertices even though a later fan triangle has area.
+    var nonzero = false;
+    var clockwise = false;
     for (var i = 2u; i < count; i++) {
         let area = raster_edge(polygon.polygon[0].xy, polygon.polygon[i - 1u].xy, polygon.polygon[i].xy);
         if any(area != vec2<u32>(0u)) {
+            nonzero = true;
             clockwise = bitcast<i32>(area.y) >= 0;
             break;
         }
     }
+    if !nonzero { return edges; }
     let cull = draw_params.draw_state.y;
     if (cull == 1u && clockwise) || (cull == 2u && !clockwise) { return edges; }
     var previous = polygon.polygon[count - 1u];

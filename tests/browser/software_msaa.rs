@@ -1795,6 +1795,11 @@ impl Probe {
                 .map_err(js)
         };
         let triangle = make_buffer(&[a, b, c])?;
+        let mut collinear = [-0.875_f32, 0., 0.875].map(|x| [x, 0., 0.5, 1., 0., 0., 1., 1.]);
+        let with_degenerate = make_buffer(&[collinear[0], collinear[1], collinear[2], a, b, c])?;
+        collinear[0][0] = -2.;
+        collinear[2][0] = 2.;
+        let clipped_degenerate = make_buffer(&[collinear[0], collinear[1], collinear[2], a, b, c])?;
         let edges = make_buffer(&[a, b, b, c, c, a])?;
         ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
         let packet = device.create_indirect_buffer(
@@ -1815,6 +1820,8 @@ impl Probe {
             (Assembly::Lines, FillMode::Solid, &edges, 6, false),
             (Assembly::Triangles, FillMode::Wireframe, &triangle, 3, false),
             (Assembly::Triangles, FillMode::Wireframe, &triangle, 3, true),
+            (Assembly::Triangles, FillMode::Wireframe, &with_degenerate, 6, false),
+            (Assembly::Triangles, FillMode::Wireframe, &clipped_degenerate, 6, false),
         ] {
             let state = device
                 .create_rasterizer_state_with_options(

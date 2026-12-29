@@ -411,3 +411,102 @@ fn bounded_x_file_codecs_and_named_references() -> Result<()> {
     ));
     Ok(())
 }
+
+fn pm_header() -> ProgressiveHeader {
+    ProgressiveHeader {
+        total_bytes: 256,
+        base_bytes: 128,
+        vertices: 4,
+        faces: 2,
+        bounds: Bounds {
+            min: [-2.; 3],
+            max: [2.; 3],
+        },
+    }
+}
+fn pm_split() -> VertexSplit {
+    VertexSplit {
+        from: 1,
+        position: [1., 1., 2.],
+        redirect: vec![0],
+        added: vec![([0, 1, 3].map(Corner::new), Appearance::default())],
+    }
+}
+#[test]
+fn progressive_events_abort_reload_and_reversible_ranges() -> Result<()> {
+    let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[1])?;
+    let p = f.create_progressive_mesh()?;
+    let m = triangle(&f)?;
+    assert_eq!(p.create_mesh(), Err(Error::NOT_DONE_YET));
+    let cancel = Rc::new(Cell::new(false));
+    let flag = cancel.clone();
+    let first = p.begin_load(pm_header(), move || flag.set(true))?;
+    let events = Rc::new(RefCell::new(vec![]));
+    let signal = events.clone();
+    p.register_events(first, EventHandle(1), 3, 0, move |handle| {
+        signal.borrow_mut().push(handle)
+    })?;
+    p.commit_base(first, &m)?;
+    assert_eq!(p.load_status().flags, 21);
+    p.abort(0)?;
+    assert!(cancel.get());
+    assert_eq!(p.load_status().error, Some(Error::LOAD_ABORTED));
+    assert_eq!(p.create_mesh()?.face_count(), 1);
+    let second = p.begin_load(pm_header(), || {})?;
+    assert_eq!(
+        p.complete(first, vec![pm_split()]),
+        Err(Error::LOAD_ABORTED)
+    );
+    let signal = events.clone();
+    p.register_events(second, EventHandle(2), 2, 0, move |handle| {
+        signal.borrow_mut().push(handle)
+    })?;
+    p.commit_base(second, &m)?;
+    let mut bad = pm_split();
+    bad.redirect = vec![9];
+    assert_eq!(p.complete(second, vec![bad]), Err(Error::BAD_PM_DATA));
+    assert_eq!(p.counts()?, (3, 1));
+    p.complete(second, vec![pm_split()])?;
+    assert_eq!(p.load_status().flags, 29);
+    assert_eq!(*events.borrow(), [EventHandle(1), EventHandle(2)]);
+    assert_eq!(p.vertex_range()?, 3..=4);
+    assert_eq!(p.face_range()?, 1..=2);
+    let frozen = p.create_mesh()?;
+    p.set_detail(1.)?;
+    assert_eq!(p.counts()?, (4, 2));
+    assert_eq!(p.take_changes()?.vertices, Some(3..4));
+    assert_eq!(p.create_mesh()?.face(0)?.triangles(), [[0, 3, 2]]);
+    assert_eq!(frozen.face(0)?.triangles(), [[0, 1, 2]]);
+    p.set_face_detail(2)?;
+    assert_eq!(p.take_changes()?, Changes::default());
+    let copy = p.duplicate()?;
+    p.set_vertex_detail(3)?;
+    assert_eq!(p.create_mesh()?.face(0)?.triangles(), [[0, 1, 2]]);
+    assert_eq!(copy.counts()?, (4, 2));
+    let root = f.create_frame(None)?;
+    root.add_visual(Visual::Progressive(p))?;
+    assert_eq!(root.ray_pick([0.; 3], [0., 0., 1.], 0)?.len(), 1);
+    Ok(())
+}
+#[test]
+fn stale_progressive_notifications_stop_at_reentry() -> Result<()> {
+    let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[1])?;
+    let p = f.create_progressive_mesh()?;
+    let m = triangle(&f)?;
+    let first = p.begin_load(pm_header(), || {})?;
+    let q = p.clone();
+    p.register_events(first, EventHandle(1), 1, 0, move |_| {
+        q.abort(0).unwrap();
+        q.begin_load(pm_header(), || {}).unwrap();
+    })?;
+    p.register_events(first, EventHandle(2), 1, 0, move |_| {
+        panic!("superseded event")
+    })?;
+    p.commit_base(first, &m)?;
+    assert_eq!(p.load_status().flags, 1);
+    assert_eq!(
+        p.complete(first, vec![pm_split()]),
+        Err(Error::LOAD_ABORTED)
+    );
+    Ok(())
+}

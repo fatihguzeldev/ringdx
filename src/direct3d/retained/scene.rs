@@ -11,6 +11,7 @@ pub enum VisualReason {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Visual {
+    Progressive(ProgressiveMesh),
     Mesh(Mesh),
     Shadow(Shadow),
     Clipped(ClippedVisual),
@@ -143,6 +144,7 @@ impl Frame {
         let f = self.factory();
         match &v {
             Visual::Mesh(m) => f.owns(m)?,
+            Visual::Progressive(m) => f.owns(m)?,
             Visual::Shadow(s) => f.owns(s)?,
             Visual::User(u) => f.owns(u)?,
             Visual::Clipped(c) => f.owns(c)?,
@@ -383,6 +385,7 @@ impl Frame {
                 let mut shadow = None;
                 let mesh = match v {
                     Visual::Mesh(m) => m,
+                    Visual::Progressive(p) => p.active_mesh()?,
                     Visual::Shadow(s) => {
                         shadow = Some(s.data().clone());
                         s.data().mesh.clone()

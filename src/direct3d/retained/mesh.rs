@@ -620,3 +620,39 @@ impl Mesh {
         Ok(())
     }
 }
+
+impl Mesh {
+    /// Rewire the incident fan in a vertex split without changing held face identities.
+    pub(super) fn redirect(&self, indices: &[usize], from: usize, to: usize) -> Result<()> {
+        let mut d = self.edit();
+        if from >= d.positions.len() || to >= d.positions.len() {
+            return Err(Error::BAD_PM_DATA);
+        }
+        let mut changed = vec![];
+        changed.try_reserve(indices.len())?;
+        for &i in indices {
+            let mut corners = d.faces.get(i).ok_or(Error::BAD_PM_DATA)?.corners();
+            let c = corners
+                .iter_mut()
+                .find(|c| c.vertex == from)
+                .ok_or(Error::BAD_PM_DATA)?;
+            c.vertex = to;
+            let shape = Polygon::build(&corners, |i| d.positions.get(i).copied())?;
+            changed.push((i, corners, shape))
+        }
+        d.incident[to].try_reserve(indices.len())?;
+        for (i, corners, shape) in changed {
+            d.incident[from].retain(|&k| k != i);
+            d.incident[to].push(i);
+            let face = &d.faces[i];
+            let mut f = face.edit();
+            f.corners = corners;
+            f.shape = shape;
+            face.touch();
+            drop(f);
+            merge(&mut d.changes.faces, i..i + 1)
+        }
+        self.changed(&mut d);
+        Ok(())
+    }
+}

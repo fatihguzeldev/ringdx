@@ -66,6 +66,7 @@ impl Probe {
         let dd = dd::DirectDraw::new(dd::Version::V7);
         dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })
             .map_err(js)?;
+        verify_guest_texture_mips(&mut self.renderer, &dd).await?;
         let front = dd
             .create_surface(dd::SurfaceDesc::flip_chain(
                 32,
@@ -215,4 +216,82 @@ impl Probe {
         }
         Ok(())
     }
+}
+
+async fn verify_guest_texture_mips(
+    renderer: &mut Renderer,
+    draw: &dd::DirectDraw,
+) -> Result<(), JsValue> {
+    use d3d::retained::{Class, abi};
+    use ringdx::graphics::PointerWidth;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut desc = dd::SurfaceDesc::texture(4, 4, PixelFormat::Argb8888);
+        desc.mip_levels = 3;
+        let surface = draw.create_surface(desc).map_err(js)?;
+        let last = surface
+            .mip_level(2)
+            .map_err(js)?
+            .texture_image()
+            .map_err(js)?;
+        let mut host = retained_guest::Guest::new(width);
+        host.surface = Some(surface.clone());
+        let process = abi::Process::default();
+        process.direct3drm_create(&mut host, 64).map_err(js)?;
+        let base = host.pointer(64);
+        let mut iid = Class::Factory.iids()[2].to_be_bytes();
+        iid[..4].reverse();
+        iid[4..6].reverse();
+        iid[6..8].reverse();
+        host.memory[80..96].copy_from_slice(&iid);
+        macro_rules! call {
+            ($object:expr,$slot:expr,$args:expr) => {
+                process
+                    .invoke(&mut host, renderer, $object, $slot, $args)
+                    .map_err(js)?
+            };
+        }
+        call!(base, 0, &[80, 64]);
+        let factory = host.pointer(64);
+        call!(factory, 18, &[528, 64]);
+        let texture = host.pointer(64);
+        for red in [57, 149] {
+            let mut lock = surface.lock(None, dd::Access::DiscardWrite).map_err(js)?;
+            for (i, pixel) in lock
+                .bytes_mut()
+                .map_err(js)?
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let blue = [0, 64, 128, 192][(i % 2) + 2 * ((i / 4) % 2)];
+                pixel.copy_from_slice(&[blue, 35, red, 255]);
+            }
+            lock.unlock().map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            let stale = last.revision();
+            if red == 57 {
+                call!(texture, 31, &[0]);
+            } else {
+                call!(texture, 14, &[64, 0, 0]);
+            }
+            let generated = last.revision();
+            call!(texture, 31, &[0]);
+            if generated == stale
+                || generated != last.revision()
+                || renderer.statistics().readbacks != reads
+            {
+                return Err(js("retained mip generation, reuse or readback mismatch"));
+            }
+            renderer.readback(&last).await.map_err(js)?;
+            let actual = last.try_read(|p| p[..4].to_vec()).map_err(js)?;
+            if actual != [96, 35, red, 255] {
+                return Err(js(format!(
+                    "retained guest {width:?} mip {actual:?} red {red}"
+                )));
+            }
+        }
+        for object in [texture, factory, base] {
+            call!(object, 2, &[]);
+        }
+    }
+    Ok(())
 }

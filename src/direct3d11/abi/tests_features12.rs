@@ -890,3 +890,13 @@ fn d3d10_1_export_limits_shaders_and_samples_to_each_selected_level() {
         }
     }
 }
+
+pub(super) fn qualified_renderer() -> impl Renderer {
+    ExplicitProfile {
+        width: 16384,
+        logic: true,
+        folded: true,
+        waves: Some([32, 64]),
+        ordered: true,
+    }
+}

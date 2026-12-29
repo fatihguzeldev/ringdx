@@ -719,3 +719,93 @@ fn state_object_library_links_mesh_payload_and_patch_stages_atomically() {
         assert_eq!(store.writes.get(), 4);
     }
 }
+
+#[test]
+fn public_12_1_device_rejects_dxr_work_graphs_and_vrs_before_publishing_work() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut gpu = super::features12::qualified_renderer();
+        let out = h.base + 64;
+        let iid = data(&mut h, &Interface::Device12_8.iid());
+        let create = frame(&mut h, 800, &[0, 0xc100, iid, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut gpu, Export::D3D12CreateDevice, create)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        for (option, size, absent) in [(27, 12, 8), (30, 20, 8), (53, 16, 0)] {
+            let buffer = h.store(112, &[0xcd; 24]);
+            assert_eq!(
+                call!(device, 13, &[option, buffer, size - 1]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(&h.memory[112..136], &[0xcd; 24]);
+            call!(device, 13, &[option, buffer, size]).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 112 + absent), 0);
+        }
+        let state = data(&mut h, &Interface::StateObject12.iid());
+        let s = h.store(180, &[0xcd; 8]);
+        let export = name(&mut h, "entry");
+        for bytes in [
+            include_bytes!("../../../tests/support/dxil/unsupported_vrs.ps.dxil").as_slice(),
+            include_bytes!("../../../tests/support/dxil/unsupported_graph.lib.dxil").as_slice(),
+            include_bytes!("../../../tests/support/dxil/unsupported_ray.lib.dxil").as_slice(),
+        ] {
+            let lib = library(&mut h, export, bytes);
+            let base = ptrs(&mut h, &[5, lib]);
+            let desc = descriptor(&mut h, 0, 1, base);
+            assert!(matches!(
+                call!(device, 62, &[desc, state, s]),
+                Err(Error::UNSUPPORTED | Error::INVALID_ARGUMENT)
+            ));
+            assert_eq!(&h.memory[180..188], &[0xcd; 8]);
+        }
+        for (kind, tag) in [(3, 9), (4, 13)] {
+            let payload = words(&mut h, &[1, 0, 0, 0]);
+            let base = ptrs(&mut h, &[tag, payload]);
+            let desc = descriptor(&mut h, kind, 1, base);
+            assert_eq!(
+                call!(device, 62, &[desc, state, s]),
+                Err(Error::UNSUPPORTED)
+            );
+        }
+        let signature = data(&mut h, &Interface::CommandSignature12.iid());
+        let dispatch_rays = words(&mut h, &[9, 0, 0, 0]);
+        let desc = descriptor(&mut h, 104, 1, dispatch_rays);
+        words(&mut h, &[0, 0]);
+        assert_eq!(
+            call!(device, 41, &[desc, 0, signature, s]),
+            Err(Error::UNSUPPORTED)
+        );
+        assert_eq!(&h.memory[180..188], &[0xcd; 8]);
+        let alloc_iid = data(&mut h, &Interface::CommandAllocator12.iid());
+        let list_iid = data(&mut h, &Interface::GraphicsCommandList12_12.iid());
+        call!(device, 9, &[0, alloc_iid, out]).unwrap();
+        let allocator = memory::pointer(&h, out).unwrap();
+        let graph = words(&mut h, &[3, 1, 0, 0]);
+        for (slot, args) in [
+            (72, vec![graph, 0, 0]),
+            (76, vec![graph]),
+            (77, vec![5, 0]),
+            (78, vec![device]),
+            (84, vec![graph]),
+            (85, vec![graph]),
+        ] {
+            call!(device, 12, &[0, 0, allocator, 0, list_iid, out]).unwrap();
+            let list = memory::pointer(&h, out).unwrap();
+            assert_eq!(call!(list, slot, &args), Ok(0));
+            assert_eq!(call!(list, 9, &[]), Err(Error::UNSUPPORTED), "slot {slot}");
+        }
+        call!(device, 12, &[0, 0, allocator, 0, list_iid, out]).unwrap();
+        let fresh = memory::pointer(&h, out).unwrap();
+        call!(fresh, 77, &[0, 0]).unwrap();
+        call!(fresh, 78, &[0]).unwrap();
+        assert_eq!(call!(fresh, 9, &[]), Ok(0));
+        assert_eq!(call!(device, 37, &[]), Ok(0));
+    }
+}

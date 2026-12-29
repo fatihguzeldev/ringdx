@@ -494,3 +494,103 @@ fn origin_transactions_reopen_validate_and_roll_back_interrupted_writes() {
     assert_eq!(store.records.borrow().len(), 3);
     assert_eq!(store.writes.get(), 3);
 }
+
+#[test]
+fn state_object_library_aliases_select_body_stage_and_root_before_publication() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let w = memory::pointer_bytes(&h);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let iid = data(&mut h, &Interface::StateObject12.iid());
+        let mut root = |words: &[u32]| {
+            let bytes = crate::shaders::dxbc::root_container(
+                &words
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let code = data(&mut h, &bytes);
+            ptrs(&mut h, &[code, bytes.len() as u64])
+        };
+        let empty = root(&[1, 0, 0, 0, 0, 1]);
+        let visible = |visibility| [1, 1, 24, 0, 0, 1, 1, visibility, 36, 1, 0, 4];
+        let pixel_root = root(&visible(5));
+        let vertex_root = root(&visible(1));
+        let position = name(&mut h, "position");
+        let red = name(&mut h, "red");
+        let vs = name(&mut h, "vertex");
+        let ps = name(&mut h, "pixel");
+        let green = name(&mut h, "green");
+        let tinted = name(&mut h, "tinted");
+        let wildcard = name(&mut h, "*");
+        let missing = name(&mut h, "Red");
+        let draw = name(&mut h, "draw");
+        let material = include_bytes!("../../../tests/support/dxil/material.lib.dxil");
+        let code = data(&mut h, material);
+        let names = ptrs(&mut h, &[vs, position, 0, ps, red, 0]);
+        let lib = ptrs(&mut h, &[code, material.len() as u64, 2, names]);
+        let semantic = data(&mut h, b"POSITION\0");
+        let mut element = semantic.to_le_bytes()[..w].to_vec();
+        element.extend([0, 2u32, 0, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes));
+        let element = data(&mut h, &element);
+        let layout = ptrs(&mut h, &[element, 1]);
+        let formats = words(&mut h, &[28, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let base = ptrs(&mut h, &[31, empty, 5, lib, 19, layout, 22, formats, 29, 0]);
+        let w = w as u64;
+        let fields = ptrs(&mut h, &[base + 4 * w, base + 6 * w]);
+        let refs = ptrs(&mut h, &[ps, vs]);
+        let def = ptrs(&mut h, &[draw, 2, refs, 2, fields]);
+        patch(&mut h, base + 9 * w, def);
+        let desc = descriptor(&mut h, 4, 5, base);
+        macro_rules! create {
+            () => {
+                ready(p.invoke(&mut h, &mut Backend, d, 62, &[desc, iid, out]))
+            };
+        }
+        // An unused tinted() must not make b1 mandatory on either red or green.
+        create!().unwrap();
+        patch(&mut h, names + 4 * w, green);
+        create!().unwrap();
+        let entries = p.entries.len();
+        let old = memory::pointer(&h, out).unwrap();
+        for (offset, bad) in [
+            (4, missing),
+            (4, wildcard),
+            (4, position),
+            (4, tinted),
+            (3, vs),
+        ] {
+            patch(&mut h, names + offset * w, bad);
+            assert_eq!(
+                create!(),
+                Err(Error::INVALID_ARGUMENT),
+                "failure {offset} {bad}"
+            );
+            patch(
+                &mut h,
+                names + offset * w,
+                if offset == 4 { green } else { ps },
+            );
+            assert_eq!(p.entries.len(), entries);
+            assert_eq!(memory::pointer(&h, out).unwrap(), old);
+        }
+        patch(&mut h, names + 4 * w, tinted);
+        patch(&mut h, base + w, vertex_root);
+        assert_eq!(create!(), Err(Error::INVALID_ARGUMENT));
+        patch(&mut h, base + w, pixel_root);
+        create!().unwrap();
+        // No aliases exposes all entries by original name. Generic program
+        // references must not silently keep the aliases from the prior call.
+        patch(&mut h, lib + 2 * w, 0);
+        assert_eq!(create!(), Err(Error::INVALID_ARGUMENT));
+        patch(&mut h, refs, tinted);
+        patch(&mut h, refs + w, position);
+        create!().unwrap();
+        patch(&mut h, refs + w, green);
+        assert_eq!(create!(), Err(Error::INVALID_ARGUMENT));
+    }
+}

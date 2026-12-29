@@ -147,6 +147,84 @@ mod tests {
         };
     }
 
+    // dxc -T lib_6_5 -Qstrip_debug -Qstrip_reflect -Fo material.lib.dxil material.lib.hlsl.
+    #[test]
+    fn multi_entry_library_lowers_only_requested_bodies_with_distinct_signatures() {
+        use crate::shaders::{ShaderStage, dxbc};
+        let exports =
+            dxbc::Export::parse(fixture!("material.lib").to_vec(), &Default::default()).unwrap();
+        assert_eq!(exports.len(), 6);
+        let get = |name: &str| exports.iter().find(|s| s.name == name).unwrap();
+        let vertex = get("position");
+        assert_eq!(vertex.stage, 1);
+        assert_eq!(vertex.inputs.len(), 1);
+        assert_eq!(vertex.inputs[0].semantic, "POSITION");
+        assert_eq!(vertex.outputs[0].system_value, dxbc::SystemValue::Position);
+        let (tokens, _) = dxbc::registers(&vertex.code).unwrap();
+        let vs = dxbc::Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        for name in ["green", "red", "tinted"] {
+            let pixel = get(name);
+            assert!(pixel.inputs.is_empty());
+            assert_eq!(pixel.stage, 0);
+            assert_eq!(pixel.outputs[0].system_value, dxbc::SystemValue::Target);
+            let (tokens, _) = dxbc::registers(&pixel.code).unwrap();
+            let ps = dxbc::Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+            let pipeline = dxbc::Pipeline::link(&vs, &ps).unwrap();
+            validate(pipeline.source());
+            let filtered = dxbc::Export::parse(
+                fixture!("material.lib").to_vec(),
+                &[name].into_iter().collect(),
+            )
+            .unwrap();
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].code, pixel.code);
+        }
+        let geometry = get("relay");
+        assert_eq!(geometry.stage, 2);
+        let (tokens, _) = dxbc::registers(&geometry.code).unwrap();
+        let gs = dxbc::GeometryShader::parse(&tokens).unwrap();
+        assert_eq!(gs.max_vertices(), 3);
+        validate(gs.source());
+        let compute = get("write");
+        assert_eq!(compute.stage, 5);
+        let (tokens, _) = dxbc::registers(&compute.code).unwrap();
+        validate(dxbc::ComputeShader::parse(&tokens).unwrap().source());
+        assert_ne!(get("green").code, get("red").code);
+        assert!(dxbc::registers(fixture!("material.lib")).is_err());
+    }
+
+    #[test]
+    fn library_rejects_bad_names_and_metadata_references() {
+        let parts =
+            crate::shaders::dxbc::container::Parts::parse(fixture!("material.lib")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (profile, mut records) = decode(chunk).unwrap();
+        let read = |records: &[_]| {
+            library::exports(
+                records,
+                profile.minor,
+                &Default::default(),
+                None,
+                chunk.offset,
+            )
+        };
+        let id = records
+            .iter()
+            .position(|r| r.block == 14 && r.code == 1 && r.args.get(1..) == Some(&[114, 101, 100]))
+            .unwrap();
+        records[id].args[1] += 1;
+        assert!(read(&records).is_err());
+        records[id].args[1] -= 1;
+        let entries = records
+            .iter()
+            .position(|r| r.block == 15 && r.code == 10 && r.args.len() == 7)
+            .unwrap();
+        records[entries].args[1] = records[entries].args[2];
+        assert!(read(&records).is_err());
+        records[entries].args[1] = u64::MAX;
+        assert!(read(&records).is_err());
+    }
+
     #[test]
     fn decode_dxc_modules_and_reject_damaged_block_lengths() {
         for (stage, bytes) in [

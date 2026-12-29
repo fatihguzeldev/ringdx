@@ -793,6 +793,12 @@ pub trait Renderer {
     fn adapter_description(&self) -> Option<&str> {
         None
     }
+    fn video_support(&self) -> super::VideoSupport {
+        Default::default()
+    }
+    fn process_video(&mut self, _operation: &super::VideoProcess) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn supports_decode_presentation(&self, _ten_bit: bool) -> bool {
         false
     }

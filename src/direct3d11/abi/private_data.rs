@@ -31,6 +31,8 @@ impl Operation {
                 5 => Some(Self::SetInterface),
                 _ => None,
             },
+            (i, 18) if i.derives(Interface::VideoDevice) => Some(Self::Set),
+            (i, 19) if i.derives(Interface::VideoDevice) => Some(Self::SetInterface),
             (Interface::Device, 34) => Some(Self::Get),
             (Interface::Device, 35) => Some(Self::Set),
             (Interface::Device, 36) => Some(Self::SetInterface),

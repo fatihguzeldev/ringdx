@@ -9,6 +9,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "tests_video.rs"]
+mod video;
+
 #[path = "tests_d3d9on12.rs"]
 mod d3d9on12;
 

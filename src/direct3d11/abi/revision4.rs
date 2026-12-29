@@ -211,6 +211,9 @@ impl Object {
                 .then(|| device.immediate_context())
         };
         match self {
+            Self::Immediate(context) if interface.derives(Interface::VideoContext) => {
+                (slot == 53 && context.1.queue.blocked()).then(|| context.clone())
+            }
             Self::Immediate(context) if context.1.queue.blocked() && depends_on_gpu(slot) => {
                 Some(context.clone())
             }

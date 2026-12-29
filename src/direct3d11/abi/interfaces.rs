@@ -55,6 +55,18 @@ macro_rules! interfaces {
 }
 
 interfaces! {
+    VideoProcessorEnumerator = ("ID3D11VideoProcessorEnumerator", 0x31627037_53ab_4200_9061_05faa9ab45f9, 13, DeviceChild),
+    VideoProcessor = ("ID3D11VideoProcessor", 0x1d7b0652_185f_41c6_85ce_0c5be3d4ae6c, 9, DeviceChild),
+    VideoProcessorInputView = ("ID3D11VideoProcessorInputView", 0x11ec5a5f_51dc_4945_ab34_6e8c21300ea5, 9, View),
+    VideoProcessorOutputView = ("ID3D11VideoProcessorOutputView", 0xa048285e_25a9_4527_bd93_d68b68c44254, 9, View),
+    VideoContext = ("ID3D11VideoContext", 0x61f21c45_3c0e_4a74_9cea_67100d9ad5e4, 65, DeviceChild),
+    VideoDevice = ("ID3D11VideoDevice", 0x10ec4d5b_975a_4689_b9e4_d0aac30fe333, 20, Unknown),
+    VideoContext1 = ("ID3D11VideoContext1", 0xa7f026da_a5f8_4487_a564_15e34357651e, 79, VideoContext),
+    VideoDevice1 = ("ID3D11VideoDevice1", 0x29da1d51_1321_4454_804b_f5fc9f861f0f, 24, VideoDevice),
+    VideoProcessorEnumerator1 = ("ID3D11VideoProcessorEnumerator1", 0x465217f2_5568_43cf_b5b9_f61d54531ca1, 14, VideoProcessorEnumerator),
+    VideoContext2 = ("ID3D11VideoContext2", 0xc4e7374c_6243_4d1b_ae87_52b4f740e261, 83, VideoContext1),
+    VideoDevice2 = ("ID3D11VideoDevice2", 0x59c0cb01_35f0_4a70_8f67_87905c906a53, 26, VideoDevice1),
+    VideoContext3 = ("ID3D11VideoContext3", 0xa9e2faa0_cb39_418f_a0b7_d8aad4de672e, 85, VideoContext2),
     WriteGdiInterop = ("IDWriteGdiInterop", 0x1edd9491_9853_4299_898f_6432983b6f3a, 8, Unknown),
     WriteGdiInterop1 = ("IDWriteGdiInterop1", 0x4556be70_3abd_4f70_90be_421780a6f515, 12, WriteGdiInterop),
     WriteBitmapRenderTarget = ("IDWriteBitmapRenderTarget", 0x5e5a32a3_8dff_4773_9ff6_0696eab77267, 11, Unknown),

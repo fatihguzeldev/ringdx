@@ -44,7 +44,11 @@ fn video_coordinates(position: vec2f) -> VideoCoordinates {
     let point = (destination - vec2f(bitcast<vec2i>(video.destination.xy))) / vec2f(video.destination.zw);
     if any(point < vec2f(0.0)) || any(point >= vec2f(1.0)) { discard; }
     let source = vec2f(video.source.xy) + point * vec2f(video.source.zw);
-    let luma = min(vec2u(floor(source)), video.source.xy + video.source.zw - 1u);
+    var luma = min(vec2u(floor(source)), video.source.xy + video.source.zw - 1u);
+    // Bob selects the matching line in each field pair.
+    if (video.extent_and_flags.z & 16u) != 0u {
+        luma.y = (luma.y & ~1u) | ((video.extent_and_flags.z >> 5u) & 1u);
+    }
     let chroma = (source - 0.5 - bitcast<vec2f>(video.chroma_and_canvas.xy)) * 0.5;
     return VideoCoordinates(vec2i(luma), vec2i(floor(chroma)), fract(chroma));
 }
@@ -84,6 +88,9 @@ fn video_bilinear(values: array<vec2f, 4>, weight: vec2f) -> vec2f {
 
 @fragment fn present_video(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let coordinates = video_coordinates(position.xy);
+    if (video.extent_and_flags.z & 8u) != 0u {
+        return vec4f(textureLoad(layer, coordinates.luma, 0).rgb, 1.);
+    }
     let samples = video_chroma_samples(coordinates, textureDimensions(video_chroma));
     let chroma = array<vec2f, 4>(textureLoad(video_chroma, samples[0], 0).rg,
                                 textureLoad(video_chroma, samples[1], 0).rg,

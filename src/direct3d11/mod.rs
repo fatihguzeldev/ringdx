@@ -48,6 +48,7 @@ mod texture;
 mod threading;
 mod tiled;
 mod uav_slots;
+mod video;
 pub use crate::{
     graphics::{PipelineStatistics, StreamOutputStatistics, modern::Adjacency},
     shaders::dxbc::CounterMode as UavCounter,
@@ -86,6 +87,7 @@ pub use texture::{
 pub use tiled::{
     TileCommand, TileCoordinate, TileCopyDirection, TileRange, TileRangeKind, TileRegion,
 };
+pub use video::VideoView;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);

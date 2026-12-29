@@ -56,6 +56,7 @@ mod textures;
 mod tile_layout;
 mod transfers;
 mod uav;
+mod video;
 
 pub use frame::{
     Completion, DesktopAcquireFrame, DesktopAcquireReply, DeviceCallWait,
@@ -595,6 +596,7 @@ pub trait Host {
 
 #[derive(Clone)]
 enum Object {
+    Video(Rc<video::Video>),
     RootData(Rc<root_serialization::RootData>),
     Canvas(Rc<canvas::Canvas>),
     D3d12(d3d12::Object),
@@ -661,6 +663,7 @@ impl Object {
     fn primary(&self) -> Interface {
         match self {
             Self::RootData(value) => value.interface,
+            Self::Video(value) => value.interface(),
             Self::Canvas(value) => value.primary(),
             Self::D3d12(object) => object.primary(),
             Self::CoreFactory(_) => Interface::DxCoreFactory1,
@@ -707,6 +710,19 @@ impl Object {
     }
 
     fn vtable(&self, requested: Interface, revision10: Option<bool>) -> Option<Interface> {
+        if revision10.is_none()
+            && match self {
+                Self::Device(d) => {
+                    requested.derives(Interface::VideoDevice) && d.video_support().rgb
+                }
+                Self::Immediate(c) => {
+                    requested.derives(Interface::VideoContext) && c.device().video_support().rgb
+                }
+                _ => false,
+            }
+        {
+            return Some(requested);
+        }
         if requested.derives(Interface::On12)
             && matches!(self, Self::Device(device) if device.2.on12.is_some())
         {
@@ -817,6 +833,7 @@ impl Object {
         let interface = self.primary();
         let (ordinal, owner) = match self {
             Self::RootData(value) => (0, weak_native(value)),
+            Self::Video(value) => (0, weak_native(value)),
             Self::Canvas(value) => (0, value.native_owner()),
             Self::D3d12(object) => object.native_owner(),
             Self::CoreFactory(value) => (0, value.weak_native()),

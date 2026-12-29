@@ -179,6 +179,7 @@ pub struct Renderer {
     plane_writer: std::cell::OnceCell<depth_plane::PlaneWriter>,
     overlay: overlay::Cache,
     compositor: Option<composite::Compositor>,
+    processor: video::VideoCanvas,
     key_pipeline: Option<wgpu::RenderPipeline>,
     native_blits: native_blit::Pipelines,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
@@ -377,6 +378,7 @@ impl Renderer {
             plane_writer: Default::default(),
             overlay: Default::default(),
             compositor: None,
+            processor: Default::default(),
             key_pipeline: None,
             native_blits: Default::default(),
             stretch_pipeline: None,
@@ -1643,6 +1645,17 @@ impl Render for Renderer {
         metadata: crate::graphics::FlipPresentation<'_>,
     ) -> Result<Option<crate::graphics::BlitCompletion>> {
         self.queue_flip(image, metadata).map(Some)
+    }
+    fn video_support(&self) -> crate::graphics::VideoSupport {
+        crate::graphics::VideoSupport {
+            rgb: true,
+            nv12: true,
+            p010: true,
+        }
+    }
+    fn process_video(&mut self, op: &crate::graphics::VideoProcess) -> Result<()> {
+        op.validate(self.video_support())?;
+        self.process_video_frame(op)
     }
     fn supports_decode_presentation(&self, ten_bit: bool) -> bool {
         self.outputs

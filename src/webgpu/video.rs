@@ -42,6 +42,8 @@ pub(super) struct VideoSource {
     pub luma: wgpu::TextureView,
     pub chroma: wgpu::TextureView,
     raw_u16: bool,
+    alpha: f64,
+    background: wgpu::Color,
     parameters: [u32; 16],
 }
 
@@ -58,6 +60,8 @@ impl VideoSource {
             luma,
             chroma,
             raw_u16,
+            alpha: 1.,
+            background: wgpu::Color::BLACK,
             parameters: [
                 source.left,
                 source.top,
@@ -192,10 +196,17 @@ pub(super) fn render_video(
     });
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(attachment(&view, Some(wgpu::Color::BLACK)))],
+            color_attachments: &[Some(attachment(&view, Some(source.background)))],
             ..Default::default()
         });
         pass.set_pipeline(&video.pipeline);
+        let a = source.alpha;
+        pass.set_blend_constant(wgpu::Color {
+            r: a,
+            g: a,
+            b: a,
+            a,
+        });
         pass.set_bind_group(0, &bindings, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -226,4 +237,72 @@ pub(super) fn supports_p010(features: wgpu::Features) -> bool {
                     .contains(wgpu::TextureUsages::TEXTURE_BINDING)
             })
         })
+}
+
+impl Renderer {
+    pub(super) fn process_video_frame(
+        &mut self,
+        op: &crate::graphics::VideoProcess,
+    ) -> super::Result<()> {
+        use crate::graphics::VideoField;
+        self.flush()?;
+        let input = self.realize(&op.luma_or_rgb, false)?;
+        let chroma = op
+            .chroma
+            .as_ref()
+            .map(|c| self.realize(c, false))
+            .transpose()?;
+        let target = self.realize(&op.output, true)?;
+        let t = op.transform;
+        let src = t.source;
+        let dst = t.destination;
+        let (w, h) = (op.output.width(), op.output.height());
+        let ten_bit =
+            op.luma_or_rgb.format() == crate::graphics::PixelFormat::Typed(TypedFormat::R16Uint);
+        let flags = u32::from(t.limited)
+            | (u32::from(t.bt709) << 1)
+            | (u32::from(chroma.is_none()) << 3)
+            | match t.field {
+                VideoField::Progressive => 0,
+                VideoField::Top => 16,
+                VideoField::Bottom => 48,
+            };
+        let [r, g, b, a] = t.background.map(f64::from);
+        let source = VideoSource {
+            luma: input.gpu.view.clone(),
+            chroma: chroma.as_ref().unwrap_or(&input).gpu.view.clone(),
+            raw_u16: ten_bit,
+            alpha: f64::from(t.alpha),
+            background: wgpu::Color { r, g, b, a },
+            parameters: [
+                src.left,
+                src.top,
+                src.right - src.left,
+                src.bottom - src.top,
+                dst.left,
+                dst.top,
+                dst.right - dst.left,
+                dst.bottom - dst.top,
+                w,
+                h,
+                flags,
+                u32::from(ten_bit),
+                0,
+                0.5f32.to_bits(),
+                w,
+                h,
+            ],
+        };
+        render_video(
+            &self.device,
+            &self.queue,
+            &target.gpu.texture,
+            &source,
+            &mut self.processor,
+        );
+        target.revision.set(op.output.mark_gpu_write());
+        self.stats.batches += 1;
+        self.stats.render_passes += 1;
+        Ok(())
+    }
 }

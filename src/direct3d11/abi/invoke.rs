@@ -64,6 +64,14 @@ impl Process {
                 .await;
         }
         match object {
+            Object::Video(_) => {
+                self.video_call(host, renderer, reference.interface, object, slot, args)
+            }
+            _ if reference.interface.derives(Interface::VideoDevice)
+                || reference.interface.derives(Interface::VideoContext) =>
+            {
+                self.video_call(host, renderer, reference.interface, object, slot, args)
+            }
             Object::Device(device) if reference.interface.derives(Interface::On12) => {
                 self.on12_call(host, &device, slot, args)
             }

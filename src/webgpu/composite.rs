@@ -74,7 +74,16 @@ pub(super) fn layer_pipeline_with_layout(
     let targets = |format| {
         Some(wgpu::ColorTargetState {
             format,
-            blend: None,
+            blend: matches!(entry, "present_video" | "present_video_raw").then_some(
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Constant,
+                        dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent::REPLACE,
+                },
+            ),
             write_mask: wgpu::ColorWrites::ALL,
         })
     };

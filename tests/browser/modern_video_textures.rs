@@ -39,6 +39,9 @@ impl Probe {
                 .map_err(|error| js(format!("NT-shared video format {format}: {error:?}")))?;
         }
         guest
+            .verify_video_processor(producer, producer_context)
+            .await?;
+        guest
             .verify_yuy2_gpu_view(producer, producer_context)
             .await?;
         guest
@@ -187,6 +190,91 @@ impl<'a> VideoTextureGuest<'a> {
         let data = self.host.pointer(VIDEO_OUTPUT).map_err(js)? as usize;
         let pitch = u32::from_le_bytes(self.host.memory[72..76].try_into().unwrap()) as usize;
         Ok((data, pitch))
+    }
+
+    async fn verify_video_processor(&mut self, device: u64, context: u64) -> Result<(), JsValue> {
+        use ringdx::direct3d11::abi::Interface;
+        let video = self.interface(device, Interface::VideoDevice2).await?;
+        let ctx = self.interface(context, Interface::VideoContext3).await?;
+        if self.call(video, 11, &[]).await? != 0 {
+            return Err(js("Unexpected video decoder profile"));
+        }
+        self.host.words(128, &[1, 30, 1, 4, 4, 30, 1, 4, 4, 0]);
+        self.call(video, 10, &[128, VIDEO_OUTPUT]).await?;
+        let enumeration = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        self.call(video, 4, &[enumeration, 0, VIDEO_OUTPUT]).await?;
+        let processor = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        // The right half of each top field line is white. Deliberate
+        // padding and black bottom fields expose wrong pitch or field parity.
+        for (row, bytes) in self.host.memory[VIDEO_DATA..VIDEO_DATA + 48]
+            .chunks_exact_mut(8)
+            .enumerate()
+        {
+            bytes.fill(0xcd);
+            bytes[..4].copy_from_slice(if row >= 4 {
+                &[128; 4]
+            } else if row % 2 == 0 {
+                &[16, 16, 235, 235]
+            } else {
+                &[16; 4]
+            });
+        }
+        self.write_pointer(VIDEO_INIT, VIDEO_DATA as u64);
+        self.host.words(VIDEO_INIT + 8, &[8, 48]);
+        let source = self.texture(device, 103, [4, 4], 8, false, true).await?;
+        let output = self.texture(device, 28, [4, 4], 32, false, false).await?;
+        let stage = self.texture(device, 28, [4, 4], 0, false, false).await?;
+        self.host.words(128, &[0, 1, 0, 0]);
+        self.call(video, 8, &[source, enumeration, 128, VIDEO_OUTPUT])
+            .await?;
+        let input_view = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        self.host.words(128, &[1, 0, 0, 0]);
+        self.call(video, 9, &[output, enumeration, 128, VIDEO_OUTPUT])
+            .await?;
+        let output_view = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        self.host.words(128, &[2, 0, 4, 4]);
+        self.call(ctx, 30, &[processor, 0, 1, 128]).await?;
+        self.call(ctx, 32, &[processor, 0, 1, 0.5f32.to_bits().into()])
+            .await?;
+        self.host.memory[128..200].fill(0);
+        self.host.words(128, &[1]);
+        self.write_pointer(160, input_view);
+        let reads = self.renderer.statistics().readbacks;
+        self.call(ctx, 53, &[processor, output_view, 7, 1, 128])
+            .await?;
+        self.call(context, VideoContext::CopyResource as u32, &[stage, output])
+            .await?;
+        if self.renderer.statistics().readbacks != reads {
+            return Err(js("Video processing read the input back"));
+        }
+        let (data, pitch) = self.map(context, stage).await?;
+        for row in 0..4 {
+            let start = data + pitch * row;
+            if self.host.memory[start..start + 16]
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] != 255 || pixel[..3].iter().any(|x| x.abs_diff(128) > 1))
+            {
+                return Err(js(
+                    "Video processing: NV12 crop, bob, scale or blend mismatch",
+                ));
+            }
+        }
+        self.call(context, VideoContext::Unmap as u32, &[stage, 0])
+            .await?;
+        for object in [
+            input_view,
+            output_view,
+            source,
+            output,
+            stage,
+            processor,
+            enumeration,
+            ctx,
+            video,
+        ] {
+            self.call(object, 2, &[]).await?;
+        }
+        Ok(())
     }
 
     async fn roundtrip_shared(

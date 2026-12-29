@@ -43,6 +43,190 @@ impl Interface {
     // Argument counts include the COM receiver and follow the SDK vtable order.
     fn own_signatures(self) -> &'static [Signature] {
         match self {
+            Self::VideoProcessorEnumerator => {
+                const {
+                    &[
+                        h(2), // 7 GetVideoProcessorContentDesc
+                        h(3), // 8 CheckVideoProcessorFormat
+                        h(2), // 9 GetVideoProcessorCaps
+                        h(3), // 10 GetVideoProcessorRateConversionCaps
+                        h(4), // 11 GetVideoProcessorCustomRate
+                        h(3), // 12 GetVideoProcessorFilterRange
+                    ]
+                }
+            }
+            Self::VideoProcessor => {
+                const {
+                    &[
+                        v(2), // 7 GetContentDesc
+                        v(2), // 8 GetRateConversionCaps
+                    ]
+                }
+            }
+            Self::VideoProcessorInputView => {
+                const {
+                    &[
+                        v(2), // 8 GetDesc
+                    ]
+                }
+            }
+            Self::VideoProcessorOutputView => {
+                const {
+                    &[
+                        v(2), // 8 GetDesc
+                    ]
+                }
+            }
+            Self::VideoContext => {
+                const {
+                    &[
+                        h(5),                               // 7 GetDecoderBuffer
+                        h(3),                               // 8 ReleaseDecoderBuffer
+                        h(5),                               // 9 DecoderBeginFrame
+                        h(2),                               // 10 DecoderEndFrame
+                        h(4),                               // 11 SubmitDecoderBuffers
+                        h(3),                               // 12 DecoderExtension
+                        v(4),                               // 13 VideoProcessorSetOutputTargetRect
+                        v(4),                // 14 VideoProcessorSetOutputBackgroundColor
+                        v(3),                // 15 VideoProcessorSetOutputColorSpace
+                        v(4),                // 16 VideoProcessorSetOutputAlphaFillMode
+                        v(4),                // 17 VideoProcessorSetOutputConstriction
+                        v(3),                // 18 VideoProcessorSetOutputStereoMode
+                        h(5),                // 19 VideoProcessorSetOutputExtension
+                        v(4),                // 20 VideoProcessorGetOutputTargetRect
+                        v(4),                // 21 VideoProcessorGetOutputBackgroundColor
+                        v(3),                // 22 VideoProcessorGetOutputColorSpace
+                        v(4),                // 23 VideoProcessorGetOutputAlphaFillMode
+                        v(4),                // 24 VideoProcessorGetOutputConstriction
+                        v(3),                // 25 VideoProcessorGetOutputStereoMode
+                        h(5),                // 26 VideoProcessorGetOutputExtension
+                        v(4),                // 27 VideoProcessorSetStreamFrameFormat
+                        v(4),                // 28 VideoProcessorSetStreamColorSpace
+                        v(6),                // 29 VideoProcessorSetStreamOutputRate
+                        v(5),                // 30 VideoProcessorSetStreamSourceRect
+                        v(5),                // 31 VideoProcessorSetStreamDestRect
+                        with_float(v(5), 4), // 32 VideoProcessorSetStreamAlpha
+                        v(5),                // 33 VideoProcessorSetStreamPalette
+                        v(6),                // 34 VideoProcessorSetStreamPixelAspectRatio
+                        with_float(with_float(v(6), 4), 5), // 35 VideoProcessorSetStreamLumaKey
+                        v(9),                // 36 VideoProcessorSetStreamStereoFormat
+                        v(4),                // 37 VideoProcessorSetStreamAutoProcessingMode
+                        v(6),                // 38 VideoProcessorSetStreamFilter
+                        h(6),                // 39 VideoProcessorSetStreamExtension
+                        v(4),                // 40 VideoProcessorGetStreamFrameFormat
+                        v(4),                // 41 VideoProcessorGetStreamColorSpace
+                        v(6),                // 42 VideoProcessorGetStreamOutputRate
+                        v(5),                // 43 VideoProcessorGetStreamSourceRect
+                        v(5),                // 44 VideoProcessorGetStreamDestRect
+                        v(5),                // 45 VideoProcessorGetStreamAlpha
+                        v(5),                // 46 VideoProcessorGetStreamPalette
+                        v(6),                // 47 VideoProcessorGetStreamPixelAspectRatio
+                        v(6),                // 48 VideoProcessorGetStreamLumaKey
+                        v(9),                // 49 VideoProcessorGetStreamStereoFormat
+                        v(4),                // 50 VideoProcessorGetStreamAutoProcessingMode
+                        v(6),                // 51 VideoProcessorGetStreamFilter
+                        h(6),                // 52 VideoProcessorGetStreamExtension
+                        h(6),                // 53 VideoProcessorBlt
+                        h(4),                // 54 NegotiateCryptoSessionKeyExchange
+                        v(6),                // 55 EncryptionBlt
+                        v(9),                // 56 DecryptionBlt
+                        v(4),                // 57 StartSessionKeyRefresh
+                        v(2),                // 58 FinishSessionKeyRefresh
+                        h(4),                // 59 GetEncryptionBltKey
+                        h(4),                // 60 NegotiateAuthenticatedChannelKeyExchange
+                        h(6),                // 61 QueryAuthenticatedChannel
+                        h(5),                // 62 ConfigureAuthenticatedChannel
+                        v(5),                // 63 VideoProcessorSetStreamRotation
+                        v(5),                // 64 VideoProcessorGetStreamRotation
+                    ]
+                }
+            }
+            Self::VideoDevice => {
+                const {
+                    &[
+                        h(4), // 3 CreateVideoDecoder
+                        h(4), // 4 CreateVideoProcessor
+                        h(3), // 5 CreateAuthenticatedChannel
+                        h(5), // 6 CreateCryptoSession
+                        h(4), // 7 CreateVideoDecoderOutputView
+                        h(5), // 8 CreateVideoProcessorInputView
+                        h(5), // 9 CreateVideoProcessorOutputView
+                        h(3), // 10 CreateVideoProcessorEnumerator
+                        u(1), // 11 GetVideoDecoderProfileCount
+                        h(3), // 12 GetVideoDecoderProfile
+                        h(4), // 13 CheckVideoDecoderFormat
+                        h(3), // 14 GetVideoDecoderConfigCount
+                        h(4), // 15 GetVideoDecoderConfig
+                        h(4), // 16 GetContentProtectionCaps
+                        h(5), // 17 CheckCryptoKeyExchange
+                        h(4), // 18 SetPrivateData
+                        h(3), // 19 SetPrivateDataInterface
+                    ]
+                }
+            }
+            Self::VideoContext1 => {
+                const {
+                    &[
+                        h(4), // 65 SubmitDecoderBuffers1
+                        h(5), // 66 GetDataForNewHardwareKey
+                        h(3), // 67 CheckCryptoSessionStatus
+                        h(5), // 68 DecoderEnableDownsampling
+                        h(3), // 69 DecoderUpdateDownsampling
+                        v(3), // 70 VideoProcessorSetOutputColorSpace1
+                        v(3), // 71 VideoProcessorSetOutputShaderUsage
+                        v(3), // 72 VideoProcessorGetOutputColorSpace1
+                        v(3), // 73 VideoProcessorGetOutputShaderUsage
+                        v(4), // 74 VideoProcessorSetStreamColorSpace1
+                        v(6), // 75 VideoProcessorSetStreamMirror
+                        v(4), // 76 VideoProcessorGetStreamColorSpace1
+                        v(6), // 77 VideoProcessorGetStreamMirror
+                        h(8), // 78 VideoProcessorGetBehaviorHints
+                    ]
+                }
+            }
+            Self::VideoDevice1 => {
+                const {
+                    &[
+                        h(6), // 20 GetCryptoSessionPrivateDataSize
+                        h(8), // 21 GetVideoDecoderCaps
+                        h(8), // 22 CheckVideoDecoderDownsampling
+                        h(6), // 23 RecommendVideoDecoderDownsampleParameters
+                    ]
+                }
+            }
+            Self::VideoProcessorEnumerator1 => {
+                const {
+                    &[
+                        h(6), // 13 CheckVideoProcessorFormatConversion
+                    ]
+                }
+            }
+            Self::VideoContext2 => {
+                const {
+                    &[
+                        v(5), // 79 VideoProcessorSetOutputHDRMetaData
+                        v(5), // 80 VideoProcessorGetOutputHDRMetaData
+                        v(6), // 81 VideoProcessorSetStreamHDRMetaData
+                        v(6), // 82 VideoProcessorGetStreamHDRMetaData
+                    ]
+                }
+            }
+            Self::VideoDevice2 => {
+                const {
+                    &[
+                        h(4), // 24 CheckFeatureSupport
+                        h(5), // 25 NegotiateCryptoSessionKeyExchangeMT
+                    ]
+                }
+            }
+            Self::VideoContext3 => {
+                const {
+                    &[
+                        h(8), // 83 DecoderBeginFrame1
+                        h(4), // 84 SubmitDecoderBuffers2
+                    ]
+                }
+            }
             Self::D2dResource => const { &[v(2)] },
             Self::D2dMultithread => const { &[u(1), v(1), v(1)] },
             Self::D2dFactory => {

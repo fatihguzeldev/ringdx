@@ -27,9 +27,9 @@ pub const CREATE_DEVICE_DISABLE_GPU_TIMEOUT: u32 = 0x100;
 pub const CREATE_DEVICE_VIDEO_SUPPORT: u32 = 0x800;
 
 const DEBUG_FLAGS: u32 = CREATE_DEVICE_DEBUG | CREATE_DEVICE_DEBUGGABLE;
-const UNAVAILABLE_FLAGS: u32 =
-    CREATE_DEVICE_SWITCH_TO_REF | CREATE_DEVICE_DISABLE_GPU_TIMEOUT | CREATE_DEVICE_VIDEO_SUPPORT;
+const UNAVAILABLE_FLAGS: u32 = CREATE_DEVICE_SWITCH_TO_REF | CREATE_DEVICE_DISABLE_GPU_TIMEOUT;
 const KNOWN_FLAGS: u32 = DEBUG_FLAGS
+    | CREATE_DEVICE_VIDEO_SUPPORT
     | UNAVAILABLE_FLAGS
     | CREATE_DEVICE_SINGLETHREADED
     | CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
@@ -164,6 +164,7 @@ pub(super) struct Profile {
     pub(super) extended_resource_sharing: bool,
     pub(super) tiled_resources_tier: u32,
     pub(super) min_max_filtering: bool,
+    pub(super) video: crate::graphics::VideoSupport,
     pub(super) queue_completion: bool,
     pub(super) timestamp_frequency: Option<u64>,
     pub(super) occlusion_predicates: bool,
@@ -191,6 +192,7 @@ impl Profile {
             extended_resource_sharing: formats.extended_resource_sharing(),
             tiled_resources_tier: renderer.tiled_resources_tier(),
             min_max_filtering: renderer.supports_min_max_filtering(),
+            video: renderer.video_support(),
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             occlusion_predicates: renderer.supports_occlusion_predicates(),
@@ -353,6 +355,7 @@ fn prepare(
         return Err(Error::SDK_COMPONENT_MISSING);
     }
     if request.flags & UNAVAILABLE_FLAGS != 0
+        || request.flags & CREATE_DEVICE_VIDEO_SUPPORT != 0 && !renderer.video_support().rgb
         || !matches!(request.driver_type, DRIVER_HARDWARE | DRIVER_UNKNOWN)
     {
         return Err(Error::UNSUPPORTED);

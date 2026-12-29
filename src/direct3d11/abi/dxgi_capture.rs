@@ -32,6 +32,7 @@ pub(super) struct GuestCaptureAcquire {
     device: Device,
     reference: InterfaceRef,
     outputs: [u64; 2],
+    generations: [u64; 2],
 }
 
 pub(super) struct GuestCaptureReply {
@@ -40,6 +41,7 @@ pub(super) struct GuestCaptureReply {
     device: Device,
     reference: InterfaceRef,
     outputs: [u64; 2],
+    generations: [u64; 2],
 }
 
 impl GuestCaptureAcquire {
@@ -67,6 +69,10 @@ impl GuestCaptureAcquire {
             device: duplication.device.clone(),
             reference,
             outputs: [args[1], args[2]],
+            generations: [
+                host.output_generation(args[1], 48),
+                host.output_generation(args[2], memory::pointer_bytes(host)),
+            ],
         })
     }
 
@@ -78,6 +84,7 @@ impl GuestCaptureAcquire {
             device,
             reference,
             outputs,
+            generations,
         } = self;
         let frame = acquire.wait(observation, deadline.as_mut()).await?;
         Ok(GuestCaptureReply {
@@ -86,6 +93,7 @@ impl GuestCaptureAcquire {
             device,
             reference,
             outputs,
+            generations,
         })
     }
 }
@@ -94,6 +102,15 @@ impl GuestCaptureReply {
     pub fn publish(self, process: &mut Process, host: &mut impl Host) -> Result<u64> {
         process.object(self.reference)?;
         self.acquire.check_live()?;
+        let [info_address, resource_address] = self.outputs;
+        if self.generations
+            != [
+                host.output_generation(info_address, 48),
+                host.output_generation(resource_address, memory::pointer_bytes(host)),
+            ]
+        {
+            return Err(super::POINTER);
+        }
         let info = frame_info(&self.frame)?;
         let texture = self.device.texture_from_capture(self.frame.image.clone());
         let object = process.export(Object::Texture2D(texture), Interface::DxgiResource)?;

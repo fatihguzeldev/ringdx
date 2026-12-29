@@ -410,9 +410,28 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
             ],
             None,
         );
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        for dest in destinations {
+            let mut old =
+                std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
+            assert!(old.as_mut().poll(&mut context).is_pending());
+            desktop.sequence.set(1);
+            desktop.available.take().complete();
+            let reply = ready(old);
+            host.recycled = Some(dest);
+            host.memory[160..216].fill(0xa7);
+            assert_eq!(
+                reply.finish(&mut process, &mut host).unwrap().value,
+                ReturnValue::HResult(POINTER.0)
+            );
+            assert_eq!(&host.memory[160..216], &[0xa7; 56]);
+            host.recycled = None;
+            desktop.sequence.set(0);
+        }
         let mut parked =
             std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        host.guest_thread += 1;
+        host.memory.resize(4096, 0);
         assert!(parked.as_mut().poll(&mut context).is_pending());
         ready(process.invoke(&mut host, &mut backend, duplication, 7, &[description])).unwrap();
         assert_eq!(

@@ -140,6 +140,7 @@ struct Guest {
     guest_thread: u64,
     base: u64,
     memory: Vec<u8>,
+    recycled: Option<u64>,
     interfaces: HashMap<u64, InterfaceRef>,
     resource12_lookups: std::cell::Cell<u32>,
     legacy: HashMap<u64, crate::direct3d::programmed::com::ObjectId>,
@@ -203,6 +204,7 @@ impl Guest {
                 0x100000000
             },
             memory: vec![0; 1024],
+            recycled: None,
             interfaces: HashMap::new(),
             resource12_lookups: Default::default(),
             legacy: HashMap::new(),
@@ -581,6 +583,9 @@ impl Host for Guest {
     }
     fn validate_read(&self, address: u64, len: usize) -> Result<()> {
         self.range(address, len).map(|_| ())
+    }
+    fn output_generation(&self, address: u64, _len: usize) -> u64 {
+        u64::from(self.recycled == Some(address))
     }
     fn validate_write(&self, address: u64, len: usize) -> Result<()> {
         self.range(address, len).map(|_| ())

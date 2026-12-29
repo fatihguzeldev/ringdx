@@ -413,6 +413,11 @@ pub trait Host {
     }
     fn validate_read(&self, address: u64, len: usize) -> Result<()>;
     fn validate_write(&self, address: u64, len: usize) -> Result<()>;
+    /// Identify the allocation backing a parked output, independent of worker and memory growth.
+    /// Hosts that can recycle an address while its caller waits must change this value on reuse.
+    fn output_generation(&self, _address: u64, _len: usize) -> u64 {
+        0
+    }
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
     fn interface(&self, address: u64) -> Result<InterfaceRef>;
 

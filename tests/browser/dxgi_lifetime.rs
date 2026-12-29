@@ -313,3 +313,164 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn measure_resize_versions(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        float: bool,
+        samples: u32,
+        clock: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        use ringdx::{
+            dxgi::{AdapterDesc, Factory, Output, ResizeBuffers, SwapChainDesc, SwapEffect},
+            graphics::TypedFormat,
+        };
+        let now = || {
+            clock
+                .call0(&JsValue::NULL)?
+                .as_f64()
+                .ok_or_else(|| js("clock"))
+        };
+        let r = &mut self.renderer;
+        let f = Factory::new(vec![AdapterDesc::new(51)]).map_err(js)?;
+        let d = ringdx::dxgi::Device::new(f.enum_adapter(0).map_err(js)?, r);
+        let window = 1757;
+        let extent = [canvas.width(), canvas.height()];
+        r.register_present_window(window, canvas).map_err(js)?;
+        let result = async {
+            let format = if float {
+                PixelFormat::Typed(TypedFormat::Rgba16Float)
+            } else {
+                PixelFormat::Abgr8888
+            };
+            let desc = SwapChainDesc {
+                width: 64,
+                height: 32,
+                buffer_count: 2,
+                format,
+                effect: SwapEffect::FlipSequential,
+                output: Output::Window {
+                    handle: window,
+                    extent,
+                },
+            };
+            let mut chain = f.create_swap_chain(&d, r, desc).await.map_err(js)?;
+            let reads = r.statistics().readbacks;
+            let mut rows = Vec::new();
+            for pair in 0..=samples {
+                for index in 0..2 {
+                    let newer = (index + pair) % 2 == 1;
+                    let request = ResizeBuffers {
+                        buffer_count: 0,
+                        width: if pair % 2 == 0 { 80 } else { 96 },
+                        height: 48,
+                        format: None,
+                    };
+                    let begin = now()?;
+                    if newer {
+                        chain
+                            .resize_buffers2(r, request, 0, None, None, u32::from(float))
+                            .await
+                            .map_err(js)?;
+                    } else {
+                        chain.resize_buffers(r, request).await.map_err(js)?;
+                    }
+                    let ready = now()?;
+                    chain.present(r, 1, 0).await.map_err(js)?;
+                    let accepted = now()?;
+                    wait_for_flip_canvas(r, window).await?;
+                    let retired = now()?;
+                    if chain.desc().color_space() != u32::from(float)
+                        || r.statistics().readbacks != reads
+                    {
+                        return Err(js("resize changed color or read back"));
+                    }
+                    if pair != 0 {
+                        rows.extend([
+                            f64::from(u32::from(newer)),
+                            ready - begin,
+                            accepted - ready,
+                            retired - ready,
+                        ]);
+                    }
+                }
+            }
+            Ok(rows)
+        }
+        .await;
+        r.unregister_present_window(window).map_err(js)?;
+        result
+    }
+
+    pub async fn measure_keyed_handoff(
+        &mut self,
+        samples: u32,
+        clock: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        use ringdx::{
+            direct3d11::{Device, SharedTextures, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+        };
+        let now = || {
+            clock
+                .call0(&JsValue::NULL)?
+                .as_f64()
+                .ok_or_else(|| js("clock"))
+        };
+        let r = &mut self.renderer;
+        let f = Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?;
+        let producer = Device::new(f.enum_adapter(0).map_err(js)?, r);
+        let consumer = Device::new(f.enum_adapter(0).map_err(js)?, r);
+        let shared = SharedTextures::default();
+        let desc = Texture2DDesc {
+            width: 128,
+            height: 128,
+            mip_levels: 1,
+            format: PixelFormat::Argb8888,
+            bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let mut image = producer.create_texture_2d(desc, None).map_err(js)?;
+        shared.export_keyed(&mut image).map_err(js)?;
+        let alias = shared
+            .open(&consumer, image.shared_token().unwrap())
+            .map_err(js)?
+            .unwrap();
+        let dest = consumer.create_texture_2d(desc, None).map_err(js)?;
+        let view = producer.create_render_target_view(&image).map_err(js)?;
+        let first = image.keyed_mutex().unwrap();
+        let second = alias.keyed_mutex().unwrap();
+        let baseline = r.statistics();
+        let mut rows = Vec::new();
+        for i in 0..=samples {
+            first.try_acquire(0).map_err(js)?;
+            producer
+                .immediate_context()
+                .clear_render_target_view(r, &view, [f32::from((i % 2) as u8), 1., 0., 1.])
+                .map_err(js)?;
+            let begin = now()?;
+            first.release(r, 71).map_err(js)?;
+            second.try_acquire(71).map_err(js)?;
+            let acquired = now()?;
+            consumer
+                .immediate_context()
+                .copy_texture_2d(r, &dest, &alias)
+                .map_err(js)?;
+            second.release(r, 0).map_err(js)?;
+            let submitted = now()?;
+            r.wait().await.map_err(js)?;
+            if i != 0 {
+                rows.extend([acquired - begin, submitted - begin, now()? - begin]);
+            }
+        }
+        let after = r.statistics();
+        if after.readbacks != baseline.readbacks
+            || after.texture_bytes_uploaded != baseline.texture_bytes_uploaded
+        {
+            return Err(js("unexpected CPU transfer during producer handoff"));
+        }
+        Ok(rows)
+    }
+}

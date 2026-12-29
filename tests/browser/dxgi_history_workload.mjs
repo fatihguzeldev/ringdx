@@ -150,6 +150,48 @@ try {
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
   await probe.verify_submitted_shares();
+  const handoff = await probe.measure_keyed_handoff(samples, () => performance.now());
+  scenarios.push({
+    name: "keyed-transfer",
+    timingFields: ["releaseToAcquireMs", "releaseToSubmitMs", "releaseToCompletionMs"],
+    ringdx: Array.from({ length: samples }, (_, i) => Array.from(handoff.slice(i * 3, i * 3 + 3))),
+    stats: { internalReadbacks: 0, textureUploadBytes: 0 },
+  });
+  for (const float of [false, true]) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 96;
+    let operations = 0, warmPipelines = 0;
+    const current = GPUCanvasContext.prototype.getCurrentTexture;
+    const pipeline = GPUDevice.prototype.createRenderPipeline;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      if (this.canvas === canvas) operations++;
+      return current.call(this);
+    };
+    GPUDevice.prototype.createRenderPipeline = function (descriptor) {
+      if (operations >= 2) warmPipelines++;
+      return pipeline.call(this, descriptor);
+    };
+    try {
+      const rows = await probe.measure_resize_versions(canvas, float, samples, () => performance.now());
+      if (operations !== (samples + 1) * 2 || warmPipelines)
+        throw Error(`resize comparison used ${operations} canvas operations and ${warmPipelines} warm pipelines`);
+      for (const version of [0, 1]) {
+        const values = [];
+        for (let i = 0; i < rows.length; i += 4)
+          if (rows[i] === version) values.push(Array.from(rows.slice(i + 1, i + 4)));
+        if (values.length !== samples) throw Error("missing resize pair");
+        scenarios.push({
+          name: `resize-1.${6 + version}-${float ? "float" : "sdr"}`,
+          timingFields: ["resizeMs", "firstPresentMs", "throughHandoffMs"],
+          ringdx: values, stats: { warmPipelines, canvasOperationsPerFrame: 1 },
+        });
+      }
+    } finally {
+      GPUCanvasContext.prototype.getCurrentTexture = current;
+      GPUDevice.prototype.createRenderPipeline = pipeline;
+    }
+  }
   for (const count of [1, 64, 1024]) {
     const rows = await probe.measure_offers(count, samples, () => performance.now());
     scenarios.push({

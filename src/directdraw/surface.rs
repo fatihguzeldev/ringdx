@@ -172,6 +172,7 @@ pub(super) struct Record {
     pin_count: Cell<u32>,
     management: std::cell::OnceCell<Rc<TextureManagement>>,
     unique: Cell<u32>,
+    observed_image: Cell<(u64, u64)>,
     private: RefCell<HashMap<[u8; 16], PrivateEntry>>,
 }
 impl Record {
@@ -266,6 +267,7 @@ impl Surface {
                 pin_count: Cell::default(),
                 management: Default::default(),
                 unique: Cell::new(1),
+                observed_image: Cell::new((image_id, 0)),
                 private: RefCell::default(),
             }),
         })
@@ -660,6 +662,10 @@ impl Surface {
         reverse(get, 0, target);
         reverse(get, target, n);
         reverse(get, 0, n);
+        // A full rotation between two queries must still invalidate volatile data.
+        for member in std::iter::once(self).chain(backs.iter()) {
+            member.change_uniqueness();
+        }
         let count = &self.inner.creator.inner.present_count;
         count.set(count.get().wrapping_add(1));
         self.backing_image()
@@ -871,6 +877,11 @@ impl Surface {
             .as_ref()
             .map(|i| (i.id(), i.revision()))
             .unwrap_or_default();
+        // Image IDs and revisions can move in opposite directions on a flip.
+        // Compare the pair instead of summing them into a potentially unchanged token.
+        if self.inner.observed_image.replace((id, rev)) != (id, rev) {
+            self.change_uniqueness();
+        }
         (self.inner.unique.get(), id, rev)
     }
     pub fn change_uniqueness(&self) {
@@ -879,8 +890,7 @@ impl Surface {
             .set(self.inner.unique.get().wrapping_add(1).max(1))
     }
     pub fn uniqueness_value(&self) -> u32 {
-        let (u, id, r) = self.stamp();
-        u.wrapping_add(id as u32).wrapping_add(r as u32).max(1)
+        self.stamp().0
     }
     pub fn set_private_data(&self, key: [u8; 16], data: PrivateData, volatile: bool) {
         let stamp = volatile.then(|| self.stamp());

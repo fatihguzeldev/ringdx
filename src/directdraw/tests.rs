@@ -1298,3 +1298,19 @@ fn uniqueness_tracks_manual_lock_gpu_and_flip_changes_across_views() {
     changed();
     assert_ne!(back.uniqueness_value(), other);
 }
+
+#[test]
+fn two_unobserved_flips_do_not_resurrect_the_old_change_token_or_volatile_data() {
+    let dd = factory().query_interface(Version::V4);
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 2, Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    let old = [front.uniqueness_value(), back.uniqueness_value()];
+    front.set_private_data([1; 16], PrivateData::Bytes(vec![12]), true);
+    front.flip(None).unwrap();
+    front.flip(None).unwrap();
+    assert_ne!(old[0], front.uniqueness_value());
+    assert_ne!(old[1], back.uniqueness_value());
+    assert!(matches!(front.private_data(&[1; 16]), Err(Error::Expired)));
+}

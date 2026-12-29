@@ -1,6 +1,7 @@
 use super::*;
 use crate::directdraw::{DirectDraw, SurfaceDesc};
-use crate::graphics::{PixelFormat, Renderer};
+use crate::graphics::{PixelFormat, Rect, Renderer};
+mod updates;
 
 pub type Texture = Object<TextureData>;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,12 +78,16 @@ impl Pixels {
             argb,
         })
     }
-    fn downsample(&self, key: Option<u32>) -> Result<Self> {
+    fn downsample(&self, key: Option<u32>, point: bool) -> Result<Self> {
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
         let mut argb = Vec::new();
         argb.try_reserve(Self::count(width, height)?)?;
         for y in 0..height {
             for x in 0..width {
+                if point {
+                    argb.push(self.argb[(2 * y * self.width + 2 * x) as usize]);
+                    continue;
+                }
                 let mut sums = [0u32; 4];
                 let mut count = 0;
                 for j in y * 2..((y + 1) * 2).min(self.height) {
@@ -112,6 +117,18 @@ impl Pixels {
     }
 }
 pub type Downsample<'a> = dyn FnMut(&Pixels, &mut [u32]) -> Result<()> + 'a;
+/// The application borrows this pair only for the duration of the call.
+pub type TextureDownsample = Rc<dyn Fn(&Surface, &Surface) -> Result<()>>;
+/// Only the invalid regions of the staged primary image will be committed.
+pub type TextureValidation = Rc<dyn Fn(u32, &[Rect], &mut Pixels) -> Result<()>>;
+
+#[derive(Clone)]
+struct Invalid {
+    flags: u32,
+    rects: Vec<Rect>,
+}
+
+#[derive(Default)]
 pub struct TextureData {
     source: Option<Pixels>,
     surface: Option<Surface>,
@@ -119,6 +136,14 @@ pub struct TextureData {
     cache: bool,
     key: Option<u32>,
     mips: Vec<(u64, u64)>,
+    derived: Option<Surface>,
+    generated: bool,
+    updating: bool,
+    importance: i32,
+    options: u32,
+    downsample: Option<TextureDownsample>,
+    validation: Option<TextureValidation>,
+    invalid: Option<Invalid>,
 }
 impl Factory {
     pub fn create_texture(&self, pixels: Pixels) -> Result<Texture> {
@@ -127,11 +152,8 @@ impl Factory {
             Class::Texture,
             TextureData {
                 source: Some(pixels),
-                surface: None,
-                original: false,
                 cache: true,
-                key: None,
-                mips: vec![],
+                ..Default::default()
             },
         )
     }
@@ -140,12 +162,10 @@ impl Factory {
         self.object(
             Class::Texture,
             TextureData {
-                source: None,
                 surface: Some(surface.clone()),
                 original: true,
                 cache: true,
-                key: None,
-                mips: vec![],
+                ..Default::default()
             },
         )
     }
@@ -189,6 +209,7 @@ impl Texture {
         } else {
             d.source = Some(pixels)
         }
+        d.invalid = None;
         d.mips.clear();
         self.touch();
         Ok(())
@@ -211,15 +232,60 @@ impl Texture {
         &self,
         dd: &DirectDraw,
         r: &mut impl Renderer,
+        callback: Option<&mut Downsample<'_>>,
+    ) -> Result<u32> {
+        self.update(dd, r, true, callback)
+    }
+
+    fn update(
+        &self,
+        dd: &DirectDraw,
+        r: &mut impl Renderer,
+        mipmaps: bool,
+        callback: Option<&mut Downsample<'_>>,
+    ) -> Result<u32> {
+        if self.data().updating {
+            return Err(Error::BAD_OBJECT);
+        }
+        self.edit().updating = true;
+        let result = self.update_levels(dd, r, mipmaps, callback);
+        self.edit().updating = false;
+        result
+    }
+
+    fn update_levels(
+        &self,
+        dd: &DirectDraw,
+        r: &mut impl Renderer,
+        mipmaps: bool,
         mut callback: Option<&mut Downsample<'_>>,
     ) -> Result<u32> {
-        let base = self.resolve_surface(dd)?;
-        let levels = (0..base.descriptor().mip_levels)
+        let primary = self.resolve_surface(dd)?;
+        let desc = primary.descriptor();
+        let n = if mipmaps {
+            32 - desc.width.max(desc.height).leading_zeros()
+        } else {
+            1
+        };
+        // An externally owned DirectDraw texture may have only level zero.
+        // Keep GetSurface attached to that object while sampling its full chain.
+        let derived = desc.mip_levels < n;
+        let base = if !derived {
+            primary.clone()
+        } else if let Some(s) = &self.data().derived {
+            s.clone()
+        } else {
+            let mut desc = SurfaceDesc::texture(desc.width, desc.height, desc.format);
+            desc.mip_levels = n;
+            primary.creator().create_surface(desc)?
+        };
+        let levels = (0..n)
             .map(|i| base.mip_level(i))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let revisions = || {
             levels
                 .iter()
+                .chain(derived.then_some(&primary))
                 .map(|s| {
                     let i = s.texture_image()?;
                     Ok((i.id(), i.revision()))
@@ -227,12 +293,21 @@ impl Texture {
                 .collect::<Result<Vec<_>>>()
         };
         let start = revisions()?;
-        let key = self.data().key;
-        if callback.is_none() && self.data().cache && self.data().mips == start {
+        let state = self.data();
+        let key = state.key;
+        let point = state.options & 4 != 0;
+        let custom = state.downsample.clone();
+        let invalid = state.invalid.clone();
+        let validate = state.validation.clone();
+        if callback.is_none() && invalid.is_none() && state.cache && state.mips == start {
             return Ok(0);
         }
+        drop(state);
         let age = self.age();
         let gpu = callback.is_none()
+            && custom.is_none()
+            && invalid.is_none()
+            && !point
             && key.is_none()
             && matches!(
                 base.descriptor().format,
@@ -241,31 +316,59 @@ impl Texture {
             && base.descriptor().width.is_power_of_two()
             && base.descriptor().height.is_power_of_two();
         if gpu {
+            if derived {
+                let src = primary.texture_image()?;
+                r.copy_rect(&src, src.bounds(), &base.texture_image()?, 0, 0)
+                    .map_err(Direct3dError::from)?;
+            }
             for pair in levels.windows(2) {
                 r.generate_mip(&pair[0].texture_image()?, None, &pair[1].texture_image()?)
                     .map_err(Direct3dError::from)?
             }
         } else {
-            let mut staged = vec![Pixels::read(&base)?];
+            let mut pixels = Pixels::read(&primary)?;
+            if let Some(invalid) = &invalid {
+                let cb = validate.ok_or(Error::BAD_OBJECT)?;
+                let mut changed = pixels.clone();
+                cb(invalid.flags, &invalid.rects, &mut changed)?;
+                if age != self.age() || start != revisions()? {
+                    return Err(Error::BAD_OBJECT);
+                }
+                pixels.patch(&changed, &invalid.rects)?;
+            }
+            let mut staged = vec![pixels];
             for _ in 1..levels.len() {
                 let prev = staged.last().unwrap();
-                let mut pixels = prev.downsample(key)?;
+                let mut pixels = if let Some(cb) = &custom
+                    && callback.is_none()
+                {
+                    prev.custom_mip(&primary.creator(), cb)?
+                } else {
+                    prev.downsample(key, point)?
+                };
                 if let Some(cb) = callback.as_mut() {
                     cb(prev, &mut pixels.argb)?;
-                    if age != self.age() {
-                        return Err(Error::BAD_OBJECT);
-                    }
+                }
+                if age != self.age() {
+                    return Err(Error::BAD_OBJECT);
                 }
                 staged.push(pixels);
             }
             if start != revisions()? {
                 return Err(Error::BAD_OBJECT);
             }
-            for (p, s) in staged.iter().zip(&levels).skip(1) {
+            if invalid.is_some() {
+                staged[0].write(&primary)?;
+            }
+            for (p, s) in staged.iter().zip(&levels).skip(usize::from(!derived)) {
                 p.write(s)?
             }
         }
-        self.edit().mips = if callback.is_none() {
+        let mut state = self.edit();
+        state.invalid = None;
+        state.derived = derived.then_some(base);
+        state.generated = mipmaps;
+        state.mips = if callback.is_none() && mipmaps {
             revisions()?
         } else {
             vec![]

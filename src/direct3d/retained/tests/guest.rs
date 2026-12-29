@@ -346,3 +346,4 @@ fn device3_preference_and_state_notifications_share_immediate2() -> Result<()> {
     }
     Ok(())
 }
+mod texture;

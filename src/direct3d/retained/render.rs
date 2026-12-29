@@ -513,6 +513,10 @@ impl Viewport {
                 }
                 Job::Draw(g, group, mat, tex) => (g, group, mat, tex),
             };
+            // Validation may call guest code and reenter a device method.
+            let surface = tex
+                .map(|tex| tex.sample_surface(&device.surface()?.creator(), r))
+                .transpose()?;
             let immediate = device.immediate();
             let mut d = immediate.try_borrow_mut().map_err(|_| Error::BAD_DEVICE)?;
             if d.pending.is_some() {
@@ -532,8 +536,7 @@ impl Viewport {
             state.render[22] = 1;
             state.render[143] = 1;
             state.render[141] = 0;
-            if let Some(tex) = tex {
-                let surface = tex.resolve_surface(&target.creator())?;
+            if let Some(surface) = surface {
                 d.check_texture(&surface)?;
                 state.textures[0] = Some(surface);
             }

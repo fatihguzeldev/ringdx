@@ -13,7 +13,9 @@ mod picks;
 mod progressive;
 pub use progressive::ProgressiveLoad;
 mod slots;
+mod textures;
 pub use slots::Signature;
+pub use textures::ResourceName;
 
 const IUNKNOWN: u128 = 0x0000000000000000c000000000000046;
 const NOT_IMPL: Error = Error(0x80004001);
@@ -58,6 +60,47 @@ pub trait Host: xfile::Files {
     /// Validate the DirectDraw identity and return the same logical surface.
     fn surface(&self, _driver: u64, _draw: u64, _surface: u64) -> Result<Surface> {
         Err(Error::BAD_DEVICE)
+    }
+    /// Publish an AddRef'd DirectDraw surface of the original object.
+    fn publish_surface(&mut self, _out: u64, _surface: Surface) -> Result<()> {
+        Err(Error::NO_INTERFACE)
+    }
+    /// Select the device used for an image's first materialization.
+    fn texture_draw(&self) -> Result<crate::directdraw::DirectDraw> {
+        Err(Error::BAD_DEVICE)
+    }
+    fn texture_resource(
+        &mut self,
+        _module: u64,
+        _name: ResourceName,
+        _kind: ResourceName,
+    ) -> Result<Pixels> {
+        Err(Error::FILE_NOT_FOUND)
+    }
+    /// Keep a stable guest D3DRMIMAGE for the object until retirement.
+    fn texture_image(&mut self, _object: ObjectId, _pixels: Pixels) -> Result<u64> {
+        Err(NOT_IMPL)
+    }
+    /// Snapshot an edited guest image. DirectDraw-backed textures share their
+    /// storage and don't need an extra guest image.
+    fn edited_texture(&mut self, _object: ObjectId) -> Result<Option<Pixels>> {
+        Ok(None)
+    }
+    fn texture_downsample(
+        &mut self,
+        _object: ObjectId,
+        _callback: u64,
+        _context: u64,
+    ) -> Result<TextureDownsample> {
+        Err(NOT_IMPL)
+    }
+    fn texture_validation(
+        &mut self,
+        _object: ObjectId,
+        _callback: u64,
+        _context: u64,
+    ) -> Result<TextureValidation> {
+        Err(NOT_IMPL)
     }
     fn immediate(&self, _d3d: u64, _device: u64, _v2: bool) -> Result<ImmediateDevice> {
         Err(Error::BAD_DEVICE)
@@ -386,6 +429,7 @@ impl Process {
             Class::Material => self.material(h, &lease.typed()?, slot, args),
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
             Class::ProgressiveMesh => self.progressive(h, &lease.typed()?, slot, args),
+            Class::Texture => self.texture(h, renderer, &lease.typed()?, slot, args),
             Class::Device => self.device(h, &lease.typed()?, slot, args),
             Class::Viewport => self.viewport(h, renderer, &lease.typed()?, slot, args),
             _ => Err(NOT_IMPL),
@@ -422,6 +466,7 @@ impl Process {
                     })?,
                 );
             }
+            (10 | 23 | 24, _) => return self.new_texture(h, f, slot, a),
             (14, &[w, height, out]) => {
                 return self.give(h, out, &f.create_device(w as u32, height as u32)?);
             }

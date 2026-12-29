@@ -1,7 +1,7 @@
 use super::*;
 use xfile::{Selection, Source};
 
-fn pointer(h: &impl Host, p: u64) -> Result<(u64, u64)> {
+pub(super) fn pointer(h: &impl Host, p: u64) -> Result<(u64, u64)> {
     match h.pointer_width() {
         PointerWidth::Bits32 => Ok((u32::from_le_bytes(read(h, p)?) as u64, 4)),
         PointerWidth::Bits64 => Ok((u64::from_le_bytes(read(h, p)?), 8)),

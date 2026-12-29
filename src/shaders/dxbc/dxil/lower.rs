@@ -425,7 +425,17 @@ impl Body {
                 };
                 Handle {
                     class,
-                    index: self.handle_index(id, register, true)?,
+                    index: if matches!(self.sig.stage, 13 | 14) {
+                        mesh::MeshResource::handle(
+                            &self.sig.mesh_resources,
+                            class,
+                            id,
+                            register.number(at)?,
+                            at,
+                        )?
+                    } else {
+                        self.handle_index(id, register, true)?
+                    },
                 }
             }
             (57, "createHandle", &[class, id, index, Boolean(flag)]) => {
@@ -1043,6 +1053,11 @@ pub(super) fn stage(
         Some(entry) => Values::library(records, at, entry.body, entry.count)?,
         None => Values::parse(records, at, 0, if profile.stage == 3 { 2 } else { 1 })?,
     };
+    // Other library entry points may own group-shared storage. A graphics
+    // entry cannot use it, so references to those pointers must stay invalid.
+    if library.is_some() && profile.stage < 5 {
+        first.exclude_shared();
+    }
     let md = Metadata::new(records, &first.values, at)?;
     // A library can place the patch function anywhere in the module. Its
     // global references contribute to the same hull resource declarations.
@@ -1057,7 +1072,8 @@ pub(super) fn stage(
             else {
                 return Err(invalid(at));
             };
-            let values = Values::library(records, at, index, entry.count)?;
+            let mut values = Values::library(records, at, index, entry.count)?;
+            values.exclude_shared();
             first.globals.extend(&values.globals);
             values
         } else {

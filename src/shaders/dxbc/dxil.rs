@@ -3,6 +3,7 @@ use super::{ShaderError, container::Chunk};
 mod bitcode;
 mod declarations;
 mod library;
+pub(crate) use library::MeshInputs;
 mod lower;
 pub(crate) use lower::mesh::{Amplification, MeshResource, MeshShader};
 mod metadata;
@@ -30,6 +31,7 @@ pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -
 /// Reflection shared by an unlinked stage and its later generic program.
 pub(crate) struct Export {
     pub code: Vec<u8>,
+    mesh: Option<library::MeshBody>,
     pub name: String,
     pub stage: u32,
     pub inputs: Vec<super::Input>,
@@ -48,13 +50,7 @@ impl Export {
             .ok_or_else(|| ShaderError::unsupported(0, "state objects require DXIL"))?;
         let (profile, records) = decode(chunk)?;
         if profile.stage == 6 {
-            return library::exports(
-                &records,
-                profile.minor,
-                requested,
-                super::root_signature(&code)?,
-                chunk.offset,
-            );
+            return library::exports(&records, profile.minor, requested, &code, chunk.offset);
         }
         let values = values::Values::parse(
             &records,
@@ -80,6 +76,7 @@ impl Export {
         Ok(vec![Self {
             name,
             stage: profile.stage,
+            mesh: None,
             inputs: parts.input_signature()?,
             outputs: parts.output_signature()?,
             code,
@@ -235,6 +232,40 @@ mod tests {
     }
 
     #[test]
+    fn library_mesh_payload_and_primitive_streams_keep_distinct_export_keys() {
+        use crate::shaders::dxbc::{Export, MeshInputs};
+        let exports = Export::parse(fixture!("mesh.lib").to_vec(), &Default::default()).unwrap();
+        assert_eq!(exports.len(), 5);
+        let get = |name| exports.iter().find(|s| s.name == name).unwrap();
+        let program = |mesh, amplification| MeshInputs::Program {
+            mesh: get(mesh),
+            amplification,
+            pixel: Some(get("color")),
+        };
+        let with_payload = program("build", Some(get("launch")));
+        let simple = program("simple", None);
+        assert_eq!(with_payload.bytecodes()[1], simple.bytecodes()[1]);
+        assert_eq!(with_payload.library_names(), Some(["launch", "build"]));
+        assert_eq!(simple.library_names(), Some(["", "simple"]));
+        let (mesh, parent) = with_payload.resolve().unwrap();
+        assert_eq!(mesh.payload_bytes, 8);
+        assert_eq!(mesh.resources.len(), 1);
+        assert_eq!(
+            (mesh.resources[0].register, mesh.resources[0].space),
+            (5, 2)
+        );
+        validate(mesh.compute.source());
+        validate(parent.unwrap().compute.source());
+        let (mesh, parent) = simple.resolve().unwrap();
+        assert!(parent.is_none());
+        assert!(mesh.resources.is_empty());
+        assert!(mesh.layout.cull);
+        validate(mesh.compute.source());
+        assert!(program("simple", Some(get("launch"))).resolve().is_err());
+        assert!(program("build", None).resolve().is_err());
+    }
+
+    #[test]
     fn library_rejects_bad_names_and_metadata_references() {
         let parts =
             crate::shaders::dxbc::container::Parts::parse(fixture!("material.lib")).unwrap();
@@ -245,7 +276,7 @@ mod tests {
                 records,
                 profile.minor,
                 &Default::default(),
-                None,
+                fixture!("material.lib"),
                 chunk.offset,
             )
         };

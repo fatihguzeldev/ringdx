@@ -258,9 +258,11 @@ impl Process {
                     &device,
                     root,
                     cache::Source::Mesh {
-                        amplification: &amplification,
-                        mesh: &ms,
-                        pixel: &pixel,
+                        stages: crate::shaders::dxbc::MeshInputs::Stream {
+                            amplification: &amplification,
+                            mesh: &ms,
+                            pixel: &pixel,
+                        },
                         output,
                     },
                     stream.0[19],

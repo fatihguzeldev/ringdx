@@ -41,23 +41,21 @@ impl Pipeline {
     pub(crate) fn link_mesh(
         device: &Device,
         root: Rc<Signature>,
-        amplification: &[u8],
-        mesh: &[u8],
-        pixel: &[u8],
+        stages: dxbc::MeshInputs<'_>,
         output: OutputState,
     ) -> Result<Rc<Self>> {
         device.check_live()?;
         if root.flags & 0x41 != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        dxbc::MeshShader::validate_pixel(pixel)?;
+        let (mesh, amplification) = stages.resolve()?;
+        let pixel = stages.bytecodes()[2];
         let output = Rc::new(output);
         Self::variants(|link| {
             let (ps, pixel_regs) = root.shader(link, Stage::Pixel, pixel)?;
-            let mesh = dxbc::MeshShader::parse(mesh)?;
             let pso = device.mesh_pipeline(
-                mesh,
-                amplification,
+                mesh.clone(),
+                amplification.clone(),
                 &ps,
                 output.clone(),
                 pixel_regs.binding_model(),

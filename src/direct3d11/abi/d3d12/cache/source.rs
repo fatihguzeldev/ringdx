@@ -18,9 +18,7 @@ pub(in crate::direct3d11::abi::d3d12) enum Source<'a> {
         output: api::OutputState,
     },
     Mesh {
-        amplification: &'a [u8],
-        mesh: &'a [u8],
-        pixel: &'a [u8],
+        stages: dxbc::MeshInputs<'a>,
         output: api::OutputState,
     },
 }
@@ -178,14 +176,16 @@ impl Source<'_> {
                 ]);
                 key.words(s.strides);
             }
-            Self::Mesh {
-                amplification,
-                mesh,
-                pixel,
-                output,
-            } => {
-                key.words(&[3]);
-                for code in [amplification, mesh, pixel] {
+            Self::Mesh { stages, output } => {
+                if let Some(names) = stages.library_names() {
+                    key.words(&[4]);
+                    for name in names {
+                        key.bytes(name.as_bytes());
+                    }
+                } else {
+                    key.words(&[3]);
+                }
+                for code in stages.bytecodes() {
                     key.stage(device, root, code)?;
                 }
                 key.output(output)?;
@@ -217,12 +217,7 @@ impl Source<'_> {
                 elements,
                 output,
             )?,
-            Self::Mesh {
-                amplification,
-                mesh,
-                pixel,
-                output,
-            } => Pipeline::link_mesh(device, root, amplification, mesh, pixel, output)?,
+            Self::Mesh { stages, output } => Pipeline::link_mesh(device, root, stages, output)?,
         })
     }
 }

@@ -13,9 +13,10 @@ mod amplification;
 pub(crate) use amplification::Amplification;
 pub(in crate::shaders::dxbc::dxil) use amplification::{Bound, Fanout};
 
+#[derive(Clone)]
 pub(crate) struct MeshShader {
     pub resources: Vec<MeshResource>,
-    pub compute: ComputeShader,
+    pub compute: std::rc::Rc<ComputeShader>,
     pub payload_bytes: u32,
     pub vertex: Shader,
     pub layout: Layout,
@@ -92,14 +93,19 @@ impl MeshShader {
         else {
             return Err(invalid(chunk.offset));
         };
-        Self::lower(&parts, &records, chunk.offset)
+        Self::lower_entry(&parts, &records, chunk.offset, None)
     }
 
-    fn lower(parts: &Parts<'_>, records: &[Record], at: usize) -> Result<Self> {
+    pub(in crate::shaders::dxbc::dxil) fn lower_entry(
+        parts: &Parts<'_>,
+        records: &[Record],
+        at: usize,
+        library: Option<&super::super::library::Entry>,
+    ) -> Result<Self> {
         let bad = || invalid(at);
-        let values = Values::parse(records, at, 0, 1)?;
+        let values = entry_values(records, at, library)?;
         let md = Metadata::new(records, &values.values, at)?;
-        let [sig, resources, props] = entry(&md, "ms", at)?;
+        let [sig, resources, props] = entry(&md, "ms", library, at)?;
         let [dims, vs, ps, shape, payload] = *md.property(props, 9)? else {
             return Err(bad());
         };
@@ -207,6 +213,7 @@ impl MeshShader {
             ..resources::declare(
                 &md,
                 resources,
+                library.map(|_| &values.globals),
                 &mut words,
                 if payload_bytes == 0 { 0 } else { 2 },
                 3,
@@ -214,7 +221,15 @@ impl MeshShader {
             )?
         };
         let declarations = words.len();
-        let sig = function(&mut words, sig, values, records, 0, false, at)?;
+        let sig = function(
+            &mut words,
+            sig,
+            values,
+            records,
+            library.map_or(0, |e| e.body),
+            false,
+            at,
+        )?;
         let outputs = sig.mesh.filter(|m| m.counts.is_some()).ok_or_else(bad)?;
         if outputs.broadcast {
             words.splice(
@@ -224,7 +239,7 @@ impl MeshShader {
         }
         let compute = compile(words, at)?;
         Ok(Self {
-            compute,
+            compute: std::rc::Rc::new(compute),
             resources: sig.mesh_resources,
             payload_bytes,
             vertex,
@@ -233,7 +248,22 @@ impl MeshShader {
     }
 }
 
-fn entry(md: &Metadata<'_>, expected: &str, at: usize) -> Result<[u64; 3]> {
+fn entry_values(
+    records: &[Record],
+    at: usize,
+    library: Option<&super::super::library::Entry>,
+) -> Result<Values> {
+    match library {
+        Some(entry) => Values::library(records, at, entry.body, entry.count),
+        None => Values::parse(records, at, 0, 1),
+    }
+}
+fn entry(
+    md: &Metadata<'_>,
+    expected: &str,
+    library: Option<&super::super::library::Entry>,
+    at: usize,
+) -> Result<[u64; 3]> {
     let bad = || invalid(at);
     let [kind, major, minor] = *md.named("dx.shaderModel")? else {
         return Err(bad());
@@ -241,17 +271,18 @@ fn entry(md: &Metadata<'_>, expected: &str, at: usize) -> Result<[u64; 3]> {
     let [v, m] = *md.named("dx.version")? else {
         return Err(bad());
     };
-    let [entry, _, sig, resources, props] = *md.named("dx.entryPoints")? else {
-        return Err(bad());
+    let [entry, _, sig, resources, props] = match library {
+        Some(e) => e.metadata,
+        None => md.named("dx.entryPoints")?.try_into().map_err(|_| bad())?,
     };
-    if md.text(kind)? != expected
+    if md.text(kind)? != if library.is_some() { "lib" } else { expected }
         || [
             md.number(major)?,
             md.number(minor)?,
             md.number(v)?,
             md.number(m)?,
         ] != [6, 5, 1, 5]
-        || !matches!(md.value(entry)?, Value::Function { body: Some(0), .. })
+        || !matches!(md.value(entry)?, Value::Function { body: Some(index), .. } if index == library.map_or(0,|e| e.body))
     {
         return Err(bad());
     }

@@ -3,7 +3,7 @@ use super::{ShaderError, ShaderStage};
 mod checksum;
 mod container;
 mod dxil;
-pub(crate) use dxil::{Amplification, Export, MeshResource, MeshShader};
+pub(crate) use dxil::{Amplification, Export, MeshInputs, MeshResource, MeshShader};
 pub(crate) mod dispatch_roots;
 mod geometry;
 mod linkage;

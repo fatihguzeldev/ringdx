@@ -22,9 +22,10 @@ pub(super) fn exports(
     records: &[Record],
     minor: u32,
     requested: &BTreeSet<&str>,
-    root: Option<&[u8]>,
+    source: &[u8],
     at: usize,
 ) -> Result<Vec<Export>> {
+    let root = crate::shaders::dxbc::root_signature(source)?;
     let count = records
         .iter()
         .filter_map(|r| r.function)
@@ -76,7 +77,7 @@ pub(super) fn exports(
             continue;
         }
         let stage = md.number(md.property_id(props, 8)?.ok_or_else(|| invalid(at))?)?;
-        if stage > 5 {
+        if stage > 5 && !(matches!(stage, 13 | 14) && minor == 5) {
             return Err(ShaderError::unsupported(at, "DXIL library stage"));
         }
         // Bound repeated declaration scans and expanded code separately.
@@ -84,14 +85,15 @@ pub(super) fn exports(
             .checked_sub(scan)
             .ok_or_else(|| ShaderError::unsupported(at, "DXIL library work limit"))?;
         let [inputs, outputs, patch] = match *md.node(signature)? {
-            [] if stage == 5 && signature == 0 => [0; 3],
-            [inputs, outputs, patch] if stage != 5 => [inputs, outputs, patch],
+            [] if matches!(stage, 5 | 14) && signature == 0 => [0; 3],
+            [inputs, outputs, patch] if !matches!(stage, 5 | 14) => [inputs, outputs, patch],
             _ => return Err(invalid(at)),
         };
         let template = container(
-            &signature_rows(&md, inputs, at)?,
-            &signature_rows(&md, outputs, at)?,
-            &signature_rows(&md, patch, at)?,
+            &signature_rows(&md, inputs, false, at)?,
+            &signature_rows(&md, outputs, false, at)?,
+            &signature_rows(&md, patch, stage == 13, at)?,
+            stage == 13,
             root,
         );
         let parts = Parts::parse(&template)?;
@@ -100,9 +102,31 @@ pub(super) fn exports(
             body,
             count,
         };
-        let program = lower::stage(&parts, Profile { stage, minor }, records, Some(&entry), at)?;
-        let code =
-            parts.with_program_and_sample(&template, &program.words, program.sample_index)?;
+        let mesh = match stage {
+            13 => Some(MeshBody::Mesh(Box::new(super::MeshShader::lower_entry(
+                &parts,
+                records,
+                at,
+                Some(&entry),
+            )?))),
+            14 => Some(MeshBody::Amplification(super::Amplification::lower_entry(
+                &parts,
+                records,
+                at,
+                None,
+                Some(&entry),
+            )?)),
+            _ => None,
+        };
+        let code = if mesh.is_some() {
+            // Keep the original library in the persistent key. Its selected
+            // entry name distinguishes programs sharing these bytes.
+            source.to_vec()
+        } else {
+            let program =
+                lower::stage(&parts, Profile { stage, minor }, records, Some(&entry), at)?;
+            parts.with_program_and_sample(&template, &program.words, program.sample_index)?
+        };
         budget = budget
             .checked_sub(code.len())
             .ok_or_else(|| ShaderError::unsupported(at, "DXIL library expansion limit"))?;
@@ -112,6 +136,7 @@ pub(super) fn exports(
             inputs: parts.input_signature()?,
             outputs: parts.output_signature()?,
             code,
+            mesh,
         });
     }
     Ok(exports)
@@ -119,7 +144,7 @@ pub(super) fn exports(
 
 // The DXIL SemanticKind and ComponentType numbers differ from the D3D
 // signature enums. Flatten each row, retaining packed column masks.
-fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
+fn signature_rows(md: &Metadata<'_>, list: u64, primitive: bool, at: usize) -> Result<Vec<u8>> {
     let mut rows = vec![];
     let mut strings = vec![];
     for &id in md.node(list)? {
@@ -136,13 +161,16 @@ fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
         {
             return Err(invalid(at));
         }
+        let semantic = md.number(semantic)?;
         let ty = match md.number(ty)? {
+            1 if primitive && semantic == 30 => 1,
             4 => 2,
             5 => 1,
             9 => 3,
             _ => return Err(ShaderError::unsupported(at, "DXIL library component type")),
         };
-        let system = match md.number(semantic)? {
+        let system = match semantic {
+            30 if primitive => 25,
             0 => 0,
             1 => 6,
             2 => 8,
@@ -204,8 +232,14 @@ fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
     bytes.extend(count.to_le_bytes());
     bytes.extend(8u32.to_le_bytes());
     for mut row in rows {
-        row[0] += 8 + count * 24;
+        row[0] += 8 + count * if primitive { 32 } else { 24 };
+        if primitive {
+            bytes.extend(0u32.to_le_bytes());
+        }
         bytes.extend(row.into_iter().flat_map(u32::to_le_bytes));
+        if primitive {
+            bytes.extend(0u32.to_le_bytes());
+        }
     }
     bytes.extend(strings);
     bytes.resize(bytes.len().next_multiple_of(4), 0);
@@ -213,7 +247,13 @@ fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
 }
 
 // Feed the same signature checks and program writer as standalone shaders.
-fn container(input: &[u8], output: &[u8], patch: &[u8], root: Option<&[u8]>) -> Vec<u8> {
+fn container(
+    input: &[u8],
+    output: &[u8],
+    patch: &[u8],
+    primitive: bool,
+    root: Option<&[u8]>,
+) -> Vec<u8> {
     let count = 3 + usize::from(patch.len() > 8) + usize::from(root.is_some());
     let mut bytes = vec![0; 32 + 4 * count];
     bytes[..4].copy_from_slice(b"DXBC");
@@ -221,7 +261,7 @@ fn container(input: &[u8], output: &[u8], patch: &[u8], root: Option<&[u8]>) -> 
     bytes[28..32].copy_from_slice(&(count as u32).to_le_bytes());
     for (i, (tag, part)) in [(b"ISGN", input), (b"OSGN", output), (b"SHEX", &[][..])]
         .into_iter()
-        .chain((patch.len() > 8).then_some((b"PCSG", patch)))
+        .chain((patch.len() > 8).then_some((if primitive { b"PSG1" } else { b"PCSG" }, patch)))
         .chain(root.map(|part| (b"RTS0", part)))
         .enumerate()
     {
@@ -234,4 +274,90 @@ fn container(input: &[u8], output: &[u8], patch: &[u8], root: Option<&[u8]>) -> 
     let len = bytes.len() as u32;
     bytes[24..28].copy_from_slice(&len.to_le_bytes());
     bytes
+}
+
+pub(super) enum MeshBody {
+    Mesh(Box<super::MeshShader>),
+    Amplification(super::Amplification),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MeshInputs<'a> {
+    Stream {
+        amplification: &'a [u8],
+        mesh: &'a [u8],
+        pixel: &'a [u8],
+    },
+    Program {
+        amplification: Option<&'a Export>,
+        mesh: &'a Export,
+        pixel: Option<&'a Export>,
+    },
+}
+
+impl<'a> MeshInputs<'a> {
+    pub(crate) fn bytecodes(self) -> [&'a [u8]; 3] {
+        match self {
+            Self::Stream {
+                amplification,
+                mesh,
+                pixel,
+            } => [amplification, mesh, pixel],
+            Self::Program {
+                amplification,
+                mesh,
+                pixel,
+            } => [
+                amplification.map_or(&[], |e| e.code.as_slice()),
+                &mesh.code,
+                pixel.map_or(&[], |e| e.code.as_slice()),
+            ],
+        }
+    }
+
+    pub(crate) fn library_names(self) -> Option<[&'a str; 2]> {
+        let Self::Program {
+            amplification,
+            mesh,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let name = |stage: &'a Export| stage.mesh.as_ref().map_or("", |_| stage.name.as_str());
+        let names = [amplification.map_or("", name), name(mesh)];
+        (names != ["", ""]).then_some(names)
+    }
+
+    pub(crate) fn resolve(self) -> Result<(super::MeshShader, Option<super::Amplification>)> {
+        let [amp, code, pixel] = self.bytecodes();
+        let (mesh, parent) = match self {
+            Self::Stream { .. } => {
+                super::MeshShader::validate_pixel(pixel)?;
+                (None, None)
+            }
+            Self::Program {
+                amplification,
+                mesh,
+                ..
+            } => (
+                mesh.mesh.as_ref(),
+                amplification.and_then(|e| e.mesh.as_ref()),
+            ),
+        };
+        let mesh = match mesh {
+            Some(MeshBody::Mesh(m)) => (**m).clone(),
+            None => super::MeshShader::parse(code)?,
+            _ => return Err(invalid(0)),
+        };
+        let parent = match parent {
+            Some(MeshBody::Amplification(a)) if a.payload_bytes == mesh.payload_bytes => {
+                Some(a.clone())
+            }
+            None if amp.is_empty() && mesh.payload_bytes == 0 => None,
+            None if !amp.is_empty() => Some(super::Amplification::parse(amp, mesh.payload_bytes)?),
+            _ => return Err(invalid(0)),
+        };
+        Ok((mesh, parent))
+    }
 }

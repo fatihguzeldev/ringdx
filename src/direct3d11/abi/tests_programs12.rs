@@ -594,3 +594,128 @@ fn state_object_library_aliases_select_body_stage_and_root_before_publication() 
         assert_eq!(create!(), Err(Error::INVALID_ARGUMENT));
     }
 }
+
+#[test]
+fn state_object_library_links_mesh_payload_and_patch_stages_atomically() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let store = Rc::new(Origin::default());
+        let mut h = Guest::new(width);
+        h.shader_cache = Some(store.clone());
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let iid = data(&mut h, &Interface::StateObject12.iid());
+        let w = memory::pointer_bytes(&h) as u64;
+        let mut root = |words: &[u32]| {
+            let bytes = crate::shaders::dxbc::root_container(
+                &words
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let code = data(&mut h, &bytes);
+            ptrs(&mut h, &[code, bytes.len() as u64])
+        };
+        let empty = root(&[1, 0, 0, 0, 0, 0]);
+        let srv = root(&[1, 1, 24, 0, 0, 0, 3, 0, 36, 5, 2]);
+        let ia = root(&[1, 0, 0, 0, 0, 1]);
+        let mut library = |bytes: &[u8]| {
+            let code = data(&mut h, bytes);
+            ptrs(&mut h, &[code, bytes.len() as u64, 0, 0])
+        };
+        let mesh = library(include_bytes!("../../../tests/support/dxil/mesh.lib.dxil"));
+        let tess = library(include_bytes!(
+            "../../../tests/support/dxil/tessellation.lib.dxil"
+        ));
+        let [
+            draw,
+            simple,
+            alternate,
+            build,
+            launch,
+            color,
+            vertex,
+            hull,
+            domain,
+        ] = [
+            "draw",
+            "simple",
+            "alternate",
+            "build",
+            "launch",
+            "color",
+            "passthrough",
+            "controls",
+            "evaluate",
+        ]
+        .map(|s| name(&mut h, s));
+        let formats = words(&mut h, &[28, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let topology = words(&mut h, &[4]);
+        let semantic = data(&mut h, b"POSITION\0");
+        let mut element = semantic.to_le_bytes()[..w as usize].to_vec();
+        element.extend([0, 2u32, 0, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes));
+        let element = data(&mut h, &element);
+        let layout = ptrs(&mut h, &[element, 1]);
+        let base = ptrs(
+            &mut h,
+            &[
+                31, empty, 5, mesh, 22, formats, 29, 0, 19, layout, 21, topology,
+            ],
+        );
+        let fields = ptrs(&mut h, &[base + 4 * w, base + 8 * w, base + 10 * w]);
+        let refs = ptrs(&mut h, &[simple, color, launch, domain]);
+        let def = ptrs(&mut h, &[draw, 2, refs, 1, fields]);
+        patch(&mut h, base + 7 * w, def);
+        let mesh_desc = descriptor(&mut h, 4, 4, base);
+        let tess_desc = descriptor(&mut h, 4, 6, base);
+        macro_rules! create {
+            ($desc:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, d, 62, &[$desc, iid, out]))
+            };
+        }
+        macro_rules! reject {
+            ($desc:expr) => {{
+                let old = (
+                    memory::pointer(&h, out).unwrap(),
+                    p.entries.len(),
+                    store.writes.get(),
+                );
+                assert_eq!(create!($desc), Err(Error::INVALID_ARGUMENT));
+                assert_eq!(
+                    (
+                        memory::pointer(&h, out).unwrap(),
+                        p.entries.len(),
+                        store.writes.get()
+                    ),
+                    old
+                );
+            }};
+        }
+        for (entry, writes) in [(simple, 1), (alternate, 2), (simple, 2)] {
+            patch(&mut h, refs, entry);
+            create!(mesh_desc).unwrap();
+            assert_eq!(store.writes.get(), writes);
+        }
+        patch(&mut h, def + w, 3);
+        reject!(mesh_desc); // simple has no payload
+        patch(&mut h, refs, build);
+        reject!(mesh_desc); // t5, space2 is missing
+        patch(&mut h, base + w, srv);
+        create!(mesh_desc).unwrap();
+        assert_eq!(store.writes.get(), 3);
+        patch(&mut h, def + w, 2);
+        reject!(mesh_desc); // build requires launch
+        patch(&mut h, base + w, ia);
+        patch(&mut h, base + 3 * w, tess);
+        patch(&mut h, refs, vertex);
+        patch(&mut h, refs + 2 * w, hull);
+        patch(&mut h, def + 3 * w, 3);
+        patch(&mut h, def + w, 3);
+        reject!(tess_desc); // hull without domain
+        patch(&mut h, def + w, 4);
+        create!(tess_desc).unwrap();
+        assert_eq!(store.writes.get(), 4);
+    }
+}

@@ -226,7 +226,7 @@ impl Device {
     pub(in crate::direct3d::d3d12) fn mesh_pipeline(
         &self,
         mesh: dxbc::MeshShader,
-        amplification: &[u8],
+        parent: Option<dxbc::Amplification>,
         pixel: &[u8],
         output: Rc<OutputState>,
         model: dxbc::BindingModel,
@@ -263,22 +263,11 @@ impl Device {
             models,
         )?;
         pso.strip = None;
-        let parent = if amplification.is_empty() {
-            if mesh.payload_bytes != 0 {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            None
-        } else {
-            Some(dxbc::Amplification::parse(
-                amplification,
-                mesh.payload_bytes,
-            )?)
-        };
         pso.writes_uavs |= mesh.compute.writes_mesh_uavs(&mesh.resources)
             || parent
                 .as_ref()
                 .is_some_and(|p| p.compute.writes_mesh_uavs(&p.resources));
-        let shader = Rc::new(mesh.compute);
+        let shader = mesh.compute;
         #[cfg(target_arch = "wasm32")]
         let resident = (|| {
             let pipeline = &pso.pipeline;

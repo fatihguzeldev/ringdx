@@ -250,9 +250,11 @@ pub(super) fn combine(
             device,
             root,
             cache::Source::Mesh {
-                amplification: code(14),
-                mesh: code(13),
-                pixel: code(0),
+                stages: dxbc::MeshInputs::Program {
+                    amplification: stages[14],
+                    mesh: stages[13].ok_or(INVALID)?,
+                    pixel: stages[0],
+                },
                 output,
             },
             None,

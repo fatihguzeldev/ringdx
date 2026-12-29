@@ -547,6 +547,14 @@ impl Values {
             globals,
         })
     }
+    pub fn exclude_shared(&mut self) {
+        self.shared.clear();
+        for value in &mut self.values {
+            if matches!(value, Value::Shared { .. }) {
+                *value = Value::Other;
+            }
+        }
+    }
     pub fn payload_type(&self, function: usize, bytes: u32, at: usize) -> Result<u64> {
         let Some(Value::Function { ty, .. }) = self.values.get(function) else {
             return Err(invalid(at));

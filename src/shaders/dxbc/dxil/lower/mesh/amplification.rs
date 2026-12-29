@@ -13,7 +13,9 @@ pub(in crate::shaders::dxbc::dxil) struct Bound {
 #[derive(Clone, Copy)]
 pub(in crate::shaders::dxbc::dxil) struct Fanout([Option<Bound>; 3]);
 
+#[derive(Clone)]
 pub(crate) struct Amplification {
+    pub payload_bytes: u32,
     pub resources: Vec<MeshResource>,
     pub compute: std::rc::Rc<ComputeShader>,
     pub stride: u32,
@@ -65,16 +67,26 @@ impl Amplification {
     }
 
     fn lower(parts: &Parts<'_>, records: &[Record], at: usize, payload_bytes: u32) -> Result<Self> {
+        Self::lower_entry(parts, records, at, Some(payload_bytes), None)
+    }
+    pub(in crate::shaders::dxbc::dxil) fn lower_entry(
+        parts: &Parts<'_>,
+        records: &[Record],
+        at: usize,
+        expected: Option<u32>,
+        library: Option<&super::super::super::library::Entry>,
+    ) -> Result<Self> {
         let bad = || invalid(at);
-        let values = Values::parse(records, at, 0, 1)?;
+        let values = entry_values(records, at, library)?;
         let md = Metadata::new(records, &values.values, at)?;
-        let [0, resources, props] = entry(&md, "as", at)? else {
+        let [0, resources, props] = entry(&md, "as", library, at)? else {
             return Err(bad());
         };
         let [dims, payload] = *md.property(props, 10)? else {
             return Err(bad());
         };
-        if md.number(payload)? != payload_bytes
+        let payload_bytes = md.number(payload)?;
+        if expected.is_some_and(|n| n != payload_bytes)
             || payload_bytes == 0
             || payload_bytes > 16384
             || !parts.input_signature()?.is_empty()
@@ -88,14 +100,31 @@ impl Amplification {
             workgroup,
             threads: workgroup.into_iter().product(),
             payload_bytes,
-            ..resources::declare(&md, resources, &mut words, 0, 1, at)?
+            ..resources::declare(
+                &md,
+                resources,
+                library.map(|_| &values.globals),
+                &mut words,
+                0,
+                1,
+                at,
+            )?
         };
-        let sig = function(&mut words, sig, values, records, 0, false, at)?;
+        let sig = function(
+            &mut words,
+            sig,
+            values,
+            records,
+            library.map_or(0, |e| e.body),
+            false,
+            at,
+        )?;
         let fanout = sig.amplification.ok_or_else(bad)?;
         Ok(Self {
             resources: sig.mesh_resources,
             compute: std::rc::Rc::new(compile(words, at)?),
             stride: 16 + payload_bytes.next_multiple_of(16),
+            payload_bytes,
             fanout,
         })
     }

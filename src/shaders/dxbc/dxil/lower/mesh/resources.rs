@@ -9,6 +9,7 @@ use super::super::ShaderError;
 use super::{Metadata, Result, Signatures, invalid};
 use crate::shaders::dxbc::BindingFile as File;
 
+#[derive(Clone)]
 pub(crate) struct MeshResource {
     pub file: File,
     pub slot: u32,
@@ -47,6 +48,7 @@ impl MeshResource {
 pub(super) fn declare(
     md: &Metadata<'_>,
     node: u64,
+    used: Option<&std::collections::BTreeSet<usize>>,
     words: &mut Vec<u32>,
     reads: u32,
     writes: u32,
@@ -70,13 +72,40 @@ pub(super) fn declare(
         (File::Sampler, samplers, 0),
     ] {
         let ranges = md.node(list)?;
-        if ranges.len() > file.limit().saturating_sub(base as usize) {
-            return Err(ShaderError::unsupported(at, "mesh resource count"));
-        }
-        for (n, &item) in ranges.iter().enumerate() {
-            let [id, _, _, space, register, count, kind, ref extra @ ..] = *md.node(item)? else {
+        let mut next = base;
+        for &item in ranges {
+            let [id, global, _, space, register, count, kind, ref extra @ ..] = *md.node(item)?
+            else {
                 return Err(invalid(at));
             };
+            if let Some(used) = used {
+                let super::Value::LibraryGlobal {
+                    id: global, count, ..
+                } = md.value(global)?
+                else {
+                    return Err(invalid(at));
+                };
+                if !used.contains(&global) {
+                    continue;
+                }
+                let class = match file {
+                    File::Srv => 0,
+                    File::Uav => 1,
+                    File::Cbv => 2,
+                    File::Sampler => 3,
+                };
+                if count.is_some()
+                    || result
+                        .library
+                        .insert(global, (class, md.number(id)?, md.number(register)?))
+                        .is_some()
+                {
+                    return Err(invalid(at));
+                }
+            }
+            if next as usize >= file.limit() {
+                return Err(ShaderError::unsupported(at, "mesh resource count"));
+            }
             let (id, space, register, kind) = (
                 md.number(id)?,
                 md.number(space)?,
@@ -91,7 +120,8 @@ pub(super) fn declare(
             }) {
                 return Err(invalid(at));
             }
-            let slot = base + n as u32;
+            let slot = next;
+            next += 1;
             let size = match (file, kind, extra) {
                 (File::Cbv, 1..=65536, _) => {
                     let rows = kind.div_ceil(16);
@@ -141,6 +171,9 @@ pub(super) fn declare(
                 id,
             });
         }
+    }
+    if used.is_some_and(|globals| globals.len() != result.library.len()) {
+        return Err(invalid(at));
     }
     Ok(result)
 }

@@ -232,3 +232,144 @@ async fn draw_sample_positions(
     device.submit(renderer)?;
     result.readback(renderer, 0, bytes).await
 }
+
+// Replay the same render target across custom, reset and ordinary draws.
+// Keeping the rows disjoint makes a lost sample during a path change visible.
+async fn measure_sample_position_costs(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    phase: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::graphics::{
+        BufferImageCopy, PixelFormat, Rect, SignedRect,
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let format = PixelFormat::Abgr8888;
+    let vertices = device
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .map_err(js)?;
+    vertices
+        .write(
+            0,
+            bytemuck::cast_slice(&[
+                [-1f32, -1., 0.5, 1.],
+                [-1., 3., 0.5, 1.],
+                [3., -1., 0.5, 1.],
+            ]),
+        )
+        .map_err(js)?;
+    let pipeline = |pixel: Vec<u8>| {
+        device
+            .create_graphics_pipeline(
+                &modern_shader_bytes::position_only_vertex_shader(),
+                &pixel,
+                Assembly::Triangles,
+                &[VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                }],
+            )
+            .map_err(js)
+    };
+    let centroid = pipeline(modern_shader_bytes::centroid_position_pixel_shader())?;
+    let green = pipeline(modern_shader_bytes::color_target_pixel_shader([
+        0., 1., 0., 1.,
+    ]))?;
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .map_err(js)?;
+    let locations: [[i8; 2]; 16] = std::array::from_fn(|i| [-4, i as i8 - 8]);
+    for samples in [1, 2, 4, 8, 16] {
+        let allocator = device
+            .create_command_allocator(QueueType::Direct)
+            .map_err(js)?;
+        let mut list = device.create_command_list(0, &allocator).map_err(js)?;
+        let color = device
+            .create_texture_2d([4, 4], format, samples, 1, S::RENDER_TARGET)
+            .map_err(js)?;
+        let result = device
+            .create_buffer(HeapType::Readback, 1024, S::COPY_DEST)
+            .map_err(js)?;
+        list.clear_render_target(&color, [0., 0., 1., 1.]);
+        list.set_render_target(&color);
+        list.set_vertex_buffer(&vertices, 0, 16);
+        list.set_graphics_pipeline(&centroid);
+        list.set_sample_positions(samples, 1, &locations[..samples as usize]);
+        list.set_scissor_rects(&[SignedRect::new(0, 0, 4, 1)]);
+        list.draw_instanced(0..3, 0..1);
+        list.set_sample_positions(0, 0, &[]);
+        list.set_scissor_rects(&[SignedRect::new(0, 1, 4, 2)]);
+        list.draw_instanced(0..3, 0..1);
+        list.set_graphics_pipeline(&green);
+        list.set_scissor_rects(&[SignedRect::new(0, 2, 4, 3)]);
+        list.draw_instanced(0..3, 0..1);
+        let surface = if samples == 1 {
+            list.transition_texture(&color, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+            color
+        } else {
+            let resolved = device
+                .create_render_target(4, 4, format, S::RESOLVE_DEST)
+                .map_err(js)?;
+            list.transition_texture(
+                &color,
+                S::RENDER_TARGET,
+                S::RESOLVE_SOURCE,
+                Transition::Full,
+            );
+            list.resolve_subresource(&resolved, &color);
+            list.transition_texture(
+                &color,
+                S::RESOLVE_SOURCE,
+                S::RENDER_TARGET,
+                Transition::Full,
+            );
+            list.transition_texture(&resolved, S::RESOLVE_DEST, S::COPY_SOURCE, Transition::Full);
+            resolved
+        };
+        list.copy_buffer_texture(
+            &result,
+            &surface,
+            BufferImageCopy {
+                offset: 0,
+                pitch: 256,
+                region: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 4,
+                    bottom: 4,
+                },
+                to_image: false,
+            },
+        );
+        let initial = if samples == 1 {
+            S::RENDER_TARGET
+        } else {
+            S::RESOLVE_DEST
+        };
+        list.transition_texture(&surface, S::COPY_SOURCE, initial, Transition::Full);
+        list.close().map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        for iteration in 0..=30 {
+            let reads = renderer.statistics().readbacks;
+            let kind = if iteration == 0 { "first" } else { "replay" };
+            super::modern_phase(phase, &format!("12 positions {samples}x {kind}"))?;
+            queue.execute_command_lists(&[&list]).map_err(js)?;
+            device.submit(renderer).map_err(js)?;
+            super::modern_phase(phase, "")?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("unexpected sample position readback"));
+            }
+            if iteration == 0 || iteration == 30 {
+                let data = result.readback(renderer, 0, 1024).await.map_err(js)?;
+                check_sample_pixel(&data, 0, [64, 0, 0, 255])?;
+                check_sample_pixel(&data, 256, [128, 0, 0, 255])?;
+                check_sample_pixel(&data, 512, [0, 255, 0, 255])?;
+                check_sample_pixel(&data, 768, [0, 0, 255, 255])?;
+            }
+        }
+    }
+    Ok(())
+}

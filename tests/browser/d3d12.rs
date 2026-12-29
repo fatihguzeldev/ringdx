@@ -1892,6 +1892,7 @@ pub(super) async fn measure_stages(
     verify!("12 sampler feedback", verify_sampler_feedback(renderer));
     verify!("12 ordered", verify_ordered(renderer, &device));
     verify!("12 positions", verify_sample_positions(renderer, &device));
+    measure_sample_position_costs(renderer, &device, phase).await?;
     verify!("12 depth pattern", verify_depth_positions(renderer));
     verify!("12 planes", verify_depth_planes(renderer));
     verify!("12 sparse", verify_tiles(renderer, &device));

@@ -12,6 +12,7 @@ include!("nonuniform.rs");
 include!("d3d12_handles.rs");
 include!("d3d12_inputs.rs");
 include!("d3d12_root_inputs.rs");
+include!("d3d12_draw_roots.rs");
 include!("d3d12_feedback.rs");
 include!("d3d12_pixel.rs");
 include!("d3d12_mesh.rs");
@@ -51,6 +52,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         .map_err(js)?;
     verify_indirect_inputs(renderer, &device, phase).await?;
     verify_indirect_roots(renderer, phase).await?;
+    verify_draw_roots(renderer).await?;
     verify_persistent_copy(renderer, &device, phase).await?;
     nonuniform(renderer, &device)
         .await

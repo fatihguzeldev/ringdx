@@ -16,6 +16,12 @@ struct Backend {
 }
 
 impl Renderer for Backend {
+    async fn prepare_images(
+        &mut self,
+        _: &[crate::graphics::Image],
+    ) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
     fn device_loss(&self) -> Option<DeviceLoss> {
         Some(self.loss.clone())
     }
@@ -1493,4 +1499,84 @@ fn keyed_wrappers_handoff_the_same_native_lease_without_implicit_keys() {
         wait.as_mut().poll(&mut cx),
         Poll::Ready(Err(dxgi::Error(0x80)))
     );
+}
+
+#[test]
+fn lost_checkout_cancels_the_return_without_advancing_the_back_buffer() {
+    fn ready<T>(f: impl Future<Output = T>) -> T {
+        use std::task::{Context, Poll, Waker};
+        match std::pin::pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("unexpected async swap chain"),
+        }
+    }
+    for reverse in [false, true] {
+        let mut gpu = Backend::default();
+        let native = explicit(&gpu);
+        let wrapper = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+        let queue = &wrapper.direct_queues().unwrap()[0];
+        let factory = native.dxgi_device().adapter().parent();
+        let mut chain = ready(factory.create_swap_chain_for_queue(
+            queue,
+            &mut gpu,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 4,
+                buffer_count: 2,
+                effect: dxgi::SwapEffect::FlipSequential,
+                format: PixelFormat::Abgr8888,
+                output: dxgi::Output::Headless,
+            },
+        ))
+        .unwrap();
+        let backing = native
+            .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+            .unwrap();
+        let texture = wrapper
+            .create_wrapped_texture(
+                &backing,
+                ResourceFlags::default(),
+                S::RENDER_TARGET,
+                S::COMMON,
+            )
+            .unwrap();
+        let checked = wrapper.unwrap_underlying_resource(&texture, queue).unwrap();
+        assert!(checked.same_object(&backing));
+        let gate = native.create_fence(0, 0).unwrap();
+        wrapper
+            .return_underlying_resource(&texture, &[(&gate, 1)])
+            .unwrap();
+        assert!(queue.has_pending_work());
+        let resize = dxgi::ResizeBuffers {
+            width: 6,
+            height: 4,
+            buffer_count: 2,
+            format: None,
+        };
+        drop(checked);
+        assert_eq!(
+            ready(chain.resize_buffers(&mut gpu, resize)),
+            Err(dxgi::Error::INVALID_CALL)
+        );
+        assert_eq!(
+            chain.get_buffer(0).unwrap().image().id(),
+            backing.interop_image().id()
+        );
+        if reverse {
+            drop(backing);
+            gpu.loss.report();
+            drop(texture)
+        } else {
+            drop(texture);
+            gpu.loss.report();
+            drop(backing)
+        }
+        assert_eq!(
+            ready(chain.resize_buffers(&mut gpu, resize)),
+            Err(dxgi::Error::DEVICE_REMOVED)
+        );
+        assert_eq!(gate.signal(1), Err(d3d12::Error::DEVICE_REMOVED));
+        assert!(matches!(wrapper.d3d12_device(), Err(Error::DEVICE_REMOVED)));
+        assert!(gpu.clears.is_empty());
+    }
 }

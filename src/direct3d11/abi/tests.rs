@@ -161,6 +161,7 @@ struct Guest {
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
+    core_handler: Option<Rc<dyn Fn()>>,
     eudc: crate::directwrite::FontCollection,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
@@ -185,6 +186,7 @@ impl Guest {
             guest_thread: 0,
             shader_cache: None,
             core_events: Default::default(),
+            core_handler: None,
             eudc: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
@@ -669,7 +671,13 @@ impl Host for Guest {
             return Err(POINTER);
         }
         let events = self.core_events.clone();
-        Ok(Rc::new(move || events.borrow_mut().push(kind)))
+        let handler = self.core_handler.clone();
+        Ok(Rc::new(move || {
+            events.borrow_mut().push(kind);
+            if let Some(handler) = &handler {
+                handler();
+            }
+        }))
     }
     fn publish(&mut self, writes: &[Write<'_>]) -> Result<()> {
         let size = memory::pointer_bytes(self);

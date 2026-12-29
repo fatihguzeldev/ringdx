@@ -387,3 +387,97 @@ fn dxcore_warm_property_queries_hold_scratch_capacity() {
         );
     }
 }
+
+#[path = "tests_adapter_cost.rs"]
+mod cost;
+
+#[test]
+fn retirement_during_a_budget_callback_cancels_already_queued_delivery() {
+    use ReturnValue::{HResult, NonContinuableException, Unsigned};
+    use std::process::Command;
+
+    // Exercise the fatal contract in a separate process. The transport here
+    // is the test Host, so no actual guest machine code runs in this test.
+    const CHILD: &str = "RINGDX_DXCORE_CALLBACK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("6 callback cases completed"), "{stdout}");
+        print!("{stdout}");
+        return;
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for retire_thread in [0, 1, 2] {
+            let registry = dxgi::AdapterRegistry::new(vec![entry(23)]).unwrap();
+            let native = registry.adapter_with_luid(23).unwrap();
+            let mut p = Process::new(registry.create_factory());
+            let mut h = Guest::new(width);
+            h.guest_thread = 1;
+            let f = create(&mut p, &mut h);
+            let iid = h.store(16, &Interface::DxCoreAdapter.iid());
+            let luid = h.store(48, &23u64.to_le_bytes());
+            let out = h.base + 64;
+            assert_eq!(method(&mut p, &mut h, 4, &[f, luid, iid, out]), HResult(0));
+            let a = memory::pointer(&h, out).unwrap();
+            let cookie = h.base + 512;
+            let callback = h.base + 600;
+            let parked = Rc::new(RefCell::<Option<(Process, Guest)>>::default());
+            let parked_weak = Rc::downgrade(&parked);
+            let signal = native.clone();
+            h.core_handler = Some(Rc::new(move || {
+                let cell = parked_weak.upgrade().unwrap();
+                let mut state = cell.borrow_mut();
+                let Some((p, h)) = state.as_mut() else {
+                    // Initial delivery is synchronous with registration.
+                    return;
+                };
+                assert_eq!(h.guest_thread, 1);
+                // This signal arrives before the first invocation returns.
+                signal.set_memory_budget(2048).unwrap();
+                if retire_thread == 0 {
+                    assert_eq!(
+                        method(p, h, 2, &[a]),
+                        NonContinuableException(Error::INVALID_CALL.0)
+                    );
+                    let (owned, mut guest) = state.take().unwrap();
+                    owned.retire(&mut guest);
+                } else {
+                    h.guest_thread = retire_thread;
+                    let id = u32::from_le_bytes(memory::read(h, cookie).unwrap());
+                    assert_eq!(method(p, h, 7, &[f, id.into()]), HResult(0));
+                    assert_eq!(
+                        method(p, h, 7, &[f, id.into()]),
+                        HResult(Error::INVALID_ARGUMENT.0)
+                    );
+                    h.guest_thread = 1;
+                }
+            }));
+            assert_eq!(
+                method(&mut p, &mut h, 6, &[f, a, 2, callback, 99, cookie]),
+                HResult(0)
+            );
+            let id = u32::from_le_bytes(memory::read(&h, cookie).unwrap());
+            assert_ne!(id, 0);
+            assert_eq!(*h.core_events.borrow(), [id, 2]);
+            let events = h.core_events.clone();
+            parked.replace(Some((p, h)));
+            native.set_memory_budget(1024).unwrap();
+            native.set_memory_budget(4096).unwrap();
+            assert_eq!(*events.borrow(), [id, 2, 2]);
+            if retire_thread != 0 {
+                let (mut p, mut h) = parked.take().unwrap();
+                assert!(p.core_notifications.is_empty());
+                assert_eq!(method(&mut p, &mut h, 2, &[a]), Unsigned(0));
+            } else {
+                assert!(parked.borrow().is_none());
+            }
+        }
+    }
+    println!("6 callback cases completed");
+}

@@ -506,9 +506,8 @@ async function run() {
       submit: (p) => p.submit(),
       counterNames: counterKeys,
     };
-    const pipelines = candidate.cached_pipelines();
     const { rows, stats } = await pairedFrames(pair);
-    stats.pipelineCacheDelta = candidate.cached_pipelines() - pipelines;
+    stats.pipelineCacheDelta = stats.cachedPipelinesAfter - stats.cachedPipelinesBefore;
     if (stats.pipelineCacheDelta !== 0) throw Error(name + " rebuilt a warm pipeline");
     // Each single-triangle draw streams three 18-float vertices and three u32 indices.
     const reuseBytes = (calls - (mutation?.changedDraws ?? 0)) * samples * 3 * (72 + 4);
@@ -549,6 +548,25 @@ async function run() {
       for (const p of paths) p.set_strided_colors(edit.step, edit.end, false);
     }
   }
+  const retained = [];
+  if (params.get("profile") === "heavy") {
+    const fields = ["series", "cpuMs", "throughQueueDoneMs", "visited", "transformed",
+      "packets", "triangles", "preparedBytes", "reused", "geometryUploadBytes",
+      "textureUploadBytes", "draws", "patchStagedBytes"];
+    for (const size of [1000, 10000, 50000, 100000]) {
+      const raw = await candidate.retained_metrics(size, () => performance.now());
+      const rows = [];
+      for (let i = 0; i < raw.length; i += fields.length)
+        rows.push(Array.from(raw.subarray(i, i + fields.length)));
+      if (size === 50000) {
+        const updates = rows.filter((r) => r[0] === 2);
+        if (updates.length !== 1000 ||
+            updates.some((row, i) => row[6] !== 50000 - (i % 2) || row[9] > 128 * 1024))
+          throw Error("progressive mesh did not limit uploads to changed blocks");
+      }
+      retained.push({ size, fields, rows });
+    }
+  }
   if (baseline.errors.length) throw Error(baseline.errors.join("\n"));
   const { vendor, architecture, device, description } = adapter.info;
   return {
@@ -562,6 +580,7 @@ async function run() {
     samples,
     timingFields,
     gpuTiming: "sumOfRenderPassDurationsMs",
+    retained,
     scenarios,
   };
 }

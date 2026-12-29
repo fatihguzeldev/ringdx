@@ -500,3 +500,7 @@ impl VolumeWorkload {
         Ok(())
     }
 }
+
+mod retained_metrics {
+    include!("retained_metrics.rs");
+}

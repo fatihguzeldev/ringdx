@@ -459,13 +459,29 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
             ],
             None,
         );
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        #[derive(Default)]
+        struct Wakes(AtomicU32);
+        impl std::task::Wake for Wakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let wakes = Arc::new(Wakes::default());
+        let waker = std::task::Waker::from(wakes.clone());
+        let mut context = std::task::Context::from_waker(&waker);
         for dest in destinations {
+            let live = process.entries.len();
+            wakes.0.store(0, Ordering::Relaxed);
             let mut old =
                 std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
             assert!(old.as_mut().poll(&mut context).is_pending());
             desktop.sequence.set(1);
             desktop.available.take().complete();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
             let reply = ready(old);
             host.recycled = Some(dest);
             host.memory[160..216].fill(0xa7);
@@ -474,14 +490,21 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
                 ReturnValue::HResult(POINTER.0)
             );
             assert_eq!(&host.memory[160..216], &[0xa7; 56]);
+            assert_eq!(process.entries.len(), live);
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
             host.recycled = None;
             desktop.sequence.set(0);
         }
         let mut parked =
             std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
-        host.guest_thread += 1;
-        host.memory.resize(4096, 0);
         assert!(parked.as_mut().poll(&mut context).is_pending());
+        // Move the session to a fresh host slot, keeping its logical caller.
+        // Allocate before releasing the old memory to force a different base.
+        let mut worker = Box::new(host);
+        let mut memory = vec![0; 4096];
+        memory[..worker.memory.len()].copy_from_slice(&worker.memory);
+        worker.memory = memory;
+        let mut host = *worker;
         ready(process.invoke(&mut host, &mut backend, duplication, 7, &[description])).unwrap();
         assert_eq!(
             u32::from_le_bytes(host.memory[128..132].try_into().unwrap()),

@@ -752,6 +752,36 @@ fn flip_partial_uses_the_last_accepted_image_then_scrolls_and_overwrites_dirty_p
         [1, 1, 99, 3, 88, 5, 6, 7]
     );
     assert_ne!(buffer.storage_id(), current);
+    // Skip displaying the next accepted frame. It must still be the base
+    // for the following dirty update even after the three slots wrap.
+    for (x, value) in [(1, 31u8), (3, 47)] {
+        let mut changed = [0; 8];
+        changed[x] = value;
+        input(changed);
+        let dirty = [Rect {
+            left: x as u32,
+            top: 0,
+            right: x as u32 + 1,
+            bottom: 1,
+        }];
+        ready(chain.present1(
+            &mut renderer,
+            0,
+            0,
+            PresentParameters {
+                dirty: &dirty,
+                scroll: None,
+            },
+        ))
+        .unwrap();
+    }
+    let last = chain.offscreen_frame().unwrap().unwrap();
+    assert_eq!(last.serial(), 4);
+    last.copy_to(&mut renderer, &observed).unwrap();
+    assert_eq!(
+        observed.try_read(pixels).unwrap(),
+        [1, 31, 99, 47, 88, 5, 6, 7]
+    );
 }
 
 #[test]

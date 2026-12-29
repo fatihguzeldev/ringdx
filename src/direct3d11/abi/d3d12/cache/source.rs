@@ -1,11 +1,11 @@
-//! Cache version 1. Serialize effective state in little-endian order. The
+//! Cache version 2. Serialize effective state in little-endian order. The
 //! enum tags are part of this version; bump it if their numbering changes.
 //! Never persist ABI pointers, uninitialized padding or guest object IDs.
 use super::*;
 use crate::graphics::modern::{VertexFormat, dxgi_format, vertex_format_for_dxgi};
 use crate::shaders::dxbc;
 
-pub(super) const MAGIC: &[u8; 8] = b"RDXPSO\0\x01";
+pub(super) const MAGIC: &[u8; 8] = b"RDXPSO\0\x02";
 pub(super) const ADAPTER_NOT_FOUND: Error = Error(0x887e0001);
 pub(super) const VERSION_MISMATCH: Error = Error(0x887e0002);
 
@@ -136,6 +136,7 @@ impl Source<'_> {
         key.0
             .extend(device.dxgi_device().adapter().desc().luid.to_le_bytes());
         key.0.extend(backend);
+        key.0.extend(device.sdk().to_le_bytes());
         root.cache_layout(&mut key.0);
         match self {
             Self::Compute(code) => {
@@ -236,14 +237,14 @@ pub(super) fn validate_blob(
         return Ok(());
     }
     let p = memory::at_pointer(h, cached, 0);
-    if len < 32 || memory::read::<8>(h, p)? != *MAGIC {
+    if len < 36 || memory::read::<8>(h, p)? != *MAGIC {
         return Err(VERSION_MISMATCH);
     }
-    let header = memory::read::<32>(h, p)?;
+    let header = memory::read::<36>(h, p)?;
     if header[8..16] != record.bytes[8..16] {
         return Err(ADAPTER_NOT_FOUND);
     }
-    if header[16..] != record.bytes[16..32] {
+    if header[16..] != record.bytes[16..36] {
         return Err(VERSION_MISMATCH);
     }
     if len != record.bytes.len() as u64

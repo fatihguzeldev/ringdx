@@ -407,6 +407,7 @@ fn cached_blob_rechecks_source_and_backend_before_publication() {
             (7, Error(0x887e0002)),
             (8, Error(0x887e0001)),
             (16, Error(0x887e0002)),
+            (32, Error(0x887e0002)), // creating SDK
             (len - 1, Error::INVALID_ARGUMENT),
         ] {
             let index = (ptr - h.base + offset) as usize;

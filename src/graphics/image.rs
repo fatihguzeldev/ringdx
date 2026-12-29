@@ -497,6 +497,25 @@ impl Image {
         }
     }
 
+    pub(crate) fn bind_managed_observer(
+        &self,
+        listener: &std::sync::Arc<impl super::ManagedObserver + 'static>,
+    ) {
+        if let Some(ImageBudget::Managed { observer, .. }) = &self.0.budget {
+            let listener = std::sync::Arc::downgrade(listener);
+            let _ = observer.set(listener);
+        }
+    }
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn record_upload(&self, bytes: u64) {
+        if bytes != 0
+            && let Some(ImageBudget::Managed { observer, .. }) = &self.0.budget
+            && let Some(listener) = observer.get().and_then(std::sync::Weak::upgrade)
+        {
+            listener.uploaded(bytes);
+        }
+    }
+
     /// Select only enough clean, idle physical images to cover this upload.
     /// If no complete set exists, preserve the working set.
     #[cfg(any(test, target_arch = "wasm32"))]

@@ -313,13 +313,29 @@ impl Device {
             }
             _ => return Err(Direct3dError::INVALID_PARAMETERS),
         }
+        let stats = self.target.texture_stats();
+        let faces = copies.len() as u32;
         PendingTransfers::run(
             &self.suspended_load,
             copies,
             Load::same_request,
             Load::check_access,
             |copy| copy.issue(r),
-        )
+        )?;
+        if let Some(stats) = stats {
+            let texels = layout.iter().fold(0u32, |sum, level| {
+                let r = level.rect;
+                sum.wrapping_add((r.right - r.left).wrapping_mul(r.bottom - r.top))
+            });
+            let bytes = texels
+                .wrapping_mul(faces)
+                .wrapping_mul(src.descriptor().format.bytes_per_pixel());
+            stats.record(|a| {
+                a.loads = a.loads.wrapping_add(1);
+                a.loaded_bytes = a.loaded_bytes.wrapping_add(bytes);
+            });
+        }
+        Ok(())
     }
     fn check_load_texture(&self, texture: &Surface) -> Result<()> {
         if !self.target.same_device(texture) {
@@ -361,7 +377,13 @@ impl Device {
                 }
             },
             |(_, img)| r.preload(img).map_err(Into::into),
-        )
+        )?;
+        if texture.descriptor().managed
+            && let Some(stats) = self.target.texture_stats()
+        {
+            stats.record(|a| a.preloads = a.preloads.wrapping_add(1));
+        }
+        Ok(())
     }
     pub fn evict_managed_textures(&self, r: &mut impl Renderer) -> Result<()> {
         self.at_least(Version::V3)?;

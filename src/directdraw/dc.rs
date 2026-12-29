@@ -35,7 +35,8 @@ impl Surface {
             return Err(Error::NoPalette);
         }
         let image = self.backing_image()?.id();
-        let lock = self.lock(None, Access::ReadWrite)?;
+        let lock = self.map_pixels(None, Access::ReadWrite)?;
+        self.record_texture_call(|a| a.dcs = a.dcs.wrapping_add(1));
         let tag = next_id();
         owner.inner.dcs.borrow_mut().insert(
             handle,

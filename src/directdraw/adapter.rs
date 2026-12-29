@@ -51,6 +51,7 @@ pub struct EnumeratedAdapter<T> {
 /// selected adapter's modes, exclusive ownership and video-memory pool.
 #[derive(Clone)]
 pub struct DisplaySession {
+    pub(super) debug7: bool,
     adapters: Rc<RefCell<Vec<Rc<Adapter>>>>,
     fullscreen: super::fullscreen::Fullscreen,
 }
@@ -181,6 +182,7 @@ impl DisplaySession {
     ) -> Result<Self, Error> {
         Ok(Self {
             fullscreen: Default::default(),
+            debug7: false,
             adapters: Rc::new(RefCell::new(vec![Rc::new(Adapter::new(
                 PRIMARY_GUID,
                 1,
@@ -219,6 +221,12 @@ impl DisplaySession {
         adapters.push(Rc::new(adapter));
         Ok(())
     }
+    /// Select the DirectX 7 debug runtime for subsequently created DX7
+    /// factories. Retail is the default, independent of Rust build flags.
+    pub fn with_debug_runtime7(mut self) -> Self {
+        self.debug7 = true;
+        self
+    }
     fn open(
         &self,
         selector: AdapterSelector,
@@ -228,7 +236,12 @@ impl DisplaySession {
         if outer != 0 {
             return Err(Error::NoAggregation);
         }
-        Ok(DirectDraw::on_adapter(version, self.select(selector)?))
+        Ok(DirectDraw::on_adapter_with_id(
+            version,
+            self.select(selector)?,
+            super::next_id(),
+            self.debug7,
+        ))
     }
     pub(super) fn select(&self, selector: AdapterSelector) -> Result<Rc<Adapter>, Error> {
         let adapters = self.adapters.borrow();

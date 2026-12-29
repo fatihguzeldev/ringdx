@@ -5,6 +5,7 @@ pub use activation::{
     IID_IUNKNOWN,
 };
 mod clip_region;
+mod texture_stats;
 mod timeline;
 pub use timeline::{FlipAttempt, Presentation};
 mod caps;
@@ -181,6 +182,7 @@ pub struct DirectDraw {
 struct Factory {
     id: u64,
     d3d7: bool,
+    texture_stats: Option<texture_stats::TextureStats>,
     surfaces: RefCell<Vec<Weak<surface::Record>>>,
     cooperative: Cell<Option<CooperativeLevel>>,
     active: Cell<bool>,
@@ -214,12 +216,18 @@ impl DirectDraw {
         ))
     }
     fn on_adapter(version: Version, adapter: Rc<adapter::Adapter>) -> Self {
-        Self::on_adapter_with_id(version, adapter, next_id())
+        Self::on_adapter_with_id(version, adapter, next_id(), false)
     }
-    fn on_adapter_with_id(version: Version, adapter: Rc<adapter::Adapter>, id: u64) -> Self {
+    fn on_adapter_with_id(
+        version: Version,
+        adapter: Rc<adapter::Adapter>,
+        id: u64,
+        debug7: bool,
+    ) -> Self {
         let inner = Rc::new(Factory {
             id,
             d3d7: version == Version::V7,
+            texture_stats: (debug7 && version == Version::V7).then(Default::default),
             surfaces: RefCell::default(),
             cooperative: Cell::new(None),
             active: Cell::new(true),

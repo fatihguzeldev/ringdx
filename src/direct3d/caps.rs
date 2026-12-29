@@ -209,7 +209,8 @@ impl Version {
     }
 }
 impl Device {
-    /// Retail DirectX 7 returns S_FALSE without writing performance counters.
+    /// DX7 debug runtimes return D3D_OK (true) and the requested structure.
+    /// Retail returns S_FALSE (false) without writing performance counters.
     pub fn get_info(&self, id: u32, output: &mut [u8]) -> Result<bool> {
         self.at_least(Version::V7)?;
         let minimum = match id {
@@ -220,7 +221,20 @@ impl Device {
         if output.len() < minimum {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        Ok(false)
+        let Some(stats) = self.target.texture_stats() else {
+            return Ok(false);
+        };
+        if self.scene {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        // There is no separate driver texture manager. IDs 1 and 2
+        // consequently return the same Direct3D-managed texture data.
+        if id == 3 {
+            put(output, 0, &stats.texturing());
+        } else {
+            put(output, 0, &stats.manager());
+        }
+        Ok(true)
     }
 }
 

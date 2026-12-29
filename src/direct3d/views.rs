@@ -184,6 +184,9 @@ impl DeviceView<'_, Immediate3> {
     }
 }
 impl DeviceView<'_, Immediate7> {
+    pub fn get_info(&self, id: u32, output: &mut [u8]) -> Result<bool> {
+        self.device.get_info(id, output)
+    }
     pub fn render_target(&self) -> Surface {
         self.device.target.query_interface(directdraw::Version::V7)
     }

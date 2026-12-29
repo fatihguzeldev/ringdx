@@ -20,6 +20,11 @@ pub struct Lock {
 }
 impl Surface {
     pub fn lock(&self, rect: Option<Rect>, access: Access) -> Result<Lock, Error> {
+        let lock = self.map_pixels(rect, access)?;
+        self.record_texture_call(|a| a.locks = a.locks.wrapping_add(1));
+        Ok(lock)
+    }
+    pub(super) fn map_pixels(&self, rect: Option<Rect>, access: Access) -> Result<Lock, Error> {
         self.check_flip_access()?;
         let requested = rect;
         let image = self.backing_image()?;

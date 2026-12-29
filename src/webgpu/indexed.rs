@@ -207,6 +207,7 @@ impl Cache {
             })
             .map_err(|_| RenderError::WouldBlock)?;
         input.revision = image.revision();
+        image.record_upload(uploaded);
         image.uploaded();
         Ok(uploaded)
     }

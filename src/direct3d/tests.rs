@@ -1,4 +1,5 @@
 mod immediate_contracts;
+mod info;
 mod texture_load;
 use super::*;
 use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};

@@ -648,6 +648,7 @@ impl Renderer {
             })?
         };
         self.stats.texture_bytes_uploaded += bytes;
+        img.record_upload(bytes);
         img.uploaded();
         let record = Rc::new(Resident {
             unused: Default::default(),

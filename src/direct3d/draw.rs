@@ -588,6 +588,15 @@ impl Device {
         Ok(())
     }
     fn record_packet(&mut self, p: &Packet) {
+        if p.count != 0 && self.version == Version::V7 && self.target.texture_stats().is_some() {
+            for (stage, bound) in p.stages.iter().zip(&self.state.textures) {
+                if stage.first.is_some()
+                    && let Some(texture) = bound
+                {
+                    texture.record_texture_use();
+                }
+            }
+        }
         if let Some(clip) = p.clip {
             self.clip = clip;
         }

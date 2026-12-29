@@ -136,7 +136,12 @@ impl ClassInstance {
         if object.get().is_some() {
             return Err(Error::AlreadyInitialized);
         }
-        let dd = DirectDraw::on_adapter_with_id(*creation, session.select(selector)?, self.id());
+        let dd = DirectDraw::on_adapter_with_id(
+            *creation,
+            session.select(selector)?,
+            self.id(),
+            session.debug7,
+        );
         object.set(dd).map_err(|_| Error::AlreadyInitialized)
     }
     pub fn initialize_clipper(&self, owner: Option<&DirectDraw>, flags: u32) -> Result<(), Error> {

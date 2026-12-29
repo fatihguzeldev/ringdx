@@ -150,7 +150,8 @@ enum Attachment {
 }
 pub(super) struct Record {
     id: u64,
-    creator: DirectDraw,
+    pub(super) creator: DirectDraw,
+    pub(super) texture: std::cell::OnceCell<std::sync::Arc<super::texture_stats::Texture>>,
     desc: Cell<SurfaceDesc>,
     creation_mode: super::DisplayMode,
     pub(super) mapped_address: Cell<Option<u64>>,
@@ -244,6 +245,7 @@ impl Surface {
             inner: Rc::new(Record {
                 id: next_id(),
                 creator: dd.clone(),
+                texture: Default::default(),
                 desc: Cell::new(desc),
                 mapped_address: Cell::new(None),
                 creation_mode: dd.display_mode(),
@@ -368,6 +370,31 @@ impl Surface {
                 let _ = member.management.set(management.clone());
             }
         }
+        if desc.role == Role::Texture
+            && let Some(stats) = &dd.inner.texture_stats
+        {
+            let members = || created.iter().filter_map(Weak::upgrade);
+            let root = members().next().unwrap();
+            let bytes = if desc.managed {
+                members()
+                    .map(|member| {
+                        let d = member.desc.get();
+                        u64::from(d.checked_pitch().unwrap()) * u64::from(d.height)
+                    })
+                    .sum()
+            } else {
+                0
+            };
+            let texture = stats.create(root.id, bytes, !desc.system_memory && !desc.managed);
+            for member in members() {
+                if desc.managed
+                    && let Some(image) = member.storage.borrow().image.borrow().as_ref()
+                {
+                    image.bind_managed_observer(&texture);
+                }
+                let _ = member.texture.set(texture.clone());
+            }
+        }
         dd.inner.surfaces.borrow_mut().extend(created);
     }
     fn create_mips(
@@ -414,6 +441,9 @@ impl Surface {
             source.inner.storage.borrow().clone(),
             Attachment::Root,
         )?;
+        if let Some(texture) = source.inner.texture.get() {
+            let _ = surface.inner.texture.set(texture.clone());
+        }
         if let Some(management) = source.inner.management.get() {
             let _ = surface.inner.management.set(management.clone());
         }
@@ -710,6 +740,9 @@ impl Surface {
         for (s, image) in replacements {
             if let Some(management) = s.inner.management.get() {
                 image.bind_managed_priority(management.priority.clone());
+                if let Some(texture) = s.inner.texture.get() {
+                    image.bind_managed_observer(texture);
+                }
             }
             s.inner.original_gdi.set(image.id());
             *s.inner.storage.borrow().image.borrow_mut() = Some(image);
@@ -883,6 +916,10 @@ impl Surface {
     }
     pub fn set_priority(&self, priority: u32) -> Result<(), Error> {
         self.priority_state()?.priority.set(priority);
+        if let Some(texture) = self.inner.texture.get() {
+            texture.priority.store(priority, Ordering::Relaxed);
+            self.record_texture_call(|a| a.priorities = a.priorities.wrapping_add(1));
+        }
         Ok(())
     }
     pub fn priority(&self) -> Result<u32, Error> {
@@ -905,6 +942,7 @@ impl Surface {
     pub fn set_lod(&self, lod: u32) -> Result<(), Error> {
         let m = self.lod_state()?;
         m.lod.set(lod.min(m.levels - 1));
+        self.record_texture_call(|a| a.lods = a.lods.wrapping_add(1));
         Ok(())
     }
     pub fn lod(&self) -> Result<u32, Error> {

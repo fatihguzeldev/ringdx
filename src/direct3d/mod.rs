@@ -407,6 +407,11 @@ impl Device {
             return Err(Direct3dError::IN_BEGIN);
         }
         self.strided.end_scene();
+        if self.version == Version::V7
+            && let Some(stats) = self.target.texture_stats()
+        {
+            stats.end_scene();
+        }
         self.scene = false;
         Ok(())
     }
@@ -569,6 +574,11 @@ impl Device {
             self.check_texture(t)?;
         }
         self.write(Key::Texture(n)).textures[n] = t.cloned();
+        if self.version == Version::V7
+            && let Some(stats) = self.target.texture_stats()
+        {
+            stats.record(|a| a.sets = a.sets.wrapping_add(1));
+        }
         self.prune_color_keys();
         Ok(())
     }

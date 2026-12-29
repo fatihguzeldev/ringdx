@@ -23,14 +23,27 @@ struct Pool {
 #[derive(Clone, Debug)]
 pub struct VideoReservation(Arc<Charge>);
 
+/// Optional instrumentation on managed video memory. One shared charge
+/// accounts for all queued uses of the same physical image.
+pub(crate) trait ManagedObserver: Send + Sync + std::fmt::Debug {
+    fn reserve(&self, bytes: u64);
+    fn release(&self, bytes: u64);
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn uploaded(&self, bytes: u64);
+}
+
 #[derive(Debug)]
 pub(super) struct Charge {
+    observer: Option<Weak<dyn ManagedObserver>>,
     pool: VideoMemory,
     bytes: u64,
 }
 impl Drop for Charge {
     fn drop(&mut self) {
         self.pool.0.used.fetch_sub(self.bytes, Ordering::Relaxed);
+        if let Some(observer) = self.observer.as_ref().and_then(Weak::upgrade) {
+            observer.release(self.bytes);
+        }
     }
 }
 impl VideoMemory {
@@ -47,13 +60,24 @@ impl VideoMemory {
         )
     }
     pub(crate) fn reserve(&self, bytes: u64) -> Result<VideoReservation, ImageError> {
+        self.reserve_tracked(bytes, None)
+    }
+    fn reserve_tracked(
+        &self,
+        bytes: u64,
+        observer: Option<&Weak<dyn ManagedObserver>>,
+    ) -> Result<VideoReservation, ImageError> {
         self.0
             .used
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(bytes).filter(|v| *v <= self.0.total)
             })
             .map_err(|_| ImageError::OutOfMemory)?;
+        if let Some(listener) = observer.and_then(Weak::upgrade) {
+            listener.reserve(bytes);
+        }
         Ok(VideoReservation(Arc::new(Charge {
+            observer: observer.cloned(),
             pool: self.clone(),
             bytes,
         })))
@@ -66,6 +90,7 @@ pub(super) enum ImageBudget {
         pool: VideoMemory,
         bytes: u64,
         resident: RefCell<Weak<Charge>>,
+        observer: std::cell::OnceCell<Weak<dyn ManagedObserver>>,
         priority: std::cell::OnceCell<std::rc::Rc<std::cell::Cell<u32>>>,
     },
 }
@@ -76,6 +101,7 @@ impl ImageBudget {
                 pool: pool.clone(),
                 bytes,
                 resident: RefCell::default(),
+                observer: Default::default(),
                 priority: Default::default(),
             })
         } else {
@@ -102,6 +128,7 @@ impl ImageBudget {
             bytes,
             resident,
             priority,
+            ..
         } = candidate
         else {
             return None;
@@ -119,12 +146,13 @@ impl ImageBudget {
                 pool,
                 bytes,
                 resident,
+                observer,
                 ..
             } => {
                 if let Some(charge) = resident.borrow().upgrade() {
                     return Ok(VideoReservation(charge));
                 }
-                let r = pool.reserve(*bytes)?;
+                let r = pool.reserve_tracked(*bytes, observer.get())?;
                 *resident.borrow_mut() = Arc::downgrade(&r.0);
                 Ok(r)
             }

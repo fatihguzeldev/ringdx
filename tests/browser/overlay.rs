@@ -185,7 +185,29 @@ impl Probe {
         }
         drop(old);
         drop(retained);
+        let source = d3.texture_from_back_buffer(chain.get_buffer(0).map_err(js)?).map_err(js)?;
+        let external = d3.create_render_target_view(&source).map_err(js)?;
+        drop(source);
+        let mut deferred = d3.create_deferred_context().map_err(js)?;
+        deferred.clear_render_target_view(&external, [0.; 4]).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        drop(deferred);
+        drop(external);
+        if !matches!(chain.resize_buffers(renderer, resize).await, Err(dxgi::Error::INVALID_CALL))
+            || chain.generation() != generation || chain.desc().width != 64 || chain.desc().height != 32
+        {
+            return Err(js("unexecuted D3D11 list lost the composed surface"));
+        }
+        let old = device.from_surface(chain.get_buffer(0).map_err(js)?, d2::AlphaMode::Premultiplied, [96.; 2]).map_err(js)?;
+        if old.read_pixels(renderer).await.map_err(js)? != pixels {
+            return Err(js("unexecuted D3D11 clear changed the composed glyphs"));
+        }
+        drop(old);
+        drop(commands);
         chain.resize_buffers(renderer, resize).await.map_err(js)?;
+        if chain.get_buffer(0).map_err(js)?.extent() != [80, 40] {
+            return Err(js("new overlay buffer kept its old extent"));
+        }
         if chain.generation()!=generation+1 {return Err(js("last release did not advance the generation"));}
 
         // A recorded BlendImage uses the original rectangle, target offset

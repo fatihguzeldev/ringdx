@@ -93,7 +93,10 @@ impl ImageMapping {
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
         image.publish_caller(rect, &self.bytes[offset..])?;
-        if rect == image.bounds() {
+        // A whole-image lease owns a complete shadow, even when the caller
+        // reports only part of it dirty. The previous storage may be absent
+        // after a GPU write followed by a discard lock.
+        if self.rect == image.bounds() {
             *dst = std::mem::take(&mut self.bytes);
         } else {
             let pitch = image.pitch() as usize;

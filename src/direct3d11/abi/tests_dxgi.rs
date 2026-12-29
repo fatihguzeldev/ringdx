@@ -24,6 +24,17 @@ impl DxgiDc for TestDc {
     }
 
     fn close(self: Box<Self>, data: &mut [u8]) -> Result<Option<Rect>> {
+        if data.len() == 1024 * 4096 {
+            for row in data.chunks_exact_mut(4096).skip(3).take(16) {
+                row[8..72].fill(42);
+            }
+            return Ok(Some(Rect {
+                left: 2,
+                top: 3,
+                right: 18,
+                bottom: 19,
+            }));
+        }
         data[4..8].fill(42);
         Ok(Some(Rect {
             left: 1,
@@ -168,14 +179,81 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
         ready(process.invoke(&mut host, &mut backend, surface, 11, &[1, dc_out])).unwrap();
         ready(process.invoke(&mut host, &mut backend, surface, 12, &[0])).unwrap();
         assert_eq!(closed.get(), 2);
-        assert_eq!(
-            native.image().try_read(|v| v.to_vec()).unwrap(),
-            [0; 4]
-                .into_iter()
-                .chain([42; 4])
-                .chain([0; 8])
-                .collect::<Vec<_>>()
-        );
+        native
+            .image()
+            .try_read(|p| assert_eq!(&p[4..8], &[42; 4]))
+            .unwrap();
+
+        store_words(&mut host, 96, [1024, 1024]);
+        ready(process.invoke(&mut host, &mut backend, device, 5, &[desc, 0, texture_out])).unwrap();
+        let texture = address(&host, 24);
+        let Object::Texture2D(native) = process.get(&host, texture, Interface::Texture2D).unwrap()
+        else {
+            unreachable!()
+        };
+        ready(process.invoke(&mut host, &mut backend, texture, 0, &[iid, surface_out])).unwrap();
+        let surface = address(&host, 32);
+        let image = native.image();
+        image.replace_bytes(&vec![7; 4096 * 1024]).unwrap();
+        image.uploaded();
+        let hint = store_words(&mut host, 196, [1, 2, 4, 6]);
+        for (step, discard, dirty, expected) in [
+            (
+                3,
+                0,
+                0,
+                Rect {
+                    left: 2,
+                    top: 3,
+                    right: 18,
+                    bottom: 19,
+                },
+            ),
+            (
+                4,
+                1,
+                0,
+                Rect {
+                    left: 2,
+                    top: 3,
+                    right: 18,
+                    bottom: 19,
+                },
+            ),
+            (
+                5,
+                1,
+                hint,
+                Rect {
+                    left: 1,
+                    top: 2,
+                    right: 18,
+                    bottom: 19,
+                },
+            ),
+        ] {
+            let previous = if discard == 1 {
+                image.mark_gpu_write()
+            } else {
+                image.revision()
+            };
+            ready(process.invoke(&mut host, &mut backend, surface, 11, &[discard, dc_out]))
+                .unwrap();
+            ready(process.invoke(&mut host, &mut backend, surface, 12, &[dirty])).unwrap();
+            assert_eq!(closed.get(), step);
+            assert_eq!(image.changed_region(Some(previous)), expected);
+            image
+                .try_read(|p| {
+                    for row in p.chunks_exact(4096).skip(3).take(16) {
+                        assert_eq!(&row[8..72], &[42; 64]);
+                        if discard == 0 {
+                            assert_eq!(row[72], 7);
+                        }
+                    }
+                })
+                .unwrap();
+            image.uploaded();
+        }
     }
 }
 

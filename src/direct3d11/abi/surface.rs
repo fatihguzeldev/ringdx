@@ -12,7 +12,6 @@ pub(super) struct DcLease {
     dc: Box<dyn super::DxgiDc>,
     mapping: ImageMapping,
     full: Rect,
-    discarded: bool,
 }
 
 pub(super) fn has_surface(texture: &Texture2D) -> bool {
@@ -321,15 +320,8 @@ impl Process {
         device.dxgi_device().check_live()?;
         memory::span(host, dc.handle(), 1)?;
         memory::bytes(host, output, &dc.handle().to_le_bytes()[..pointer])?;
-        self.dxgi_dcs.insert(
-            resource,
-            DcLease {
-                dc,
-                mapping,
-                full,
-                discarded: discard,
-            },
-        );
+        self.dxgi_dcs
+            .insert(resource, DcLease { dc, mapping, full });
         Ok(0)
     }
 
@@ -345,14 +337,10 @@ impl Process {
             damage(memory::read(host, dirty)?, full)?
         };
         let DcLease {
-            dc,
-            mut mapping,
-            discarded,
-            ..
+            dc, mut mapping, ..
         } = self.dxgi_dcs.remove(&resource).unwrap();
         let tracked = dc.close(mapping.bytes_mut())?;
         let rect = match tracked {
-            _ if discarded => Some(full),
             None => Some(full),
             Some(rect) => {
                 let tracked = intersect(rect, full)?;

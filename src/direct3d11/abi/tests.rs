@@ -651,9 +651,10 @@ impl Host for Guest {
         format: crate::graphics::PixelFormat,
         discard: bool,
     ) -> Result<Box<dyn DxgiDc>> {
+        assert!(matches!(extent, [2, 2] | [1024, 1024]));
         assert_eq!(
-            (extent, pitch, format),
-            ([2, 2], 8, crate::graphics::PixelFormat::Argb8888)
+            (pitch, format),
+            (extent[0] * 4, crate::graphics::PixelFormat::Argb8888)
         );
         assert!(
             pixels

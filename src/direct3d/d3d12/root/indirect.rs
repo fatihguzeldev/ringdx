@@ -4,7 +4,7 @@ use super::super::{
     IndirectOperation, commands::Command, draw::Binding, state::ResourceState as S,
 };
 use super::*;
-use crate::graphics::modern::BufferMemory;
+use crate::graphics::{CountedIndirect, modern::BufferMemory};
 use crate::shaders::dxbc::dispatch_roots::{Argument, Layout as Stream};
 
 struct Field {
@@ -113,8 +113,7 @@ impl State {
             .is_some();
         let stream = (max > 1 || max == 1 && multiple_writes) && op == IndirectOperation::Dispatch;
         let draw_fields = if matches!(op, IndirectOperation::Draw | IndirectOperation::DrawIndexed)
-            && max > 1
-            && (counted || !layout.ia.is_empty())
+            && (max > 1 && (counted || !layout.ia.is_empty()) || max > 0 && multiple_writes)
         {
             let mut fields = Vec::new();
             for f in &layout.fields {
@@ -122,15 +121,28 @@ impl State {
                     if pipeline.root.regions[input.region].index != f.index {
                         continue;
                     }
-                    let slot = match input.stage {
-                        Destination::Shader(Stage::Vertex) => input.slot,
-                        Destination::Shader(Stage::Pixel) => 14 + input.slot,
-                        _ => return Err(Error::UNSUPPORTED),
+                    let Destination::Shader(stage) = input.stage else {
+                        unreachable!()
                     };
-                    let count = match f.kind {
-                        Kind::Constants(count) => count,
-                        Kind::Cbv => 0,
-                        _ => return Err(Error::UNSUPPORTED),
+                    let (slot, count) = match f.kind {
+                        Kind::Srv => (CountedIndirect::srv_root(stage, input.slot), 0),
+                        Kind::Uav => (CountedIndirect::uav_root(input.slot), 0),
+                        Kind::Cbv | Kind::Constants(_) => {
+                            let slot = match stage {
+                                Stage::Vertex => input.slot,
+                                Stage::Pixel => 14 + input.slot,
+                                _ => return Err(Error::UNSUPPORTED),
+                            };
+                            (
+                                slot,
+                                if let Kind::Constants(n) = f.kind {
+                                    n
+                                } else {
+                                    0
+                                },
+                            )
+                        }
+                        Kind::Table(_) => unreachable!(),
                     };
                     fields.push([slot, f.offset / 4, f.first, count]);
                 }
@@ -234,7 +246,8 @@ impl Pending {
                 ),
                 Kind::Srv | Kind::Uav => {
                     let writable = f.kind == Kind::Uav;
-                    let memory = if self.stream && writable {
+                    let packed = self.stream || self.draw_fields.is_some();
+                    let memory = if packed && writable {
                         if shared_writes.is_none() {
                             let bytes = live
                                 .iter()
@@ -248,17 +261,13 @@ impl Pending {
                     } else {
                         let mut size = required;
                         for b in live.iter().filter(|b| !writable || b.allows_uav()) {
-                            size = if self.stream {
+                            size = if packed {
                                 size.checked_add(b.size() & !3).ok_or(Error::UNSUPPORTED)?
                             } else {
                                 size.max(b.size())
                             };
                         }
-                        BufferMemory::zeroed(if self.stream {
-                            size
-                        } else {
-                            size - size % required
-                        })
+                        BufferMemory::zeroed(if packed { size } else { size - size % required })
                     };
                     (
                         memory.clone(),

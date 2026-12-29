@@ -6,7 +6,7 @@ async fn verify_draw_roots(
     phase: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
-    for cbv in [false, true] {
+    for (cbv, storage) in [(false, false), (true, false), (false, true)] {
         let mut h = mapped_guest::Guest::new(&[0; 1024], 1536);
         let mut p = Process::new(Factory::new(vec![AdapterDesc::new(78)]).map_err(js)?);
         p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
@@ -26,15 +26,35 @@ async fn verify_draw_roots(
             }}
         }
         // Root signature 1.0, allow the input layout, b1 visible to both stages.
-        let size = if cbv { 88 } else { 92 };
-        #[rustfmt::skip]
+        let size = if storage {
+            108
+        } else if cbv {
+            88
+        } else {
+            92
+        };
+        if storage {
+            #[rustfmt::skip]
+            h.host.words(128, &[
+                u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,size,1,36,u32::from_le_bytes(*b"RTS0"),size-44,
+                1,2,24,0,0,1, 3,0,48, 4,5,56, 0,0, 1,0,
+            ]);
+        } else {
+            #[rustfmt::skip]
         h.host.words(128, &[
             u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,size,1,36,u32::from_le_bytes(*b"RTS0"),size-44,
             1,1,24,0,0,1, if cbv {2} else {1},0,36, 1,0,4,
         ]);
+        }
         let root = create!(RootSignature12, 16, 0, 128, u64::from(size));
-        let vs = modern_shader_bytes::constant_vertex_shader();
-        let ps = modern_shader_bytes::constant_pixel_shader();
+        let (vs, ps) = if storage {
+            modern_shader_bytes::indirect_storage_draw()
+        } else {
+            (
+                modern_shader_bytes::constant_vertex_shader(),
+                modern_shader_bytes::constant_pixel_shader(),
+            )
+        };
         let shaders = [
             root,
             h.map_shader(&vs),
@@ -61,24 +81,30 @@ async fn verify_draw_roots(
 
         // VBV(slot 0), root argument(parameter 0), DRAW.
         let stride = if cbv { 40 } else { 48 };
-        h.host.words(288, &[stride, 3, 320, 0, 0, 0]);
-        h.host.words(
-            320,
-            &[
-                3,
-                0,
-                0,
-                0,
-                if cbv { 6 } else { 5 },
-                0,
-                0,
-                if cbv { 0 } else { 4 },
-                0,
-                0,
-                0,
-                0,
-            ],
-        );
+        if storage {
+            h.host.words(288, &[stride, 4, 320, 0, 0, 0]);
+            h.host
+                .words(320, &[3, 0, 0, 0, 7, 0, 0, 0, 8, 1, 0, 0, 0, 0, 0, 0]);
+        } else {
+            h.host.words(288, &[stride, 3, 320, 0, 0, 0]);
+            h.host.words(
+                320,
+                &[
+                    3,
+                    0,
+                    0,
+                    0,
+                    if cbv { 6 } else { 5 },
+                    0,
+                    0,
+                    if cbv { 0 } else { 4 },
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+        }
         let sig = create!(CommandSignature12, 41, 288, root);
         h.host.words(384, &[2]);
         h.host
@@ -89,6 +115,15 @@ async fn verify_draw_roots(
         h.host.words(432, &[1536]);
         let result = create!(Resource12, 27, 384, 0, 416, 0x400, 0);
         h.host.words(384, &[1]);
+        let counters = if storage {
+            h.host.words(432, &[8]);
+            h.host.words(464, &[4]);
+            let uav = create!(Resource12, 27, 384, 0, 416, 8, 0);
+            h.host.words(464, &[0]);
+            Some((uav, call!(uav, 11, &[])))
+        } else {
+            None
+        };
         h.host.words(432, &[112]);
         let args = create!(Resource12, 27, 384, 0, 416, 0x400, 0);
         h.host
@@ -116,11 +151,15 @@ async fn verify_draw_roots(
             data[i * 24..][..24].copy_from_slice(bytemuck::cast_slice(&triangle));
             let vertex = base + i as u64 * 96;
             records.extend([vertex as u32, (vertex >> 32) as u32, 96, 32]);
-            if cbv {
+            if cbv || storage {
                 let offset = (i + 1) * 64;
                 data[offset..][..4].copy_from_slice(&rgba.map(f32::to_bits));
                 let cb = base + offset as u64 * 4;
                 records.extend([cb as u32, (cb >> 32) as u32]);
+                if let Some((_, base)) = counters {
+                    let address = base + 4 * i as u64;
+                    records.extend([address as u32, (address >> 32) as u32]);
+                }
             } else {
                 records.extend(rgba.map(f32::to_bits));
             }
@@ -156,6 +195,12 @@ async fn verify_draw_roots(
             h.host.words(528, &[u32::MAX, 0x800, 4]);
             call!(list, 26, &[1, 512]);
         }
+        if let Some((uav, _)) = counters {
+            h.host.memory[520..528].copy_from_slice(&uav.to_le_bytes());
+            h.host.words(528, &[u32::MAX, 8, 0x800]);
+            call!(list, 26, &[1, 512]);
+            call!(list, 15, &[result, 1280, uav, 0, 8]);
+        }
         call!(list, 9, &[]);
         h.host.memory[736..744].copy_from_slice(&list.to_le_bytes());
         let before = renderer.statistics().readbacks;
@@ -166,6 +211,12 @@ async fn verify_draw_roots(
         phase.call1(&JsValue::NULL, &JsValue::NULL)?;
         if renderer.statistics().readbacks != before + 1 {
             return Err(js("unexpected indirect draw readback"));
+        }
+        if storage && h.bytes()[1280..1288] != bytemuck::bytes_of(&[2u32, 1])[..] {
+            return Err(js(format!(
+                "draw root UAV counters {:?}",
+                &h.bytes()[1280..1288]
+            )));
         }
         for count in 0..=2 {
             for (i, rgba) in colors.iter().enumerate() {
@@ -178,7 +229,7 @@ async fn verify_draw_roots(
                 let pixel = &bytes[count * 512 + i * 4..][..4];
                 if pixel != expected {
                     return Err(js(format!(
-                        "draw roots cbv={cbv} count={count} pixel {i}: {pixel:?} expected {expected:?}"
+                        "draw roots cbv={cbv} storage={storage} count={count} pixel {i}: {pixel:?} expected {expected:?}"
                     )));
                 }
             }

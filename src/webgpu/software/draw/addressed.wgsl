@@ -104,3 +104,30 @@ fn record_constant(slot:u32, register_index:u32, initial:vec4u)->vec4u {
     }
     return value;
 }
+
+// Storage rows point to the directory for the root descriptor's state.
+// Keep the physical binding's base (including packed storage) and narrow
+// the bounds to the selected allocation. An invalid address is a null view.
+fn record_storage(slot: u32, initial: vec4u) -> vec4u {
+    let table = 36u + draw_records[34u] * 5u;
+    for (var i = 0u; i < draw_records[35u]; i++) {
+        let row = table + i * 4u;
+        if draw_records[row] != slot { continue; }
+        let at = record_start + draw_records[row + 1u];
+        let lo = draw_records[at];
+        let hi = draw_records[at + 1u];
+        if (lo & 3u) != 0u { return vec4u(0u); }
+        for (var j = 0u; j < draw_records[row + 3u]; j++) {
+            let p = draw_records[row + 2u] + j * 4u;
+            let base = draw_records[p];
+            let carry = u32(lo < base);
+            let word = (lo - base) >> 2u;
+            let size = draw_records[p + 2u];
+            if hi >= carry && hi - carry == draw_records[p + 1u] && word < size {
+                return vec4u(initial.x + draw_records[p + 3u] + word, size - word, initial.zw);
+            }
+        }
+        return vec4u(0u);
+    }
+    return initial;
+}

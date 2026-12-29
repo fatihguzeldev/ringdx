@@ -128,24 +128,23 @@ impl Group {
         let mut tables = Vec::<super::indirect::AddressTable>::new();
         let mut projections = Vec::new();
         self.visit(|command, bindings| {
-            if let Command::Indirect(cmd) = command
-                && (!cmd.inputs.is_empty() || cmd.draw_fields().is_some())
-            {
-                tables.push(cmd.prepare_inputs(
-                    &self.live_inputs,
-                    &mut states,
-                    renderer.addressed_indirect_limit(),
-                )?);
-            }
-            if let Command::Indirect(cmd) = command
-                && let Some(root) = bindings.resolved
-            {
-                projections.push(cmd.prepare_roots(
-                    root,
-                    &self.live_inputs,
-                    &mut states,
-                    renderer.addressed_indirect_limit(),
-                )?);
+            if let Command::Indirect(cmd) = command {
+                let limit = renderer.addressed_indirect_limit();
+                let roots = if let Some(root) = bindings.resolved {
+                    let roots = cmd.prepare_roots(root, &self.live_inputs, &mut states, limit)?;
+                    projections.push(roots);
+                    projections.last().unwrap().as_slice()
+                } else {
+                    &[]
+                };
+                if !cmd.inputs.is_empty() || cmd.draw_fields().is_some() {
+                    tables.push(cmd.prepare_inputs(
+                        &self.live_inputs,
+                        &mut states,
+                        limit,
+                        roots,
+                    )?);
+                }
             }
             command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
         })?;
@@ -171,6 +170,7 @@ impl Group {
                             &bindings.graphics,
                             &bindings.queries,
                             inputs.next().unwrap(),
+                            &roots,
                         );
                     }
                     if let Some(layout) = bindings.resolved.and_then(|r| r.stream.as_ref()) {
@@ -191,6 +191,7 @@ impl Group {
                                 &bindings.graphics,
                                 &bindings.queries,
                                 inputs.next().unwrap(),
+                                &[],
                             )?;
                         } else {
                             Command::Indirect(record.clone()).encode(
@@ -212,6 +213,7 @@ impl Group {
                         &bindings.graphics,
                         &bindings.queries,
                         inputs.next().unwrap(),
+                        &[],
                     );
                 }
             }

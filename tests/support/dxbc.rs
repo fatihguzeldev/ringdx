@@ -7683,3 +7683,43 @@ pub fn indirect_storage_pair() -> Vec<u8> {
     ];
     shader(0x0005_0050, &[], &[], &instructions)
 }
+
+#[allow(dead_code)]
+pub fn indirect_storage_draw() -> (Vec<u8>, Vec<u8>) {
+    // Both stages use t0 as their color factor. Each covered fragment also
+    // increments the first word of u1 to expose skipped or duplicated records.
+    #[rustfmt::skip]
+    let vs = [
+        0x0300_00a1, 0x0010_7000, 0,
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0300_005f, 0x0010_10f2, 1,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0700_00a5, 0x0010_20f2, 1, 0x4001, 0, 0x0010_7e46, 0,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let ps = [
+        0x0300_00a1, 0x0010_7000, 0,
+        0x0300_009d, 0x0011_e000, 1,
+        0x0400_2064, 0x0010_10f2, 0, 1,
+        0x0300_1062, 0x0010_10f2, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0700_00a5, 0x0010_00f2, 0, 0x4001, 0, 0x0010_7e46, 0,
+        0x0700_0038, 0x0010_20f2, 0, 0x0010_1e46, 1, 0x0010_0e46, 0,
+        0x0700_00ad, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1,
+        0x0100_003e,
+    ];
+    let varyings = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    (
+        shader(
+            0x0001_0050,
+            &[("POSITION", 0, 0), ("COLOR", 0, 1)],
+            &varyings,
+            &vs,
+        ),
+        shader(0x50, &varyings, &[("SV_Target", 0, 0)], &ps),
+    )
+}

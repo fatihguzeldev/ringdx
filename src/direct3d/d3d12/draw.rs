@@ -377,6 +377,18 @@ pub(super) struct Graphics<'a> {
 }
 
 impl<'a> Graphics<'a> {
+    pub(super) fn writes(&self, buffer: &Buffer) -> bool {
+        self.views.is_some_and(|views| {
+            views.iter().flatten().any(|stage| {
+                stage
+                    .writes
+                    .iter()
+                    .flatten()
+                    .any(|w| w.buffer.id() == buffer.memory().id())
+            })
+        })
+    }
+
     pub(super) fn cleared() -> Self {
         Self {
             blend: Some([0.; 4]),

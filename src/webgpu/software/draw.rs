@@ -1119,6 +1119,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         .unwrap();
         if key.addressed {
             inline::address_constants(&mut fragment, draw);
+            inline::address_storage(&mut fragment, draw, key.buffer_arena[1]);
         }
         if key.counted {
             fragment.push_str(if key.addressed {

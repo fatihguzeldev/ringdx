@@ -775,6 +775,20 @@ pub struct CountedIndirect<'a> {
     pub width: u32,
 }
 
+impl CountedIndirect<'_> {
+    // The addressed draw table reserves its first 32 IDs for constant
+    // buffers. Each raster stage gets one SRV bank. UAVs are shared.
+    pub(crate) const STORAGE_ROOT: u32 = 32;
+
+    pub(crate) fn srv_root(stage: crate::shaders::dxbc::ResourceStage, slot: u32) -> u32 {
+        Self::STORAGE_ROOT + 128 * stage.sampled_metadata_lane() as u32 + slot
+    }
+
+    pub(crate) fn uav_root(slot: u32) -> u32 {
+        Self::STORAGE_ROOT + 5 * 128 + slot
+    }
+}
+
 /// A GPU-provided 64-bit address may select part of one captured allocation.
 pub struct IndirectView<'a> {
     pub args: &'a super::modern::BufferMemory,

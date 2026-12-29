@@ -23,12 +23,22 @@ impl Indirect {
         live: &'a [Buffer],
         states: &mut GroupStates<'a>,
         limit: u64,
+        roots: &[Projection<'_>],
     ) -> Result<AddressTable<'a>> {
         let mut buffers = Vec::new();
         let mut bytes = u64::from(HEADER * 4) + u64::from(self.max) * u64::from(self.stride);
         let fields = self.draw_fields().unwrap_or_default();
         bytes += fields.len() as u64 * 16;
-        let need_views = !self.inputs.is_empty() || fields.iter().any(|f| f[3] == 0);
+        if self.draw_fields().is_some() {
+            bytes += roots
+                .iter()
+                .map(|p| p.buffers.len() as u64 * 16)
+                .sum::<u64>();
+        }
+        let need_views = !self.inputs.is_empty()
+            || fields
+                .iter()
+                .any(|f| f[0] < CountedIndirect::STORAGE_ROOT && f[3] == 0);
         if self.max != 0 {
             for buffer in live.iter().filter(|_| need_views) {
                 let rights = states
@@ -60,6 +70,7 @@ impl Indirect {
         graphics: &Graphics<'_>,
         queries: &Active,
         table: AddressTable<'_>,
+        projections: &[Projection<'_>],
     ) -> Result<()> {
         if self.max == 0 {
             return Ok(());
@@ -80,13 +91,29 @@ impl Indirect {
         header[34] = n;
         let fields = self.draw_fields().unwrap_or_default();
         header[35] = fields.len() as u32;
-        let mut words = header.to_vec();
-        let mut offset = (HEADER + n * ENTRY + header[35] * 4) * 4;
+        let first_field = (HEADER + n * ENTRY) as usize;
+        let mut directory = Directory::default();
+        directory.words.extend(header);
+        directory.words.resize(first_field, 0);
+        directory.words.extend(fields.iter().flatten().copied());
+        for p in projections {
+            let rows = directory.gather(gpu, p, |b| graphics.writes(b))?;
+            for (index, field) in fields.iter().enumerate() {
+                if field[0] >= CountedIndirect::STORAGE_ROOT && field[1] * 4 == p.transfer.source {
+                    let row = first_field + index * 4;
+                    directory.words[row + 2..row + 4].copy_from_slice(&rows);
+                }
+            }
+        }
+        let mut offset = directory.words.len() as u32 * 4;
         let packed = BufferMemory::zeroed(table.bytes);
         let mut records = None;
-        for (buffer, rights) in table.buffers {
+        for (row, (buffer, rights)) in directory.words[HEADER as usize..first_field]
+            .chunks_exact_mut(ENTRY as usize)
+            .zip(table.buffers)
+        {
             let addr = buffer.gpu_virtual_address();
-            words.extend([
+            row.copy_from_slice(&[
                 addr as u32,
                 (addr >> 32) as u32,
                 buffer.size(),
@@ -100,8 +127,7 @@ impl Indirect {
             gpu.copy_modern_buffer(buffer.memory(), start, &packed, offset, buffer.size())?;
             offset += buffer.size().next_multiple_of(4);
         }
-        words.extend(fields.iter().flatten().copied());
-        let metadata = BufferMemory::new(words.into_iter().flat_map(u32::to_le_bytes).collect());
+        let metadata = directory.header();
         gpu.copy_modern_buffer(&metadata, 0, &packed, 0, metadata.size())?;
         let offset = if let Some(start) = records {
             start
@@ -126,7 +152,8 @@ impl Indirect {
             self.operation == IndirectOperation::DrawIndexed,
             IndirectDraw::Addressed(span),
             queries,
-        )
+        )?;
+        directory.scatter(gpu)
     }
 }
 
@@ -151,14 +178,26 @@ impl Indirect {
         states: &mut GroupStates<'a>,
         limit: u64,
     ) -> Result<Vec<Projection<'a>>> {
-        if self.max == 0 || self.draw_fields().is_some() {
+        if self.max == 0 {
             return Ok(Vec::new());
         }
         let mut result = Vec::new();
         let mut directory = 4 + 8 * root.transfers.len() as u64;
+        let mut shared = false;
         for transfer in &root.transfers {
             let mut buffers = Vec::new();
             let state = transfer.state;
+            if self.draw_fields().is_some()
+                && matches!(state, S::COMMON | S::VERTEX_AND_CONSTANT_BUFFER)
+            {
+                // Graphics constants and CBVs are already in the IA address table.
+                continue;
+            }
+            if transfer.memory.shares_indirect_uavs() && std::mem::replace(&mut shared, true) {
+                // Reuse the first descriptor's captured allocation directory.
+                result.push(Projection { transfer, buffers });
+                continue;
+            }
             if state != S::COMMON {
                 if u64::from(transfer.bytes) > limit {
                     return Err(Error::UNSUPPORTED);
@@ -259,58 +298,25 @@ impl Indirect {
         layout: &crate::shaders::dxbc::dispatch_roots::Layout,
         queries: &Active,
     ) -> Result<()> {
-        let mut words = vec![0u32; 1 + 2 * projections.len()];
-        words[0] = self.max;
-        let mut cbvs = Vec::new();
-        let mut writes = Vec::new();
-        let mut shared_uav_rows: Option<[u32; 2]> = None;
+        let mut resources = Directory::default();
+        resources.words.resize(1 + 2 * projections.len(), 0);
+        resources.words[0] = self.max;
         for (i, p) in projections.iter().enumerate() {
-            let t = p.transfer;
-            if t.state == S::COMMON {
+            if p.transfer.state == S::COMMON {
                 continue;
             }
-            if t.memory.shares_indirect_uavs()
-                && let Some(rows) = shared_uav_rows
-            {
-                words[1 + i * 2..3 + i * 2].copy_from_slice(&rows);
-                continue;
-            }
-            let start = words.len() as u32;
-            let mut base = 0;
-            for &(b, offset) in &p.buffers {
-                if compute.writes(b) {
-                    continue;
-                }
-                let size = b.size() & !3;
-                if size == 0 {
-                    continue;
-                }
-                let addr = b.gpu_virtual_address();
-                words.extend([addr as u32, (addr >> 32) as u32, size / 4, base / 4]);
-                if t.state == S::VERTEX_AND_CONSTANT_BUFFER {
-                    cbvs.push((words.len() - 1, b, offset, size));
-                } else {
-                    gpu.copy_modern_buffer(b.memory(), offset, &t.memory, base, size)?;
-                    if t.state == S::UNORDERED_ACCESS {
-                        writes.push((&t.memory, base, b, offset, size));
-                    }
-                    base += size;
-                }
-            }
-            words[1 + i * 2] = start;
-            let n = (words.len() as u32 - start) / 4;
-            words[2 + i * 2] = n;
-            if t.memory.shares_indirect_uavs() {
-                shared_uav_rows = Some([start, n]);
-            }
+            let rows = resources.gather(gpu, p, |b| compute.writes(b))?;
+            resources.words[1 + i * 2..3 + i * 2].copy_from_slice(&rows);
         }
+        let words = &mut resources.words;
+        let cbvs = std::mem::take(&mut resources.cbvs);
         let mut end = words.len() as u32 * 4;
         for &(index, _, _, size) in &cbvs {
             words[index] = end / 4;
             end += size;
         }
         let directory = BufferMemory::zeroed(end);
-        let header = BufferMemory::new(words.iter().flat_map(|w| w.to_le_bytes()).collect());
+        let header = resources.header();
         gpu.copy_modern_buffer(&header, 0, &directory, 0, header.size())?;
         if let Some((count, offset)) = &self.count {
             gpu.copy_modern_buffer(count.memory(), *offset, &directory, 0, 4)?;
@@ -325,7 +331,70 @@ impl Indirect {
             ..self.span(&directory, 0)
         };
         compute.dispatch_stream(gpu, stream, Some(layout), queries)?;
-        for (memory, base, b, offset, size) in writes {
+        resources.scatter(gpu)
+    }
+}
+
+// One directory for each command. Each row names a guest address, a length
+// and a word offset in the corresponding physical buffer. Keep writable
+// aliases in one allocation and scatter the final contents only once.
+#[derive(Default)]
+struct Directory<'a> {
+    words: Vec<u32>,
+    cbvs: Vec<(usize, &'a Buffer, u32, u32)>,
+    writes: Vec<(&'a BufferMemory, u32, &'a Buffer, u32, u32)>,
+    shared: Option<[u32; 2]>,
+}
+
+impl<'a> Directory<'a> {
+    fn header(&self) -> BufferMemory {
+        BufferMemory::new(self.words.iter().flat_map(|w| w.to_le_bytes()).collect())
+    }
+
+    fn gather(
+        &mut self,
+        gpu: &mut impl Renderer,
+        p: &Projection<'a>,
+        writes: impl Fn(&Buffer) -> bool,
+    ) -> Result<[u32; 2]> {
+        let t = p.transfer;
+        if t.memory.shares_indirect_uavs()
+            && let Some(rows) = self.shared
+        {
+            return Ok(rows);
+        }
+        let words = &mut self.words;
+        let start = words.len() as u32;
+        let mut base = 0;
+        for &(b, offset) in &p.buffers {
+            if writes(b) {
+                continue;
+            }
+            let size = b.size() & !3;
+            if size == 0 {
+                continue;
+            }
+            let addr = b.gpu_virtual_address();
+            words.extend([addr as u32, (addr >> 32) as u32, size / 4, base / 4]);
+            if t.state == S::VERTEX_AND_CONSTANT_BUFFER {
+                self.cbvs.push((words.len() - 1, b, offset, size));
+            } else {
+                gpu.copy_modern_buffer(b.memory(), offset, &t.memory, base, size)?;
+                if t.state == S::UNORDERED_ACCESS {
+                    self.writes.push((&t.memory, base, b, offset, size));
+                }
+                base += size;
+            }
+        }
+        let rows = [start, (words.len() as u32 - start) / 4];
+        if t.memory.shares_indirect_uavs() {
+            self.shared = Some(rows);
+        }
+        Ok(rows)
+    }
+
+    fn scatter(self, gpu: &mut impl Renderer) -> Result<()> {
+        for (memory, base, b, offset, size) in self.writes {
             gpu.copy_modern_buffer(memory, base, b.memory(), offset, size)?;
         }
         Ok(())

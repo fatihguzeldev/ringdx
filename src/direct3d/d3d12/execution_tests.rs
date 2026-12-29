@@ -1434,3 +1434,60 @@ fn counted_dispatch_assigns_root_constants_and_resource_views_inside_the_record_
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn counted_storage_roots_retain_one_gpu_projection_until_completion_and_refresh_on_replay() {
+    use super::super::root::{Kind, Layout, Pipeline, Signature, State};
+    let (mut gpu, device, allocator) = setup();
+    #[rustfmt::skip]
+    let words = [
+        u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,128,1,36,u32::from_le_bytes(*b"RTS0"),84,
+        1,3,24,0,84,0, 3,0,60, 4,0,68, 4,0,76, 0,0, 0,0, 1,0,
+    ];
+    let root = Signature::parse(&device, words.map(u32::to_le_bytes).as_flattened()).unwrap();
+    let mut state = State::default();
+    let pipeline = Pipeline::new(&device, root.clone(), &dxbc::indirect_storage_pair()).unwrap();
+    state.pipeline(QueueType::Direct, pipeline).unwrap();
+    state.compute.signature(Some(root.clone()));
+    let mut layout = Layout::new(root);
+    layout.push(0, Kind::Srv, 0).unwrap();
+    layout.push(1, Kind::Uav, 0).unwrap();
+    layout.push(2, Kind::Uav, 0).unwrap();
+    let sig = device
+        .create_mixed_signature(&[], layout, IndirectOperation::Dispatch, 40, 0)
+        .unwrap();
+    let args = device
+        .create_buffer_with_flags(HeapType::Default, 4 + 65537 * 40, S::INDIRECT_ARGUMENT, 0)
+        .unwrap();
+    args.memory().mark_gpu_write();
+    let data = device
+        .create_buffer(HeapType::Upload, 16, S::GENERIC_READ)
+        .unwrap();
+    let output = device
+        .create_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS)
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.execute_bound(&sig, 65537, &args, 4, Some((&args, 0)), Some(&mut state));
+    list.close().unwrap();
+    let old = output.memory().id();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    drop(output);
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.dispatches.len(), 1);
+    assert_eq!(gpu.copies.iter().filter(|copy| copy.0 == old).count(), 1);
+    assert_eq!(gpu.copies.iter().filter(|copy| copy.2 == old).count(), 1);
+    assert!(gpu.copies.iter().any(|copy| copy.0 == data.memory().id()));
+    drop(group);
+    gpu.copies.clear();
+    let next = device
+        .create_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS)
+        .unwrap();
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.dispatches.len(), 2);
+    assert!(gpu.copies.iter().all(|copy| copy.0 != old && copy.2 != old));
+    assert!(gpu.copies.iter().any(|copy| copy.2 == next.memory().id()));
+    assert!(args.memory().cpu_contents().is_none());
+}

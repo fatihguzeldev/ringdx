@@ -820,3 +820,41 @@ pub(super) fn address_constants(source: &mut String, draw: &Draw<'_>) {
         }
     }
 }
+
+pub(super) fn address_storage(source: &mut String, draw: &Draw<'_>, pixel: PixelBufferArena) {
+    use crate::graphics::CountedIndirect;
+    let mut bind = |table: &str, index: u32, slot: u32| {
+        let bounds = format!("{table}[{index}]");
+        *source = source.replace(&bounds, &format!("record_storage({slot}u, {bounds})"));
+    };
+    let stages = resident_stage_buffer_inputs(draw, &draw.pipeline.buffer_srvs[0]);
+    for (stage, table) in stages.into_iter().zip([
+        "vs_srv_bounds",
+        "hs_srv_bounds",
+        "ds_srv_bounds",
+        "gs_srv_bounds",
+    ]) {
+        for srv in stage.declarations {
+            let root = CountedIndirect::srv_root(stage.stage, srv.slot);
+            bind(table, srv.slot, root);
+            if stage.stage == ResourceStage::Vertex {
+                bind("dx_vertex_bounds", srv.slot, root);
+            }
+        }
+    }
+    let direct = pixel == PixelBufferArena::Direct;
+    for srv in &draw.pipeline.buffer_srvs[1] {
+        bind(
+            if direct { "ps_srv_bounds" } else { "cs_bounds" },
+            srv.slot,
+            CountedIndirect::srv_root(ResourceStage::Pixel, srv.slot),
+        );
+    }
+    for uav in &draw.pipeline.pixel_uavs {
+        bind(
+            "cs_bounds",
+            if direct { uav.slot } else { uav.bounds_index() },
+            CountedIndirect::uav_root(uav.slot),
+        );
+    }
+}

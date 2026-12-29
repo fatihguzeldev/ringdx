@@ -1108,3 +1108,59 @@ fn guest_command_signatures_decode_unpadded_arguments_on_both_abis() {
         }
     }
 }
+
+#[test]
+fn indirect_root_layout_checks_words_types_and_padding_on_both_abis() {
+    let words = |input: &[u32]| {
+        input
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let iid = h.store(96, &Interface::RootSignature12.iid());
+        #[rustfmt::skip]
+        let root=h.store(128,&words(&[
+            u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,112,1,36,u32::from_le_bytes(*b"RTS0"),68,
+            1,2,24,0,68,0, 1,0,48, 4,0,60, 0,0,4, 0,0,
+        ]));
+        ready(p.invoke(&mut h, &mut Backend, dev, 16, &[0, root, 112, iid, out])).unwrap();
+        let root = memory::pointer(&h, out).unwrap();
+        let sig = h.store(96, &Interface::CommandSignature12.iid());
+        let d = h.base + 256;
+        let a = h.base + 304;
+        let n = memory::pointer_bytes(&h);
+        h.store(264, &a.to_le_bytes()[..n]);
+        for (stride, first, count, kind, rs, valid) in [
+            (24u32, 3u32, 1u32, 8u32, root, true),
+            (28, 2, 2, 8, root, true),
+            (20, 0, 1, 8, root, false),
+            (32, 3, 2, 8, root, false),
+            (24, 0, 0, 8, root, false),
+            (24, u32::MAX, 1, 8, root, false),
+            (24, 0, u32::MAX, 8, root, false),
+            (24, 0, 1, 6, root, false),
+            (24, 0, 1, 7, root, false),
+            (24, 0, 1, 8, 0, false),
+        ] {
+            h.store(256, &words(&[stride, 3]));
+            h.store(
+                304,
+                &words(&[5, 0, first, count, kind, 1, 0, 0, 2, 0, 0, 0]),
+            );
+            h.store(64, &[0; 8]);
+            let status = ready(p.invoke(&mut h, &mut Backend, dev, 41, &[d, rs, sig, out]));
+            if valid {
+                status.unwrap();
+            } else {
+                assert_eq!(status, Err(Error::INVALID_ARGUMENT));
+            }
+            assert_eq!(memory::pointer(&h, out).unwrap() != 0, valid);
+        }
+    }
+}

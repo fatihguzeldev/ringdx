@@ -78,7 +78,12 @@ impl Stages<'_> {
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
-            (InputTopology::Adjacency(_), None, None, None) => {
+            // WGSL exposes subgroup builtins in compute and fragment
+            // stages. Capture wave-dependent vertex outputs on the GPU,
+            // preserving the native fragment stage and its UAV semantics.
+            (InputTopology::Regular(_) | InputTopology::Adjacency(_), None, None, None)
+                if vertex.uses_waves() || matches!(topology, InputTopology::Adjacency(_)) =>
+            {
                 let program = GeometryProgram {
                     stage: modern::GeometryStage::Passthrough(Rc::from(vertex.outputs())),
                     stream_output: None,

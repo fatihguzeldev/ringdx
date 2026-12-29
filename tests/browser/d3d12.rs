@@ -207,6 +207,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         (false, RasterPath::Tessellation),
         (true, RasterPath::Tessellation),
         (false, RasterPath::WaveVertex),
+        (false, RasterPath::WaveAtomic),
         (false, RasterPath::WaveGeometry),
         (false, RasterPath::WaveTessellation),
     ] {
@@ -216,22 +217,23 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         let before = renderer.statistics().readbacks;
         let pixels = raster(renderer, &device, indexed, path)
             .await
-            .map_err(stage("raster"))?;
-        if matches!(path, RasterPath::PlacedUav) {
-            let expected = [
-                1f32.to_bits(),
-                1f32.to_bits(),
-                1f32.to_bits(),
-                1f32.to_bits(),
-                0,
-                0,
-                0,
-                0,
-            ];
+            .map_err(|e| js(format!("D3D12 raster {path:?} failed with {e:?}")))?;
+        if matches!(path, RasterPath::PlacedUav | RasterPath::WaveAtomic) {
+            let expected = if matches!(path, RasterPath::WaveAtomic) {
+                // One sample touches each first-row pixel, and the pixel
+                // wave reads back the pre-add values before publishing VS blue.
+                let mut words = [1; 8];
+                words[4..].fill(0.5f32.to_bits());
+                words
+            } else {
+                let mut words = [0; 8];
+                words[..4].fill(1f32.to_bits());
+                words
+            };
             if pixels != bytemuck::cast_slice::<u32, u8>(&expected)
                 || renderer.statistics().readbacks != before + 1
             {
-                return Err(js(format!("counted placed UAV pixels {pixels:?}")));
+                return Err(js(format!("D3D12 {path:?} UAV words {pixels:?}")));
             }
             continue;
         }
@@ -239,7 +241,9 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
             if i % 8 < 4 {
                 match path {
                     RasterPath::Dxbc => [0, 255, 0, 255],
-                    RasterPath::Dxil | RasterPath::PlacedUav => [128, 64, 255, 255],
+                    RasterPath::Dxil | RasterPath::PlacedUav | RasterPath::WaveAtomic => {
+                        [128, 64, 255, 255]
+                    }
                     RasterPath::Geometry | RasterPath::WaveGeometry => [128, 64, 64, 255],
                     RasterPath::Tessellation | RasterPath::WaveTessellation => [64, 64, 128, 255],
                     RasterPath::WaveVertex => [128, 64, 128, 255],
@@ -1327,6 +1331,7 @@ enum RasterPath {
     Geometry,
     Tessellation,
     WaveVertex,
+    WaveAtomic,
     WaveGeometry,
     WaveTessellation,
 }
@@ -1335,7 +1340,7 @@ impl RasterPath {
     fn waves(self) -> bool {
         matches!(
             self,
-            Self::WaveVertex | Self::WaveGeometry | Self::WaveTessellation
+            Self::WaveVertex | Self::WaveAtomic | Self::WaveGeometry | Self::WaveTessellation
         )
     }
 }
@@ -1383,7 +1388,7 @@ async fn raster(
     )?;
     // The argument records start four bytes into a placed sibling of the
     // writable pixel range. Count and data are produced on the same list.
-    let (args, placed) = if matches!(path, RasterPath::PlacedUav) {
+    let (args, placed) = if matches!(path, RasterPath::PlacedUav | RasterPath::WaveAtomic) {
         let heap = device.create_buffer_heap(HeapType::Default, 2 * 65536)?;
         let output = device.create_placed_buffer(&heap, 0, 32, S::UNORDERED_ACCESS)?;
         let args = device.create_placed_buffer(&heap, 65536, 84, S::COMMON)?;
@@ -1404,7 +1409,10 @@ async fn raster(
         if placed.is_some() {
             shaders.pixel = include_bytes!("../support/dxil/mesh_write.ps.dxil");
         }
-        if matches!(path, RasterPath::WaveVertex) {
+        if matches!(path, RasterPath::WaveAtomic) {
+            shaders.pixel = include_bytes!("../support/dxil/wave_atomic.ps.dxil");
+        }
+        if matches!(path, RasterPath::WaveVertex | RasterPath::WaveAtomic) {
             shaders.vertex = include_bytes!("../support/dxil/wave.vs.dxil");
         }
         let topology = if matches!(path, RasterPath::WaveTessellation) {

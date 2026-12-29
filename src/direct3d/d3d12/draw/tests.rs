@@ -272,6 +272,35 @@ fn setup() -> (Gpu, Device, CommandList) {
 }
 
 #[test]
+fn vertex_waves_capture_before_native_fragment_wave_with_atomics() {
+    use crate::graphics::{
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let device = device_for(&Gpu {
+        native_waves: true,
+        software_waves: true,
+        ..Default::default()
+    });
+    let pipeline = device
+        .create_graphics_pipeline(
+            include_bytes!("../../../../tests/support/dxil/wave.vs.dxil"),
+            include_bytes!("../../../../tests/support/dxil/wave_atomic.ps.dxil"),
+            Assembly::Triangles,
+            &[0, 1].map(|location| VertexAttribute {
+                location,
+                offset: 16 * location,
+                format: VertexFormat::Float4,
+            }),
+        )
+        .unwrap();
+    assert!(pipeline.vertex.uses_waves());
+    assert!(pipeline.pipeline.source.contains("subgroupAdd("));
+    assert!(pipeline.pipeline.source.contains("atomicAdd("));
+    assert!(pipeline.geometry.is_some());
+}
+
+#[test]
 fn pre_raster_waves_require_native_subgroups_even_with_quad_replay() {
     use crate::graphics::{
         modern::{InputTopology, VertexAttribute, VertexFormat},

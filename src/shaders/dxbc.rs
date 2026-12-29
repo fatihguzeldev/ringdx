@@ -2021,19 +2021,14 @@ impl Pipeline {
         let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
         let instance_id = vertex.reads_system_value(SystemValue::InstanceId);
         let uses_texture_load = vertex.uses_texture_load() || pixel.uses_texture_load();
-        // WGSL exposes subgroup builtins only in compute and fragment
-        // shaders. Run the original VS in the capture dispatch, then use
-        // its output registers as the input of the raster stage.
-        let captured = vertex
-            .uses_waves()
-            .then(|| Shader::from_captured_outputs(vertex.outputs()))
-            .transpose()?;
-        let (source, varying_count) = wgsl::link(
-            captured.as_ref().unwrap_or(vertex),
-            pixel,
-            vertex_id || instance_id,
-            uses_texture_load,
-        )?;
+        if vertex.uses_waves() {
+            return Err(ShaderError::unsupported(
+                0,
+                "vertex waves require a capture dispatch",
+            ));
+        }
+        let (source, varying_count) =
+            wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
         let pixel_target_write_masks = pixel.program.declared_outputs[..8].try_into().unwrap();
         let constants = [vertex, pixel]
             .into_iter()

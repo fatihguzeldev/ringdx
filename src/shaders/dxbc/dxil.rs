@@ -395,7 +395,8 @@ mod tests {
         let vertex = Shader::parse_with_bindings(&vs, ShaderStage::Vertex, Linked).unwrap();
         assert!(vertex.uses_waves());
         let capture = vertex.vertex_capture().unwrap();
-        let raster = Pipeline::link_without_pixel(&vertex).unwrap();
+        assert!(Pipeline::link_without_pixel(&vertex).is_err());
+        let raster = Pipeline::link_captured_outputs(vertex.outputs(), None).unwrap();
         assert!(!raster.source().contains("subgroup"));
         validate(raster.source());
         let (gs, _) = registers(fixture!("wave.gs")).unwrap();

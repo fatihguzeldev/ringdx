@@ -26,6 +26,53 @@ pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -
     lower::program(parts, stage, &records, chunk.offset)
 }
 
+/// Reflection shared by an unlinked stage and its later generic program.
+/// Only a single shader entry point has a standalone input/output signature.
+pub(crate) struct Export {
+    pub name: String,
+    pub stage: u32,
+    pub inputs: Vec<super::Input>,
+    pub outputs: Vec<super::Input>,
+}
+
+impl Export {
+    pub(crate) fn parse(code: &[u8]) -> Result<Self> {
+        let parts = super::container::Parts::parse(code)?;
+        let (chunk, _) = parts
+            .program
+            .filter(|(_, tag)| *tag == b"DXIL")
+            .ok_or_else(|| ShaderError::unsupported(0, "state objects require DXIL"))?;
+        let (profile, records) = decode(chunk)?;
+        let values = values::Values::parse(
+            &records,
+            chunk.offset,
+            0,
+            if profile.stage == 3 { 2 } else { 1 },
+        )?;
+        let metadata = metadata::Metadata::new(&records, &values.values, chunk.offset)?;
+        let invalid = || ShaderError::invalid(chunk.offset, "invalid shader export");
+        let [function, name, _, _, _] = *metadata.named("dx.entryPoints")? else {
+            return Err(invalid());
+        };
+        let name = metadata.text(name)?;
+        if name.is_empty()
+            || name.contains('\0')
+            || !matches!(
+                metadata.value(function)?,
+                Value::Function { body: Some(_), .. }
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            name,
+            stage: profile.stage,
+            inputs: parts.input_signature()?,
+            outputs: parts.output_signature()?,
+        })
+    }
+}
+
 type Result<T> = std::result::Result<T, ShaderError>;
 
 #[derive(Clone, Copy)]

@@ -314,7 +314,7 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            81..=85 => list.defer_error(api::Error::UNSUPPORTED),
+            81..=83 | 85 => list.defer_error(api::Error::UNSUPPORTED),
             68 | 80 | 86 | 87 | 94 | 95 => {
                 let result = match slot {
                     68 => self.begin_pass12(h, list, a),
@@ -370,7 +370,7 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
-            25 | 28..=42 => {
+            25 | 28..=42 | 84 => {
                 let result = if matches!(slot, 28 | 31 | 32) {
                     self.bind_tables12(h, &child.device, state, list.kind(), slot, a)
                 } else {

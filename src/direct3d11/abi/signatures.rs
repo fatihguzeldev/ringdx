@@ -1567,6 +1567,20 @@ impl Interface {
                     ]
                 }
             }
+            Self::StateObject12 => &[],
+            Self::StateObjectProperties12 => {
+                const {
+                    &[
+                        Signature::new(2, ReturnKind::Pointer),
+                        Signature::new(2, ReturnKind::Unsigned64),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                        v(2).with_wide_argument(1),
+                    ]
+                }
+            }
+            // GetProgramIdentifier returns a 32-byte aggregate via hidden storage.
+            Self::StateObjectProperties12_1 => const { &[Signature::new(3, ReturnKind::Pointer)] },
+            Self::StateObjectProperties12_2 => const { &[h(4), h(4)] },
             Self::PipelineState12 => {
                 const {
                     &[

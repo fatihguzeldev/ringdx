@@ -17,6 +17,7 @@ mod features;
 mod graphics;
 mod heap;
 mod pipeline;
+mod program;
 mod resource;
 mod stream;
 mod tiled;
@@ -47,6 +48,7 @@ pub(super) enum Object {
     List(Rc<Child<std::cell::RefCell<commands::Recording>>>),
     Root(Rc<Child<Rc<api::root::Signature>>>),
     Pipeline(Rc<Child<Rc<api::root::Pipeline>>>),
+    State(Rc<Child<program::Programs>>),
     Signature(Rc<Child<api::CommandSignature>>),
     Buffer(api::Buffer),
     Texture(api::Texture),
@@ -64,6 +66,7 @@ impl Object {
             Self::List(_) => Interface::GraphicsCommandList12_12,
             Self::VideoList(_) => Interface::VideoProcessCommandList12,
             Self::Processor(_) => Interface::VideoProcessor12,
+            Self::State(_) => Interface::StateObject12,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
@@ -90,6 +93,7 @@ impl Object {
             Self::Pipeline(p) => (0, super::weak_native(p)),
             Self::List(l) | Self::VideoList(l) => (0, super::weak_native(l)),
             Self::Processor(p) => (0, super::weak_native(p)),
+            Self::State(s) => (0, super::weak_native(s)),
             Self::Signature(s) => (0, super::weak_native(s)),
             Self::Buffer(b) => (0, b.weak_native()),
             Self::Texture(t) => t.native_owner(),
@@ -105,6 +109,7 @@ impl Object {
             Self::Pipeline(p) => p.device.clone(),
             Self::List(l) | Self::VideoList(l) => l.device.clone(),
             Self::Processor(p) => p.device.clone(),
+            Self::State(s) => s.device.clone(),
             Self::Signature(s) => s.device.clone(),
             Self::Descriptors(h) => h.device.clone(),
             Self::QueryHeap(h) => h.device.clone(),
@@ -298,6 +303,7 @@ impl Process {
                 self.publish12(host, args[0], args[1], Object::Root(root))
             }
             Object::Allocator(_)
+            | Object::State(_)
             | Object::Signature(_)
             | Object::Root(_)
             | Object::Pipeline(_)
@@ -493,6 +499,7 @@ impl Process {
             38 | 72 => resource::footprints(host, args, slot == 72),
             42 => self.tiling12(host, &d, args),
             47 => self.pipeline_stream12(host, d, args),
+            62 => self.create_state12(host, d, args),
             // Device4 adds an optional protected session before the IID.
             53 | 69 if args[5] == 0 => self.committed_resource(
                 host,

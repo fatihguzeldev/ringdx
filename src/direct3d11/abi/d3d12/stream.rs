@@ -10,10 +10,10 @@ const CS: usize = 6;
 const AS: usize = 24;
 const MS: usize = 25;
 const SERIALIZED_ROOT: usize = 29;
-const TAGS: usize = 30;
+pub(super) const TAGS: usize = 30;
 
 // (payload alignment, size) per D3D12_PIPELINE_STATE_SUBOBJECT_TYPE.
-fn shape(tag: usize, width: usize) -> Result<(usize, usize)> {
+pub(super) fn shape(tag: usize, width: usize) -> Result<(usize, usize)> {
     Ok(match tag {
         0 => (width, width),
         1..=6 | 12 | 19 | 24 | 25 | SERIALIZED_ROOT => (width, 2 * width),
@@ -28,12 +28,13 @@ fn shape(tag: usize, width: usize) -> Result<(usize, usize)> {
         22 => (width, 3 * width),
         26 => (4, 60),
         28 => (4, 40),
+        30 => return Err(Error::UNSUPPORTED), // PSDB requires native files.
         _ => return Err(Error::INVALID_ARGUMENT),
     })
 }
 
 #[derive(Default)]
-struct Stream<'a>([Option<&'a [u8]>; TAGS]);
+pub(super) struct Stream<'a>(pub(super) [Option<&'a [u8]>; TAGS]);
 
 impl<'a> Stream<'a> {
     fn parse(mut bytes: &'a [u8], width: usize) -> Result<Self> {
@@ -105,7 +106,7 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn graphics(&self, width: usize) -> Result<Vec<u8>> {
+    pub(super) fn graphics(&self, width: usize) -> Result<Vec<u8>> {
         let layout = graphics::Layout::new(width);
         let mut desc = vec![0; layout.len];
         let put = |dst: &mut [u8], at: usize, value: u32| {

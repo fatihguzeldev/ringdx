@@ -10,7 +10,7 @@ use crate::graphics::{
     programmable::{Assembly, IndexWidth},
 };
 
-fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
+pub(super) fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
     if n > 32 {
         return Err(Error::INVALID_ARGUMENT);
     }
@@ -97,6 +97,16 @@ impl Layout {
     }
 }
 
+pub(super) fn topology(value: u32) -> Result<InputTopology> {
+    Ok(match value {
+        1 => InputTopology::Regular(Assembly::Points),
+        2 => InputTopology::Regular(Assembly::Lines),
+        3 => InputTopology::Regular(Assembly::Triangles),
+        4 => InputTopology::Patch(0),
+        _ => return Err(Error::UNSUPPORTED),
+    })
+}
+
 impl Process {
     pub(super) fn create_graphics12(
         &mut self,
@@ -127,13 +137,7 @@ impl Process {
         let word = |at| memory::at_u32(raw, at);
         let ptr = |at| memory::at_pointer(h, raw, at);
         let field = |index| ptr(index * width);
-        let topology = match word(strip_cut + 4) {
-            1 => InputTopology::Regular(Assembly::Points),
-            2 => InputTopology::Regular(Assembly::Lines),
-            3 => InputTopology::Regular(Assembly::Triangles),
-            4 => InputTopology::Patch(0),
-            _ => return Err(Error::UNSUPPORTED),
-        };
+        let topology = topology(word(strip_cut + 4))?;
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
         let optional = |index: usize| {

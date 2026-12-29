@@ -85,6 +85,13 @@ impl Process {
             {
                 self.video_device12(host, d, slot, args)
             }
+            Object::D3d12(super::d3d12::Object::State(state))
+                if reference
+                    .interface
+                    .derives(Interface::StateObjectProperties12) =>
+            {
+                self.state_properties12(host, reference.id, &state, slot, args)
+            }
             Object::D3d12(value) => {
                 self.explicit_call(host, renderer, reference.id, value, slot, args)
                     .await

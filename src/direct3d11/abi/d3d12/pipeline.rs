@@ -118,6 +118,9 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<()> {
         let index = a.u32(0);
+        if slot == 84 {
+            return Ok(state.pipeline(kind, self.program12(h, device, a[0])?)?);
+        }
         if slot == 25 {
             return Ok(state.pipeline(kind, self.pipeline12(h, device, a[0])?)?);
         }

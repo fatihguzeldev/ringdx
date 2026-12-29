@@ -733,6 +733,11 @@ impl Object {
         {
             return Some(requested);
         }
+        if matches!(self, Self::D3d12(d3d12::Object::State(_)))
+            && requested.derives(Interface::StateObjectProperties12)
+        {
+            return Some(Interface::StateObjectProperties12_2);
+        }
         if dxgi_13::supports(self, requested) {
             return Some(requested);
         }

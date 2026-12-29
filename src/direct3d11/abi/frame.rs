@@ -61,7 +61,7 @@ pub struct DeviceCallWait {
 enum BlockedBy {
     Thread {
         state: Weak<ThreadState>,
-        device: crate::dxgi::Device,
+        device: Option<crate::dxgi::Device>,
         explicit: bool,
     },
     Queue(super::ImmediateContext),
@@ -102,16 +102,20 @@ impl DeviceCallWait {
             }
         };
         let waiter = Rc::new(ThreadWaiter::default());
+        let wait = poll_fn(|context| -> Poll<Result<()>> {
+            let state = state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
+            if !state.blocks(self.ready.thread, explicit) {
+                return Poll::Ready(Ok(()));
+            }
+            state.register(&waiter, context.waker())?;
+            Poll::Pending
+        });
+        let Some(device) = device else {
+            return wait.await;
+        };
         device
             .loss()
-            .while_live(poll_fn(|context| -> Poll<Result<()>> {
-                let state = state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
-                if !state.blocks(self.ready.thread, explicit) {
-                    return Poll::Ready(Ok(()));
-                }
-                state.register(&waiter, context.waker())?;
-                Poll::Pending
-            }))
+            .while_live(wait)
             .await
             .map_err(|error| Error::from(device.render_error(error)))?
     }
@@ -512,13 +516,20 @@ impl Process {
             entry.thread_lock(host, reference.interface, slot)
         {
             let device = match &entry.object {
-                super::Object::Immediate(context) => context.device(),
-                object => object.d3d10_device().ok_or(super::NO_INTERFACE)?,
+                super::Object::Canvas(value) => value.drawing_device(),
+                super::Object::Immediate(context) => Some(context.device().dxgi_device().clone()),
+                object => Some(
+                    object
+                        .d3d10_device()
+                        .ok_or(super::NO_INTERFACE)?
+                        .dxgi_device()
+                        .clone(),
+                ),
             };
             (
                 BlockedBy::Thread {
-                    state: Rc::downgrade(state),
-                    device: device.dxgi_device().clone(),
+                    state: Rc::downgrade(&state),
+                    device,
                     explicit,
                 },
                 thread,

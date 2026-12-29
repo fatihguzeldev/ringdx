@@ -707,6 +707,9 @@ impl Object {
         }
         let primary = self.primary();
         let public = revision10.map_or(primary, |revision1| d3d10::project(primary, revision1));
+        if requested == Interface::D2dMultithread && primary.derives(Interface::D2dFactory) {
+            return Some(requested);
+        }
         if requested == Interface::D3d10Multithread
             && (matches!(self, Self::Device(_)) && revision10.is_some()
                 || matches!(self, Self::Immediate(_)))
@@ -880,7 +883,16 @@ impl Entry {
         host: &impl Host,
         interface: Interface,
         slot: u32,
-    ) -> Option<(&Rc<super::threading::ThreadState>, u64, bool)> {
+    ) -> Option<(Rc<super::threading::ThreadState>, u64, bool)> {
+        if let Object::Canvas(value) = &self.object {
+            if slot < 3 || interface == Interface::D2dMultithread && slot != 4 {
+                return None;
+            }
+            let state = value.drawing_lock()?;
+            let owner = state.owner(true)?;
+            let thread = host.guest_thread_id();
+            return (owner != thread).then_some((state, thread, true));
+        }
         let state = if let Some((_, state)) = &self.d3d10 {
             state
         } else if let Object::Immediate(context) = &self.object {
@@ -899,7 +911,7 @@ impl Entry {
         };
         let owner = state.owner(explicit)?;
         let thread = host.guest_thread_id();
-        (owner != thread).then_some((state, thread, explicit))
+        (owner != thread).then(|| (state.clone(), thread, explicit))
     }
 }
 

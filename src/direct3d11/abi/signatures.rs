@@ -44,6 +44,7 @@ impl Interface {
     fn own_signatures(self) -> &'static [Signature] {
         match self {
             Self::D2dResource => const { &[v(2)] },
+            Self::D2dMultithread => const { &[u(1), v(1), v(1)] },
             Self::D2dFactory => {
                 const {
                     &[

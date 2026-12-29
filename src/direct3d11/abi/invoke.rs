@@ -29,6 +29,13 @@ impl Process {
                 .dxgi_13_call(host, renderer, reference.interface, object, slot, args)
                 .await;
         }
+        if reference.interface == Interface::D2dMultithread {
+            let Object::Canvas(factory) = object else {
+                return Err(super::NO_INTERFACE);
+            };
+            args.count(0)?;
+            return factory.multithread(host.guest_thread_id(), slot);
+        }
         // ID3D10Multithread and ID3D11Multithread use the same IID and vtable.
         if reference.interface == Interface::D3d10Multithread {
             let state = match &object {

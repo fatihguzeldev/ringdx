@@ -3454,3 +3454,60 @@ mod profiles;
 mod svg;
 #[path = "tests_canvas_wic.rs"]
 mod wic;
+
+#[test]
+fn factory_lock_preserves_identity_and_parks_other_threads_until_outer_leave() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        let iid = h.store(128, &Interface::D2dFactory.iid());
+        let lock_iid = h.store(144, &Interface::D2dMultithread.iid());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        for kind in [0, 1] {
+            let create = frame(&mut h, 512, &[kind, iid, 0, out], None);
+            ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1CreateFactory, create))
+                .unwrap();
+            let factory = memory::pointer(&h, out).unwrap();
+            call!(factory, 0, &[lock_iid, out]).unwrap();
+            let lock = memory::pointer(&h, out).unwrap();
+            assert_eq!(
+                h.interface(lock).unwrap().id,
+                h.interface(factory).unwrap().id
+            );
+            assert_eq!(call!(lock, 3, &[]), Ok(kind));
+            h.guest_thread = 1;
+            call!(lock, 4, &[]).unwrap();
+            call!(lock, 4, &[]).unwrap();
+            call!(factory, 3, &[]).unwrap();
+            h.guest_thread = 2;
+            let blocked = frame(&mut h, 384, &[factory], None);
+            let parked = p.prepare_device_call(&h, 3, blocked).unwrap();
+            if kind == 0 {
+                assert!(parked.is_none());
+                continue;
+            }
+            let mut wait = pin!(parked.unwrap().wait());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(call!(lock, 5, &[]), Err(Error::INVALID_CALL));
+            assert_eq!(call!(factory, 3, &[]), Err(Error::WAS_STILL_DRAWING));
+            h.guest_thread = 1;
+            call!(lock, 5, &[]).unwrap();
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            call!(lock, 5, &[]).unwrap();
+            h.guest_thread = 2;
+            let resumed = ready(wait).unwrap();
+            assert_eq!(
+                ready(resumed.resume(&mut p, &mut h, &mut Backend))
+                    .unwrap()
+                    .value,
+                ReturnValue::HResult(0)
+            );
+        }
+    }
+}

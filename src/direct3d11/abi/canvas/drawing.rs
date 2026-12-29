@@ -138,6 +138,13 @@ impl Canvas {
     pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
+            | Self::Mesh { factory, .. }
+            | Self::Stroke { factory, .. }
+            | Self::Geometry { factory, .. }
+            | Self::Color { factory, .. }
+            | Self::Properties { factory, .. }
+            | Self::Effect { factory, .. }
+            | Self::Output { factory, .. }
             | Self::State { factory, .. }
             | Self::TransformedImageSource { factory, .. }
             | Self::ImageSource { factory, .. }
@@ -315,7 +322,7 @@ impl Process {
             device
         };
         let device = Rc::new(Canvas::DrawingDevice {
-            profile: *profile,
+            profile: profile.clone(),
             factory: factory.clone(),
             device: f.create_device(d3d.dxgi_device(), renderer)?,
             d3d,

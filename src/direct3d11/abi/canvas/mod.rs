@@ -47,8 +47,9 @@ pub(super) struct Bindings {
     shared: Option<Rc<Canvas>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct DrawingProfile {
+    lock: Rc<super::super::threading::ThreadState>,
     factory: I,
     device: I,
     context: I,
@@ -59,18 +60,21 @@ impl DrawingProfile {
         let images = host.d2d_image_services();
         if images && host.d2d_svg_streams().is_some() {
             Self {
+                lock: Default::default(),
                 factory: I::D2dFactory6,
                 device: I::D2dDevice5,
                 context: I::D2dDeviceContext5,
             }
         } else if images {
             Self {
+                lock: Default::default(),
                 factory: I::D2dFactory5,
                 device: I::D2dDevice4,
                 context: I::D2dDeviceContext4,
             }
         } else {
             Self {
+                lock: Default::default(),
                 factory: I::D2dFactory2,
                 device: I::D2dDevice1,
                 context: I::D2dDeviceContext1,
@@ -237,6 +241,41 @@ pub(super) enum Canvas {
 }
 
 impl Canvas {
+    pub(super) fn drawing_lock(&self) -> Option<Rc<super::super::threading::ThreadState>> {
+        match self {
+            Self::Drawing(_, profile) | Self::DrawingDevice { profile, .. } => {
+                Some(profile.lock.clone())
+            }
+            Self::Target(t, _) | Self::BitmapTarget(t) => {
+                t.try_borrow().ok()?.device.drawing_lock()
+            }
+            _ => self.factory().ok()?.drawing_lock(),
+        }
+    }
+    pub(super) fn drawing_device(&self) -> Option<crate::dxgi::Device> {
+        match self {
+            Self::DrawingDevice { device, .. } => Some(device.dxgi_device().clone()),
+            Self::Target(t, _) | Self::BitmapTarget(t) => {
+                t.try_borrow().ok()?.device.drawing_device()
+            }
+            Self::Bitmap { bitmap, .. } => Some(bitmap.device().dxgi_device().clone()),
+            _ => None,
+        }
+    }
+    pub(super) fn multithread(&self, thread: u64, slot: u32) -> Result<u64> {
+        let Self::Drawing(factory, profile) = self else {
+            return Err(NO_INTERFACE);
+        };
+        let protected = factory.kind() == d2::FactoryType::MultiThreaded;
+        match slot {
+            3 => return Ok(protected.into()),
+            4 if protected => profile.lock.enter(thread)?,
+            5 if protected => profile.lock.leave(thread)?,
+            4 | 5 => (),
+            _ => return Err(NO_INTERFACE),
+        }
+        Ok(0)
+    }
     pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
         match self.as_ref() {
             Self::SvgAttribute(attr) => super::weak_native(attr),
@@ -432,7 +471,9 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let drawing = (!writing).then(|| DrawingProfile::capture(host));
-        let primary = drawing.map_or(I::WriteFactory8, |profile| profile.factory);
+        let primary = drawing
+            .as_ref()
+            .map_or(I::WriteFactory8, |profile| profile.factory);
         let Some(requested) = requested.filter(|iid| primary.derives(*iid)) else {
             self.output_optional(host, out, None, I::Unknown)?;
             return Err(NO_INTERFACE);

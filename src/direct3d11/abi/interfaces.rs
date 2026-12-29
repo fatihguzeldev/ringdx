@@ -113,6 +113,7 @@ interfaces! {
     WriteColorGlyphRunEnumerator = ("IDWriteColorGlyphRunEnumerator", 0xd31fbe17_f157_41a2_8d24_cb779e0560e8, 5, Unknown),
     WriteColorGlyphRunEnumerator1 = ("IDWriteColorGlyphRunEnumerator1", 0x7c5f86da_c7a1_4f05_b8e1_55a179fe5a35, 6, WriteColorGlyphRunEnumerator),
     D2dResource = ("ID2D1Resource", 0x2cd90691_12e2_11dc_9fed_001143a055f9, 4, Unknown),
+    D2dMultithread = ("ID2D1Multithread", 0x31e6e7bc_e0ff_4d46_8c64_a0a8c41c15d3, 6, Unknown),
     D2dFactory = ("ID2D1Factory", 0x06152247_6f50_465a_9245_118bfd3b6007, 17, Unknown),
     D2dFactory1 = ("ID2D1Factory1", 0xbb12d362_daee_4b9a_aa1d_14ba401cfa1f, 27, D2dFactory),
     D2dDrawingStateBlock = ("ID2D1DrawingStateBlock", 0x28506e39_ebf6_46a1_bb47_fd85565ab957, 8, D2dResource),

@@ -192,7 +192,7 @@ impl Renderer {
             } else {
                 storage_range(view, usage.access, &self.limits)?;
             }
-            if ids[..bound].contains(&id)
+            if ids[..bound].contains(&id) && !(packed && view.buffer.shares_indirect_uavs())
                 || draw
                     .streams
                     .iter()

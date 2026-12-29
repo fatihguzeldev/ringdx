@@ -105,7 +105,13 @@ impl State {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let stream = max > 1 && op == IndirectOperation::Dispatch;
+        let multiple_writes = layout
+            .fields
+            .iter()
+            .filter(|f| f.kind == Kind::Uav)
+            .nth(1)
+            .is_some();
+        let stream = (max > 1 || max == 1 && multiple_writes) && op == IndirectOperation::Dispatch;
         let draw_fields = if !stream && max > 1 && (counted || !layout.ia.is_empty()) {
             if op == IndirectOperation::DispatchMesh {
                 return Err(Error::UNSUPPORTED);
@@ -173,7 +179,7 @@ impl Pending {
         let mut args = self.args.clone();
         let mut transfers = Vec::new();
         let mut fields = Vec::new();
-        let mut writable_slots = 0;
+        let mut shared_writes = None;
         for f in &self.layout.fields {
             let mut required = 0;
             let mut visibility = 0;
@@ -203,10 +209,7 @@ impl Pending {
                     },
                     Kind::Cbv => Argument::Constant(slot),
                     Kind::Srv => Argument::Storage(slot, StorageAccess::ReadOnly),
-                    Kind::Uav => {
-                        writable_slots += 1;
-                        Argument::Storage(slot, StorageAccess::ReadWrite)
-                    }
+                    Kind::Uav => Argument::Storage(slot, StorageAccess::ReadWrite),
                     Kind::Table(_) => unreachable!(),
                 };
                 fields.push((f.offset, arg));
@@ -234,22 +237,35 @@ impl Pending {
                 ),
                 Kind::Srv | Kind::Uav => {
                     let writable = f.kind == Kind::Uav;
-                    let mut size = required;
-                    for b in live.iter().filter(|b| !writable || b.allows_uav()) {
-                        size = if self.stream {
-                            size.checked_add(b.size() & !3).ok_or(Error::UNSUPPORTED)?
-                        } else {
-                            size.max(b.size())
-                        };
-                    }
-                    let bytes = if self.stream {
-                        size
+                    let memory = if self.stream && writable {
+                        if shared_writes.is_none() {
+                            let bytes = live
+                                .iter()
+                                .filter(|b| b.allows_uav())
+                                .try_fold(4u32, |n, b| {
+                                    n.checked_add(b.size() & !3).ok_or(Error::UNSUPPORTED)
+                                })?;
+                            shared_writes = Some(BufferMemory::indirect_uavs(bytes));
+                        }
+                        shared_writes.as_ref().unwrap().clone()
                     } else {
-                        size - size % required
+                        let mut size = required;
+                        for b in live.iter().filter(|b| !writable || b.allows_uav()) {
+                            size = if self.stream {
+                                size.checked_add(b.size() & !3).ok_or(Error::UNSUPPORTED)?
+                            } else {
+                                size.max(b.size())
+                            };
+                        }
+                        BufferMemory::zeroed(if self.stream {
+                            size
+                        } else {
+                            size - size % required
+                        })
                     };
                     (
-                        BufferMemory::zeroed(bytes),
-                        bytes,
+                        memory.clone(),
+                        memory.size(),
                         if writable {
                             S::UNORDERED_ACCESS
                         } else {
@@ -267,10 +283,6 @@ impl Pending {
                 bytes,
                 state,
             });
-        }
-        // A separate packed binding for each alias would lose interleaved writes.
-        if writable_slots > 1 {
-            return Err(Error::UNSUPPORTED);
         }
         let stream = self.stream.then_some(Stream {
             action: self.layout.width,

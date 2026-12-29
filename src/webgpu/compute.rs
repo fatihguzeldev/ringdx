@@ -1078,6 +1078,7 @@ fn compute_binding_plan(
             view.binding() >= limits.max_bindings_per_bind_group
                 || storage_view(dispatch, *view).is_some_and(|storage| {
                     storage.buffer.tiled_resource().is_some()
+                        || storage.buffer.shares_indirect_uavs()
                         || storage_range(storage, view.access, limits).is_err()
                 })
         });
@@ -1485,10 +1486,11 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
             continue;
         };
         let write = storage.access == StorageAccess::ReadWrite;
-        if accesses
-            .iter()
-            .any(|&(id, writable)| id == view.buffer.id() && (write || writable))
-        {
+        if accesses.iter().any(|&(id, writable)| {
+            id == view.buffer.id()
+                && (write || writable)
+                && !(write && writable && view.buffer.shares_indirect_uavs())
+        }) {
             return Err(RenderError::InvalidCall);
         }
         storage_range_at_alignment(view, storage.access, 4)?;

@@ -85,7 +85,12 @@ impl Bindings {
             if self
                 .reads
                 .iter()
-                .chain(self.writes.iter().take(slot))
+                .chain(
+                    self.writes
+                        .iter()
+                        .take(slot)
+                        .filter(|_| !write.buffer.shares_indirect_uavs()),
+                )
                 .flatten()
                 .any(|other| other.buffer.id() == write.buffer.id())
             {
@@ -793,7 +798,11 @@ impl ShaderTable {
             Kind::Srv | Kind::Uav => {
                 let descriptor = StorageView {
                     offset: 0,
-                    size: memory.size() - memory.size() % stride,
+                    size: if memory.shares_indirect_uavs() {
+                        memory.size()
+                    } else {
+                        memory.size() - memory.size() % stride
+                    },
                     buffer: memory.clone(),
                     counter: None,
                     components: Default::default(),

@@ -1412,4 +1412,25 @@ fn counted_dispatch_assigns_root_constants_and_resource_views_inside_the_record_
         assert!(source.contains("(record, 16u, 7u)"));
         assert!(source.contains("dx_stream_bounds_"));
     }
+
+    let mut shader =
+        ComputeShader::dispatch_stream(&dxbc::indirect_storage_pair(), 40, BindingModel::Linked)
+            .unwrap();
+    shader.set_dispatch_roots(&Layout {
+        action: 24,
+        fields: vec![
+            (0, Argument::Storage(0, StorageAccess::ReadOnly)),
+            (8, Argument::Storage(0, StorageAccess::ReadWrite)),
+            (16, Argument::Storage(1, StorageAccess::ReadWrite)),
+        ],
+    });
+    let source = shader.source();
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
 }

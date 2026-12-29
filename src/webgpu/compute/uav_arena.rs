@@ -275,7 +275,22 @@ impl WritablePlan {
                 u8::try_from(result.size.len()).map_err(|_| RenderError::Unsupported)?;
         }
         spans.sort_unstable_by_key(|&(slot, _, bytes, _, _)| (std::cmp::Reverse(bytes), slot));
+        let mut shared: Option<(u64, Region)> = None;
         for (slot, offset, bytes, mut bounds, bounds_index) in spans {
+            let view = views[slot].as_ref().unwrap();
+            if view.buffer.shares_indirect_uavs()
+                && let Some((id, region)) = shared
+                && id == view.buffer.id()
+            {
+                // Only the first binding owns the gather and scatter.
+                result.layout.banks[slot] = region.bank as u8;
+                result.slots[slot] = Some(Region {
+                    bounds_index,
+                    bytes: 0,
+                    ..region
+                });
+                continue;
+            }
             let best = result
                 .size
                 .iter()
@@ -302,6 +317,9 @@ impl WritablePlan {
                 bounds,
                 bounds_index,
             });
+            if view.buffer.shares_indirect_uavs() {
+                shared = Some((view.buffer.id(), result.slots[slot].unwrap()));
+            }
         }
         result.layout.count =
             u8::try_from(result.size.len()).map_err(|_| RenderError::Unsupported)?;

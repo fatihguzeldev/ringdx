@@ -495,11 +495,9 @@ fn fragment_bindings(
         );
         let requires_packed = metadata_only
             || writes_before_raster(draw) && uavs != 0
-            || draw
-                .pixel_uavs
-                .iter()
-                .flatten()
-                .any(|view| view.buffer.tiled_resource().is_some());
+            || draw.pixel_uavs.iter().flatten().any(|view| {
+                view.buffer.tiled_resource().is_some() || view.buffer.shares_indirect_uavs()
+            });
         let (constants, pixel_buffers, packed_uavs) = match direct {
             Ok(constants) if !(force_pages || write_alignment || requires_packed) => {
                 (constants, PixelBufferArena::Direct, None)

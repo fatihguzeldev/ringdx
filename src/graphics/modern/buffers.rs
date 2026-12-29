@@ -68,6 +68,7 @@ struct Contents {
 }
 
 enum BufferBinding {
+    IndirectUavs,
     Feedback([u32; 2]),
     Resource(TileMemory),
     IndexedPages(TileMemory, u32),
@@ -78,6 +79,7 @@ enum BufferBinding {
 impl std::fmt::Debug for BufferBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::IndirectUavs => formatter.write_str("IndirectUavs"),
             Self::Feedback(layout) => formatter
                 .debug_tuple("SamplerFeedback")
                 .field(layout)
@@ -147,6 +149,18 @@ impl BufferMemory {
 
     pub(crate) fn zeroed(size: u32) -> Self {
         Self::allocate(size, None, true, false)
+    }
+
+    // All root UAVs in this stream can name the same GPU word. They share
+    // one backing and must be packed into one writable WebGPU binding.
+    pub(crate) fn indirect_uavs(size: u32) -> Self {
+        let mut buffer = Self::zeroed(size);
+        Rc::get_mut(&mut buffer.0).unwrap().binding = Some(Box::new(BufferBinding::IndirectUavs));
+        buffer
+    }
+
+    pub(crate) fn shares_indirect_uavs(&self) -> bool {
+        matches!(self.0.binding.as_deref(), Some(BufferBinding::IndirectUavs))
     }
 
     pub(crate) fn physical_tile(size: u32, epoch: Rc<Cell<u64>>) -> Self {
@@ -220,14 +234,18 @@ impl BufferMemory {
             BufferBinding::Resource(memory) | BufferBinding::IndexedPages(memory, _) => {
                 Some(memory)
             }
-            BufferBinding::Pool(_) | BufferBinding::Page(..) | BufferBinding::Feedback(_) => None,
+            BufferBinding::IndirectUavs
+            | BufferBinding::Pool(_)
+            | BufferBinding::Page(..)
+            | BufferBinding::Feedback(_) => None,
         }
     }
 
     pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
         match self.0.binding.as_deref()? {
             BufferBinding::Pool(pool) => Some(pool),
-            BufferBinding::Resource(_)
+            BufferBinding::IndirectUavs
+            | BufferBinding::Resource(_)
             | BufferBinding::IndexedPages(..)
             | BufferBinding::Page(..)
             | BufferBinding::Feedback(_) => None,

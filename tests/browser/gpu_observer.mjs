@@ -72,7 +72,7 @@ export function observeGpu() {
       }
     },
     finish() {
-      for (const [name, count] of [["unmapped", 1], ["roots", 1], ["draw-roots", 2], ["indirect", 8], ["returned", 4], ["cpu", 4], ["handoff", 8], ["patch", 4]]) {
+      for (const [name, count] of [["unmapped", 1], ["roots", 2], ["draw-roots", 2], ["indirect", 8], ["returned", 4], ["cpu", 4], ["handoff", 8], ["patch", 4]]) {
         const rows = records.filter(r => r.name === name);
         if (rows.length !== count || rows.some(r => !clean(r))) {
           throw Error("Unexpected GPU observation " + JSON.stringify({name, rows}));
@@ -80,7 +80,7 @@ export function observeGpu() {
       }
       for (const [name, count, bytes] of [
         ["persistent", 2, 16],
-        ["root-read", 1, 16],
+        ["root-read", 2, 16],
         ["draw-read", 2, 1536],
         ["pixels", 18],
         ["lock", 4, 76],

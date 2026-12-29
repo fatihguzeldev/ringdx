@@ -262,9 +262,16 @@ impl Indirect {
         words[0] = self.max;
         let mut cbvs = Vec::new();
         let mut writes = Vec::new();
+        let mut shared_uav_rows: Option<[u32; 2]> = None;
         for (i, p) in projections.iter().enumerate() {
             let t = p.transfer;
             if t.state == S::COMMON {
+                continue;
+            }
+            if t.memory.shares_indirect_uavs()
+                && let Some(rows) = shared_uav_rows
+            {
+                words[1 + i * 2..3 + i * 2].copy_from_slice(&rows);
                 continue;
             }
             let start = words.len() as u32;
@@ -290,7 +297,11 @@ impl Indirect {
                 }
             }
             words[1 + i * 2] = start;
-            words[2 + i * 2] = (words.len() as u32 - start) / 4;
+            let n = (words.len() as u32 - start) / 4;
+            words[2 + i * 2] = n;
+            if t.memory.shares_indirect_uavs() {
+                shared_uav_rows = Some([start, n]);
+            }
         }
         let mut end = words.len() as u32 * 4;
         for &(index, _, _, size) in &cbvs {

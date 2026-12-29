@@ -7665,3 +7665,21 @@ pub fn store_root_word() -> Vec<u8> {
     ];
     shader(0x0005_0050, &[], &[], &instructions)
 }
+
+#[allow(dead_code)]
+pub fn indirect_storage_pair() -> Vec<u8> {
+    // u0[0] = t0[0]; atomic_add(u1[0], 7). The addresses can alias.
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_00a1, 0x0010_7000, 0,
+        0x0300_009d, 0x0011_e000, 0,
+        0x0300_009d, 0x0011_e000, 1,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+        0x0700_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0010_7006, 0,
+        0x0700_00a6, 0x0011_e012, 0, 0x4001, 0, 0x0010_000a, 0,
+        0x0700_00ad, 0x0011_e000, 1, 0x4001, 0, 0x4001, 7,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}

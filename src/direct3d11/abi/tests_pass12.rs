@@ -1178,3 +1178,45 @@ fn every_graphics_command_slot_isolated_from_its_neighbor_generation() {
         }
     }
 }
+
+#[test]
+fn guest_batch_read_oom_is_deferred_without_publishing_partial_commands() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let iid = Interface::GraphicsCommandList12_12;
+        // Barriers, batch copies, clears and fills have distinct array layouts.
+        for slot in [26, 88, 89, 90, 96, 97] {
+            let allocator = f.make(Interface::CommandAllocator12, 9, &[0]);
+            let list = f.make(iid, 12, &[0, 0, allocator, 0]);
+            let ptr = f.host.store(592, &[0xcd; 128]);
+            let mut args = vec![ptr; iid.signature(slot).unwrap().args as usize - 1];
+            args[0] = 2;
+            f.host.read_oom = Some(ptr);
+            assert_eq!(f.call(list, slot, &args), Ok(0), "slot {slot}");
+            f.host.read_oom = None;
+            assert_eq!(f.process.factory.next_diagnostic(), None);
+            assert_eq!(
+                f.call(list, 9, &[]),
+                Err(Error::OUT_OF_MEMORY),
+                "slot {slot}"
+            );
+            assert_eq!(
+                f.process.factory.next_diagnostic(),
+                Some(dxgi::Diagnostic {
+                    operation: "ID3D12GraphicsCommandList::Close",
+                    status: Error::OUT_OF_MEMORY.0,
+                })
+            );
+            assert_eq!(memory::read::<128>(&f.host, ptr).unwrap(), [0xcd; 128]);
+            assert_eq!(f.call(list, 10, &[allocator, 0]), Err(Error::OUT_OF_MEMORY));
+            let clean = f.make(iid, 12, &[0, 0, allocator, 0]);
+            assert_eq!(f.call(clean, 9, &[]), Ok(0));
+            assert!(
+                f.gpu.colors.is_empty()
+                    && f.gpu.integers.is_empty()
+                    && f.gpu.depth.is_empty()
+                    && f.gpu.resolved.is_empty()
+            );
+        }
+    }
+}

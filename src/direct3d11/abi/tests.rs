@@ -141,6 +141,7 @@ struct Guest {
     base: u64,
     memory: Vec<u8>,
     recycled: Option<u64>,
+    read_oom: Option<u64>,
     interfaces: HashMap<u64, InterfaceRef>,
     resource12_lookups: std::cell::Cell<u32>,
     legacy: HashMap<u64, crate::direct3d::programmed::com::ObjectId>,
@@ -211,6 +212,7 @@ impl Guest {
             },
             memory: vec![0; 1024],
             recycled: None,
+            read_oom: None,
             interfaces: HashMap::new(),
             resource12_lookups: Default::default(),
             legacy: HashMap::new(),
@@ -660,6 +662,9 @@ impl Host for Guest {
         self.width
     }
     fn validate_read(&self, address: u64, len: usize) -> Result<()> {
+        if self.read_oom == Some(address) {
+            return Err(Error::OUT_OF_MEMORY);
+        }
         self.range(address, len).map(|_| ())
     }
     fn output_generation(&self, address: u64, _len: usize) -> u64 {

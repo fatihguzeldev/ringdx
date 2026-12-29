@@ -4,8 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, ConstantStage, ContextInterface,
-                CpuAccess, Device, FeatureLevel, InputElement, MapMode, Texture2DDesc, TextureBind,
-                TextureUsage,
+                CpuAccess, Device, FeatureLevel, InputElement, MapMode, OutputUav, OutputUavSlot,
+                Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -175,7 +175,53 @@ impl Probe {
         ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
 
+        // Both executions use this same predicate generation. The first
+        // copy is suppressed. Its destination is a sentinel constant on
+        // which the indirect draw depends, so a wrong copy changes color.
+        let visible = device.create_occlusion_predicate().map_err(js)?;
+        ctx.begin_occlusion_predicate(&visible).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.end_occlusion_predicate(renderer, &visible)
+            .map_err(js)?;
+        let side_effect = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                Some(&[0; 16]),
+            )
+            .map_err(js)?;
+        let uav = device
+            .create_buffer_unordered_access_view(&side_effect, 0..4)
+            .map_err(js)?;
+        let only = device
+            .create_pixel_shader(&modern_shader_bytes::pixel_raw_uav_only_shader())
+            .map_err(js)?;
+        let read = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
         let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_predication(Some(&visible), true).map_err(js)?;
+        deferred
+            .copy_buffer_region(&ring, 65_792, &upload, 0..16)
+            .map_err(js)?;
+        deferred
+            .set_predication(Some(&visible), false)
+            .map_err(js)?;
+        deferred
+            .copy_buffer_region(&ring, 65_536, &upload, 0..16)
+            .map_err(js)?;
+        deferred.set_predication(None, false).map_err(js)?;
         deferred.set_vertex_shader(Some(&vs)).map_err(js)?;
         deferred.set_pixel_shader(Some(&ps)).map_err(js)?;
         deferred.set_input_layout(Some(&layout)).map_err(js)?;
@@ -199,6 +245,22 @@ impl Probe {
         }
         deferred
             .clear_render_target_view(&target, [1., 1., 1., 1.])
+            .map_err(js)?;
+        deferred
+            .draw_instanced_indirect(&arguments, 0)
+            .map_err(js)?;
+        deferred.set_pixel_shader(Some(&only)).map_err(js)?;
+        deferred
+            .set_output_merger(
+                Some((&[], None)),
+                Some((
+                    0,
+                    &[OutputUavSlot {
+                        view: Some(OutputUav::Buffer(&uav)),
+                        initial_count: u32::MAX,
+                    }],
+                )),
+            )
             .map_err(js)?;
         deferred
             .draw_instanced_indirect(&arguments, 0)
@@ -235,8 +297,7 @@ impl Probe {
             ctx.swap_device_context_state(state).map_err(js)?;
             ctx.update_buffer_region(renderer, &upload, 0, bytemuck::bytes_of(&values))
                 .map_err(js)?;
-            ctx.copy_buffer_region_with_renderer(renderer, &ring, 65_536, &upload, 0..16)
-                .map_err(js)?;
+
             ctx.copy_buffer_region_with_renderer(renderer, &ring, 65_792, &upload, 16..32)
                 .map_err(js)?;
             ctx.execute_command_list_with_state(renderer, &commands, restore)
@@ -255,6 +316,17 @@ impl Probe {
         if renderer.statistics().readbacks != readbacks {
             return Err(js("Revision one replay read GPU data on the CPU"));
         }
+        ctx.copy_buffer_with_renderer(renderer, &read, &side_effect)
+            .map_err(js)?;
+        let mapped = ctx
+            .map_buffer_with_renderer(renderer, &read, MapMode::Read)
+            .await
+            .map_err(js)?;
+        // Two executions, four pixels and +7 per fragment.
+        if mapped.bytes().unwrap() != bytemuck::bytes_of(&[0u32, 56, 0, 0]) {
+            return Err(js(format!("D3D11.1 UAV-only replay {:?}", mapped.bytes())));
+        }
+        mapped.unmap().map_err(js)?;
         for (staging, expected) in [(&copy, [64, 128, 0, 255]), (&late, [128, 0, 64, 255])] {
             let map = ctx
                 .map_texture_2d(renderer, staging, 0, 0, MapMode::Read)

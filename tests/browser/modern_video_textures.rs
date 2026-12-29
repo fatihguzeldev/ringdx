@@ -416,6 +416,55 @@ impl<'a> VideoTextureGuest<'a> {
         }
         let mutex = self.interface(alias, Interface::DxgiKeyedMutex).await?;
         self.call(mutex, 8, &[0, 0]).await?;
+        if format == 103 {
+            let d3 = self.interface(consumer, Interface::Device3).await?;
+            let desc = [49, 4, 0, 1, 1, 0];
+            self.host.words(VIDEO_DESC, &desc);
+            self.call(d3, 57, &[alias, VIDEO_DESC as u64, VIDEO_OUTPUT])
+                .await?;
+            let chroma = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+            // R8G8 can only name the interleaved chroma plane. Failure
+            // must preserve the old view and all data shared via NT.
+            for bad in [
+                [49, 4, 0, 1, 0, 0],
+                [28, 4, 0, 1, 1, 0],
+                [61, 4, 0, 1, 2, 0],
+            ] {
+                self.host.words(VIDEO_DESC, &bad);
+                if self
+                    .process
+                    .invoke(
+                        &mut self.host,
+                        self.renderer,
+                        d3,
+                        57,
+                        &[alias, VIDEO_DESC as u64, VIDEO_OUTPUT],
+                    )
+                    .await
+                    != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+                    || self.host.pointer(VIDEO_OUTPUT).map_err(js)? != chroma
+                {
+                    return Err(js(format!(
+                        "Invalid NV12 conversion {bad:?} replaced alias view"
+                    )));
+                }
+            }
+            let base = self
+                .interface(chroma, Interface::ShaderResourceView)
+                .await?;
+            for (view, slot, want) in [(base, 8, [49, 4, 0, 1, 0, 0]), (chroma, 9, desc)] {
+                self.call(view, slot, &[VIDEO_DESC as u64]).await?;
+                if self.host.memory[VIDEO_DESC..VIDEO_DESC + 16] != bytemuck::bytes_of(&want)[..16]
+                    || (slot == 9
+                        && self.host.memory[VIDEO_DESC + 16..VIDEO_DESC + 20] != 1u32.to_le_bytes())
+                {
+                    return Err(js(format!("NV12 getter {slot} lost its view")));
+                }
+            }
+            for object in [base, chroma, d3] {
+                self.call(object, 2, &[]).await?;
+            }
+        }
         let staging = self
             .texture(consumer, format, [4, 4], 0, false, false)
             .await?;

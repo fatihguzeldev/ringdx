@@ -1033,3 +1033,268 @@ fn native_plane_readback_respects_stride_padding_and_revision() {
         )
     });
 }
+
+#[test]
+fn get_dd_interface_retains_exactly_the_creating_view() {
+    let dd = factory();
+    for creator in [Version::V1, Version::V2, Version::V4] {
+        let view = dd.query_interface(creator);
+        let before = Rc::strong_count(&dd.inner);
+        let surface = view
+            .create_surface(SurfaceDesc::offscreen(2, 2, Argb8888))
+            .unwrap();
+        assert_eq!(
+            surface.version(),
+            if creator == Version::V4 {
+                Version::V4
+            } else {
+                Version::V1
+            }
+        );
+        let second = surface.query_interface(Version::V2);
+        drop(surface);
+        assert_eq!(Rc::strong_count(&dd.inner), before + 1);
+        let returned = second.creator();
+        assert_eq!(returned.version(), creator);
+        assert!(Rc::ptr_eq(&view.inner, &returned.inner));
+        assert_eq!(Rc::strong_count(&dd.inner), before + 2);
+        drop(returned);
+        assert_eq!(Rc::strong_count(&dd.inner), before + 1);
+        drop(second);
+        assert_eq!(Rc::strong_count(&dd.inner), before);
+    }
+}
+
+#[test]
+fn advertised_rops_match_all_truth_tables_and_missing_operands() {
+    let dd = factory().query_interface(Version::V1);
+    let mut hal = [0; 380];
+    hal[..4].copy_from_slice(&380u32.to_le_bytes());
+    let mut hel = hal;
+    dd.get_caps(Some(&mut hal), Some(&mut hel)).unwrap();
+    let advertised =
+        |caps: &[u8], table: u8| (caps[100 + usize::from(table / 8)] & (1 << (table % 8))) != 0;
+    for offset in [184, 228, 272] {
+        assert_eq!(&hel[offset..offset + 32], &hel[100..132]);
+    }
+    let desc = SurfaceDesc::offscreen(1, 1, Argb8888);
+    let src = dd.create_surface(desc).unwrap();
+    let dst = dd.create_surface(desc).unwrap();
+    // Each bit position selects a different (pattern, source, destination)
+    // combination, so the result byte is exactly the ROP truth table.
+    fill(&src, 0xcccccccc);
+    for table in 0..=u8::MAX {
+        let decode = |pattern| {
+            Blit::decode(
+                Version::V1,
+                0x20000,
+                Some(BlitEffects {
+                    rop: u32::from(table) << 16,
+                    pattern,
+                    ..Default::default()
+                }),
+            )
+            .map(|(blit, _)| blit)
+        };
+        assert_eq!(advertised(&hal, table), matches!(table, 0 | 0xcc | 0xff));
+        let plain = decode(None);
+        assert_eq!(advertised(&hel, table), plain.is_ok());
+        if table % 17 != 0 {
+            assert_eq!(plain, Err(Error::NoRasterOp));
+        } else {
+            plain.unwrap();
+        }
+        fill(&dst, 0xaaaaaaaa);
+        let blit = decode(Some(0xf0f0f0f0)).unwrap();
+        let absent = dst.blt(None, None, None, blit);
+        if (0..8).any(|i| (table >> i) & 1 != (table >> (i ^ 2)) & 1) {
+            assert_eq!(absent, Err(Error::InvalidParams));
+            assert_eq!(bytes(&dst), [0xaa; 4]);
+        } else {
+            absent.unwrap();
+            assert_eq!(bytes(&dst), [table; 4]);
+        }
+        fill(&dst, 0xaaaaaaaa);
+        dst.blt(None, Some(&src), None, blit).unwrap();
+        assert_eq!(bytes(&dst), [table; 4], "ROP {table:#x}");
+    }
+}
+
+#[test]
+fn window_visibility_reclips_the_original_stretch_without_masking_operand_errors() {
+    let dd = factory();
+    let src = dd
+        .create_surface(SurfaceDesc::offscreen(3, 1, Index8))
+        .unwrap();
+    let dst = dd
+        .create_surface(SurfaceDesc::offscreen(8, 1, Index8))
+        .unwrap();
+    src.backing_image()
+        .unwrap()
+        .write(|b| b[..3].copy_from_slice(&[1, 2, 3]));
+    let clip = Clipper::new();
+    clip.set_window(Some(42)).unwrap();
+    dst.set_clipper(Some(clip.clone()));
+    let stretch = || dst.blt(None, Some(&src), None, Blit::default());
+    assert_eq!(stretch(), Err(Error::NoClipList));
+    assert_eq!(
+        dst.blt(None, None, None, Blit::default()),
+        Err(Error::InvalidParams)
+    );
+    for (visible, expected) in [
+        (vec![Rect::new(2, 0, 6, 1)], [0, 0, 1, 2, 2, 2, 0, 0]),
+        (
+            vec![Rect::new(1, 0, 2, 1), Rect::new(6, 0, 8, 1)],
+            [0, 1, 1, 2, 2, 2, 3, 3],
+        ),
+        (vec![], [0, 1, 1, 2, 2, 2, 3, 3]),
+    ] {
+        clip.update_window_region(42, &visible).unwrap();
+        assert!(clip.is_changed());
+        assert_eq!(
+            clip.update_window_region(44, &[]),
+            Err(Error::InvalidParams)
+        );
+        assert!(!clip.is_changed());
+        stretch().unwrap();
+        assert_eq!(bytes(&dst), expected);
+        assert_eq!(
+            dst.blt(None, None, None, Blit::default()),
+            Err(Error::InvalidParams)
+        );
+    }
+}
+
+#[test]
+fn enumeration_and_set_surface_desc_follow_the_called_view() {
+    let dd = factory();
+    let surface = dd
+        .create_surface(SurfaceDesc {
+            system_memory: true,
+            ..SurfaceDesc::offscreen(2, 2, Argb8888)
+        })
+        .unwrap();
+    for (width, base, extended, at) in [
+        (PointerWidth::Bits32, 108usize, 124usize, 36),
+        (PointerWidth::Bits64, 120, 136, 40),
+    ] {
+        for version in [Version::V1, Version::V2, Version::V3, Version::V4] {
+            let size = if version == Version::V4 {
+                extended
+            } else {
+                base
+            };
+            let mut calls = 0;
+            dd.query_interface(version)
+                .enum_surfaces(17, width, None, |s, bytes| {
+                    calls += 1;
+                    let s = s.unwrap();
+                    assert_eq!(s.id(), surface.id());
+                    assert_eq!(
+                        s.version(),
+                        if version == Version::V4 {
+                            version
+                        } else {
+                            Version::V1
+                        }
+                    );
+                    assert_eq!(bytes.len(), size);
+                    assert_eq!(&bytes[..4], &(size as u32).to_le_bytes());
+                    false
+                })
+                .unwrap();
+            assert_eq!(calls, 1);
+            let view = surface.query_interface(version);
+            let mut bytes = vec![0; extended];
+            bytes[..4].copy_from_slice(
+                &(if size == base { extended } else { base } as u32).to_le_bytes(),
+            );
+            bytes[4..8].copy_from_slice(&0x800u32.to_le_bytes());
+            bytes[at..at + 4].copy_from_slice(&0x4000u32.to_le_bytes());
+            assert_eq!(
+                view.set_descriptor_memory(width, &bytes, 0, |_| unreachable!()),
+                Err(Error::InvalidParams)
+            );
+            bytes[..4].copy_from_slice(&(size as u32).to_le_bytes());
+            let image = Image::with_pitch(2, 2, Argb8888, 8).unwrap();
+            let result = view.set_descriptor_memory(width, &bytes[..size], 0, |span| {
+                assert_eq!((span.address, span.byte_len), (0x4000, 16));
+                Ok(image.clone())
+            });
+            if version < Version::V3 {
+                assert_eq!(result, Err(Error::InvalidParams));
+            } else {
+                result.unwrap();
+                assert_eq!(surface.backing_image().unwrap().id(), image.id());
+            }
+        }
+    }
+}
+
+#[test]
+fn restore_all_keeps_earlier_groups_when_a_later_chain_cannot_fit() {
+    let mode = DisplayMode::new(640, 480, 32, 60);
+    let dd = DirectDraw::with_modes(Version::V4, mode, vec![mode], 48).unwrap();
+    dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })
+        .unwrap();
+    let independent = dd
+        .create_surface(SurfaceDesc::offscreen(2, 2, Argb8888))
+        .unwrap();
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 2, Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    let retiring = back
+        .backing_image()
+        .unwrap()
+        .reserve_video_memory()
+        .unwrap()
+        .unwrap();
+    for s in [&independent, &front, &back] {
+        s.lose();
+    }
+    assert_eq!(dd.available_video_memory(), (48, 32));
+    assert_eq!(dd.restore_all_surfaces(), Err(Error::OutOfVideoMemory));
+    assert!(front.is_lost() && back.is_lost());
+    assert_eq!(dd.available_video_memory(), (48, 16));
+    let first = independent.backing_image().unwrap().id();
+    fill(&independent, 0x12345678);
+    drop(retiring);
+    dd.restore_all_surfaces().unwrap();
+    assert_eq!(dd.available_video_memory(), (48, 0));
+    assert_eq!(first, independent.backing_image().unwrap().id());
+    assert_eq!(&bytes(&independent)[..4], &0x12345678u32.to_le_bytes());
+    assert!(!front.is_lost() && !back.is_lost());
+}
+
+#[test]
+fn uniqueness_tracks_manual_lock_gpu_and_flip_changes_across_views() {
+    let dd = factory().query_interface(Version::V4);
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 2, Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    let alias = front.query_interface(Version::V7);
+    let mut last = front.uniqueness_value();
+    let mut changed = || {
+        let current = alias.uniqueness_value();
+        assert_ne!(current, last);
+        assert_eq!(front.uniqueness_value(), current);
+        last = current;
+    };
+    front.change_uniqueness();
+    changed();
+    front.lock(None, Access::Read).unwrap().unlock().unwrap();
+    let before = front.uniqueness_value();
+    let mut lock = front.lock(None, Access::Write).unwrap();
+    lock.bytes_mut().unwrap()[0] = 3;
+    assert_eq!(front.uniqueness_value(), before);
+    lock.unlock().unwrap();
+    changed();
+    front.backing_image().unwrap().mark_gpu_write();
+    changed();
+    let other = back.uniqueness_value();
+    front.flip(None).unwrap();
+    changed();
+    assert_ne!(back.uniqueness_value(), other);
+}

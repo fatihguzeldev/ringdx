@@ -549,6 +549,15 @@ impl Host for Guest {
         self.dxgi13.debug
     }
 
+    fn dxgi_publish_debug_interface(&mut self, iid: [u8; 16], output: u64) -> Result<()> {
+        if iid != [0xda; 16] {
+            return Err(NO_INTERFACE);
+        }
+        let ptr = (self.base + 800).to_le_bytes();
+        memory::bytes(self, output, &ptr[..memory::pointer_bytes(self)])?;
+        Ok(())
+    }
+
     fn dxgi_attach_factory_debug_stream(&mut self, factory: &dxgi::Factory) {
         self.dxgi13.debug_factory = Some(factory.clone());
     }

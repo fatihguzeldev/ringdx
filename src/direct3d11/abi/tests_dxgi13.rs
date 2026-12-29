@@ -60,7 +60,29 @@ fn factory_debug_flags_are_validated_and_retained_at_both_guest_widths() {
             );
             assert_eq!(memory::pointer(&host, output), Ok(0));
         }
-        host.dxgi13.debug = true;
+        let known = host.store(80, &[0xda; 16]);
+        for (installed, flags, request, code) in [
+            (false, 0, known, NO_INTERFACE.0),
+            (true, 0, iid, NO_INTERFACE.0),
+            (true, 1, known, Error::INVALID_ARGUMENT.0),
+            (true, 0, known, 0),
+        ] {
+            host.dxgi13.debug = installed;
+            let call = frame(&mut host, [flags, request, output, 0]);
+            let result = ready(process.invoke_export(
+                &mut host,
+                &mut renderer,
+                Export::DxgiGetDebugInterface1,
+                call,
+            ))
+            .unwrap();
+            assert_eq!(result.value, ReturnValue::HResult(code));
+            assert_eq!(result.x86_stack_argument_bytes, stack_bytes);
+            assert_eq!(
+                memory::pointer(&host, output),
+                Ok(if code == 0 { host.base + 800 } else { 0 })
+            );
+        }
         let export = frame(&mut host, [1, iid, output, 0]);
         let result = ready(process.invoke_export(
             &mut host,
@@ -311,7 +333,7 @@ fn overlay_probe_validates_device_format_and_output_before_clearing_flags() {
             process.output(&mut host, slot, object, interface).unwrap();
             memory::pointer(&host, slot).unwrap()
         };
-        let screen = publish(Object::Monitor(output), Interface::DxgiOutput3);
+        let screen = publish(Object::Monitor(output), Interface::DxgiOutput6);
         let local = publish(
             Object::Device(Device::new(adapter, &renderer)),
             Interface::Device,
@@ -324,6 +346,26 @@ fn overlay_probe_validates_device_format_and_output_before_clearing_flags() {
             ready(process.invoke(&mut host, &mut renderer, screen, 23, &[])),
             Ok(0)
         );
+        let flags = host.store(64, &[0xab; 4]);
+        for (color, device) in [(100, local), (0, other)] {
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut renderer,
+                    screen,
+                    25,
+                    &[28, color, device, flags]
+                )),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(memory::read::<4>(&host, flags), Ok([0xab; 4]));
+        }
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, screen, 28, &[0])),
+            Err(POINTER)
+        );
+        ready(process.invoke(&mut host, &mut renderer, screen, 28, &[flags])).unwrap();
+        assert_eq!(memory::read::<4>(&host, flags), Ok([0; 4]));
         let mut check = |format, device, valid| {
             let flags = host.store(64, &[0xab; 4]);
             let result = ready(process.invoke(
@@ -346,6 +388,11 @@ fn overlay_probe_validates_device_format_and_output_before_clearing_flags() {
         check(28, other, false);
         registry.publish(topology(vec![])).unwrap();
         check(28, local, false);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, screen, 28, &[flags])),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(memory::read::<4>(&host, flags), Ok([0xab; 4]));
     }
 }
 

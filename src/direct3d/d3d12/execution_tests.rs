@@ -17,6 +17,7 @@ struct Gpu {
     copies: Vec<(u64, u32, u64, u32, u32)>,
     deliveries: std::collections::VecDeque<Box<dyn FnOnce()>>,
     clears: Vec<[f32; 4]>,
+    resolves: usize,
     fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
     shader_inputs: Vec<[usize; 3]>,
@@ -47,6 +48,9 @@ impl Renderer for Gpu {
         modern::TextureSupport {
             texture_2d: matches!(format, PixelFormat::Abgr8888 | PixelFormat::Z24S8),
             depth_stencil: format == PixelFormat::Z24S8,
+            render_target: format == PixelFormat::Abgr8888,
+            sample_count_four: format == PixelFormat::Abgr8888,
+            multisample_resolve: format == PixelFormat::Abgr8888,
             mip: matches!(format, PixelFormat::Abgr8888 | PixelFormat::Z24S8),
             ..Default::default()
         }
@@ -155,6 +159,16 @@ impl Renderer for Gpu {
             signal.complete();
         }));
         Ok(done)
+    }
+
+    fn resolve_color(
+        &mut self,
+        source: &crate::graphics::Image,
+        dst: &crate::graphics::Image,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!((source.sample_count(), dst.sample_count()), (4, 1));
+        self.resolves += 1;
+        Ok(())
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
@@ -430,34 +444,65 @@ fn resident_dispatch_stream_preserves_shader_inputs_and_workgroup_barriers() {
 
 #[test]
 fn opaque_dispatch_count_uses_one_physical_packet_even_with_65537_records() {
-    const RECORDS: u32 = 65537;
-    let (mut gpu, device, allocator) = setup();
-    let args = device
-        .create_buffer(HeapType::Default, RECORDS * 16 + 4, S::COMMON)
-        .unwrap();
-    args.memory().mark_gpu_write();
-    let result = device
-        .create_buffer(HeapType::Default, 16, S::COMMON)
-        .unwrap();
-    let table = device
-        .create_compute_pipeline(&dxbc::compute_fill_shader())
-        .unwrap()
-        .create_table()
-        .unwrap();
-    table.write_uav(0, Some((&result, 0..16))).unwrap();
-    let signature = device
-        .create_command_signature(IndirectOperation::Dispatch, 16, 1)
-        .unwrap();
-    let mut list = device.create_command_list(1, &allocator).unwrap();
-    list.set_compute_table(&table);
-    list.execute_indirect(&signature, RECORDS, &args, 4, Some((&args, 0)));
-    list.close().unwrap();
-    Group::accept(&device, QueueType::Direct, 1, &[&list])
-        .unwrap()
-        .execute(&mut gpu)
-        .unwrap();
-    assert_eq!(gpu.dispatches, [(result.memory().id(), 0, 16)]);
-    assert!(args.memory().cpu_contents().is_none());
+    for records in [65_535, 65_536, 65_537] {
+        let (mut gpu, device, allocator) = setup();
+        let args = device
+            .create_buffer(HeapType::Default, records * 16 + 4, S::COMMON)
+            .unwrap();
+        args.memory().mark_gpu_write();
+        let result = device
+            .create_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS)
+            .unwrap();
+        let table = device
+            .create_compute_pipeline(&dxbc::compute_fill_shader())
+            .unwrap()
+            .create_table()
+            .unwrap();
+        table.write_uav(0, Some((&result, 0..16))).unwrap();
+        let signature = device
+            .create_command_signature(IndirectOperation::Dispatch, 16, 1)
+            .unwrap();
+        let mut list = device.create_command_list(1, &allocator).unwrap();
+        let color = device
+            .create_texture_2d([4, 4], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)
+            .unwrap();
+        let resolved = device
+            .create_render_target(4, 4, PixelFormat::Abgr8888, S::RESOLVE_DEST)
+            .unwrap();
+        let copy = device
+            .create_buffer(HeapType::Default, 16, S::COPY_DEST)
+            .unwrap();
+        list.clear_render_target(&color, [0.25; 4]);
+        list.set_compute_table(&table);
+        list.execute_indirect(&signature, records, &args, 4, Some((&args, 0)));
+        list.transition_buffer(
+            &result,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(&copy, 0, &result, 0, 16);
+        list.transition_texture(
+            &color,
+            S::RENDER_TARGET,
+            S::RESOLVE_SOURCE,
+            Transition::Full,
+        );
+        list.resolve_subresource(&resolved, &color);
+        list.close().unwrap();
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu)
+            .unwrap();
+        assert_eq!(gpu.dispatches, [(result.memory().id(), 0, 16)]);
+        assert!(args.memory().cpu_contents().is_none());
+        assert_eq!(gpu.clears, [[0.25; 4]]);
+        assert_eq!(gpu.resolves, 1);
+        assert_eq!(
+            gpu.copies,
+            [(result.memory().id(), 0, copy.memory().id(), 0, 16)]
+        );
+    }
 }
 
 #[test]

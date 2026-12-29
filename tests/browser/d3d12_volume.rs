@@ -111,8 +111,15 @@ async fn volume_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12:
     );
     let shaders = [(16. / 48., 0.), (32. / 48., 0.), (0., 1.), (0., 2.)]
         .map(|(z, lod)| modern_shader_bytes::sparse_feedback_pixel_shader_at(5, [0., 0., z], lod));
-    let sample =
-        |index: usize, address: u32| (shaders[index].as_slice(), samples + address * 512, 4, 2);
+    let sample = |index: usize, address: u32| {
+        (
+            shaders[index].as_slice(),
+            samples + address * 512,
+            4,
+            2,
+            ringdx::graphics::modern::SamplerReduction::Weighted,
+        )
+    };
     draw_tile_samples(
         device,
         &mut list,

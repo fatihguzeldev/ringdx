@@ -1,12 +1,15 @@
 // Three instances cover the same pixel. Each fragment loads its predecessor's
 // result and replaces it with 2*x+1 in both a raw and a typed ordered view.
+// A second draw applies 2*x+3 twice: chaining gives 7 -> 17 -> 37.
+// Reversing the order of the two draws would instead give 79.
 async fn verify_ordered(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
     if !device.raster_capabilities().rasterizer_ordered_views {
+        report_d3d12("SKIP D3D12 ordered UAVs: rasterizer ordered views unavailable");
         return Ok(());
     }
     let before = renderer.statistics().readbacks;
     let words = ordered_words(renderer, device).await.map_err(js)?;
-    if words != [7, 7] || renderer.statistics().readbacks != before + 1 {
+    if words != [37, 37] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!(
             "D3D12 ordered buffer and texture {words:?}, readbacks {}",
             renderer.statistics().readbacks - before
@@ -35,25 +38,34 @@ async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12
         S::UNORDERED_ACCESS,
     )?;
     let result = device.create_buffer(HeapType::Readback, 516, S::COPY_DEST)?;
-    let table = device
-        .create_graphics_pipeline(
-            &modern_shader_bytes::position_only_vertex_shader(),
-            &modern_shader_bytes::rasterizer_ordered_uav_shader(),
-            Assembly::Triangles,
-            &[VertexAttribute {
-                location: 0,
-                offset: 0,
-                format: VertexFormat::Float4,
-            }],
-        )?
-        .create_table()?;
-    table.pixel().write_uav(1, Some((&storage, 0..4)))?;
-    table.pixel().write_texture_uav(2, Some(&texture))?;
+    let pipeline = |increment| {
+        device
+            .create_graphics_pipeline(
+                &modern_shader_bytes::position_only_vertex_shader(),
+                &modern_shader_bytes::rasterizer_ordered_uav_add(increment),
+                Assembly::Triangles,
+                &[VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                }],
+            )?
+            .create_table()
+    };
+    let first = pipeline(1)?;
+    let second = pipeline(3)?;
+    for table in [&first, &second] {
+        table.pixel().write_uav(1, Some((&storage, 0..4)))?;
+        table.pixel().write_texture_uav(2, Some(&texture))?;
+    }
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.set_vertex_buffer(&vertices, 0, 16);
-    list.set_graphics_table(&table);
+    list.set_graphics_table(&first);
     list.draw_instanced(0..3, 0..3);
+    list.uav_barrier(None);
+    list.set_graphics_table(&second);
+    list.draw_instanced(0..3, 0..2);
     list.transition_buffer(
         &storage,
         S::UNORDERED_ACCESS,

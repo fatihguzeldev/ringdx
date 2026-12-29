@@ -6977,6 +6977,11 @@ pub fn fenced_pixel_uav_shader(fence: u32, height: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn rasterizer_ordered_uav_shader() -> Vec<u8> {
+    rasterizer_ordered_uav_add(1)
+}
+
+#[allow(dead_code)]
+pub fn rasterizer_ordered_uav_add(increment: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
         0x0302_009d, 0x0011_e000, 1, // raw ROV u1
@@ -6985,7 +6990,7 @@ pub fn rasterizer_ordered_uav_shader() -> Vec<u8> {
         0x0700_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0011_e006, 1,
         0x0a00_00a3, 0x0010_0022, 0, 0x4002, 0, 0, 0, 0, 0x0011_e006, 2,
         0x0700_0029, 0x0010_0032, 0, 0x0010_0e46, 0, 0x4001, 1,
-        0x0700_001e, 0x0010_0032, 0, 0x0010_0e46, 0, 0x4001, 1,
+        0x0700_001e, 0x0010_0032, 0, 0x0010_0e46, 0, 0x4001, increment,
         0x0700_00a6, 0x0011_e012, 1, 0x4001, 0, 0x0010_000a, 0,
         0x0a00_00a4, 0x0011_e0f2, 2, 0x4002, 0, 0, 0, 0, 0x0010_0556, 0,
         0x0100_003e,

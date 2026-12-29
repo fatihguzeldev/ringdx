@@ -20,6 +20,7 @@ include!("d3d12_arrays.rs");
 include!("d3d12_texture_arrays.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_ordered.rs");
+include!("d3d12_raster_queries.rs");
 include!("d3d12_buffer_target.rs");
 include!("d3d12_positions.rs");
 include!("d3d12_depth.rs");
@@ -28,6 +29,12 @@ include!("d3d12_planes.rs");
 include!("d3d12_resolve.rs");
 include!("d3d12_tiled.rs");
 include!("d3d12_volume.rs");
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = info)]
+    fn report_d3d12(message: &str);
+}
 
 fn stage<E: std::fmt::Debug>(name: &'static str) -> impl FnOnce(E) -> JsValue {
     move |error| JsValue::from_str(&format!("D3D12 {name} failed with {error:?}"))
@@ -68,6 +75,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
     verify_preraster(renderer, &device)
         .await
         .map_err(stage("pre-raster UAVs"))?;
+    verify_raster_queries(renderer, &device).await?;
     verify_ordered(renderer, &device)
         .await
         .map_err(stage("ordered views"))?;
@@ -144,9 +152,13 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
     let words = queries(renderer, &device, counted)
         .await
         .map_err(stage("queries"))?;
-    if words != [1, if counted { 64 } else { 1 }, 0, 9, 0, 9]
-        || renderer.statistics().readbacks != before + 1
-    {
+    let expected = if counted {
+        [1, 64, 0, 9, 0, 9, 0, 1, 256]
+    } else {
+        report_d3d12("SKIP D3D12 sample counts: binary occlusion only");
+        [1, 1, 0, 9, 0, 9, 0, 1, 1]
+    };
+    if words != expected || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!(
             "D3D12 occlusion and predication produced {words:?}, readbacks {}",
             renderer.statistics().readbacks - before
@@ -1381,8 +1393,8 @@ async fn queries(
     let source = device.create_buffer(HeapType::Upload, 24, S::GENERIC_READ)?;
     source.write(0, bytemuck::cast_slice(&[9u64, 1 << 45, 0]))?;
     let result = device.create_buffer(HeapType::Default, 16, S::COPY_DEST)?;
-    let readback = device.create_buffer(HeapType::Readback, 48, S::COPY_DEST)?;
-    let heap = device.create_query_heap(QueryHeapType::Occlusion, 2, 0)?;
+    let readback = device.create_buffer(HeapType::Readback, 72, S::COPY_DEST)?;
+    let heap = device.create_query_heap(QueryHeapType::Occlusion, 5, 0)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.set_render_target(&target);
@@ -1400,6 +1412,19 @@ async fn queries(
         list.end_query(&heap, kind, i);
         list.resolve_query_data(&heap, kind, i..i + 1, &result, 8 * i);
     }
+    // Keep the shader and geometry fixed. Scissor to zero or one pixel,
+    // then cover all 8x8 pixels on a four-sample attachment.
+    let msaa = device.create_texture_2d([8, 8], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)?;
+    for (i, extent) in [(2, 0), (3, 1), (4, 8)] {
+        if i == 4 {
+            list.set_render_target(&msaa);
+        }
+        list.set_scissor_rects(&[ringdx::graphics::SignedRect::new(0, 0, extent, extent)]);
+        list.begin_query(&heap, second, i);
+        list.draw_indexed_instanced(0..3, 0..1, -65533);
+        list.end_query(&heap, second, i);
+    }
+    list.resolve_query_data(&heap, second, 2..5, &readback, 48);
     list.transition_buffer(&result, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
     list.copy_buffer_region(&readback, 0, &result, 0, 16);
     list.transition_buffer(
@@ -1435,7 +1460,7 @@ async fn queries(
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    let bytes = readback.readback(renderer, 0, 48).await?;
+    let bytes = readback.readback(renderer, 0, 72).await?;
     Ok(bytes
         .chunks_exact(8)
         .map(|v| u64::from_le_bytes(v.try_into().unwrap()))

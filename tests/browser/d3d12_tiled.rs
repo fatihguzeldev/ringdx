@@ -1,4 +1,8 @@
 async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
+    if device.qualification().tiled_resources_tier < 2 {
+        report_d3d12("SKIP D3D12 tiled Tier 2: tiled texture projection unavailable");
+        return Ok(());
+    }
     let before = renderer.statistics().readbacks;
     let words = tile_words(renderer, device).await.map_err(js)?;
     if words[..7]
@@ -12,7 +16,10 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
         || words[17..20] != [0xff444444, 0x00222222, 0x00222222]
         || words[20..26] != [0, 12, 0, 99, 12, u32::MAX]
         || words[26..28] != [1, 42]
-        || words[28..] != [0.375f32.to_bits(), 0.375f32.to_bits()]
+        || words[28..30] != [0.375f32.to_bits(), 0.375f32.to_bits()]
+        || words[30..32] != [0, 0x00444444]
+        || words[32].abs_diff((191f32 / 255.).to_bits()) > 1
+        || words[33..].iter().any(|&word| word != 0)
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!("D3D12 reserved mappings {words:x?}")));
@@ -20,7 +27,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 30]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 48]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -62,7 +69,7 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     // A two-texel region straddles the 128-wide RGBA tile boundary.
     let image_heap = d3d12::TextureHeap::new(device, u64::from(2 * PAGE), PAGE.into(), 0x44)?;
     let image =
-        device.create_reserved_texture_2d([256, 128], PixelFormat::Abgr8888, 0, S::COPY_DEST)?;
+        device.create_reserved_texture_2d([256, 128], PixelFormat::Abgr8888, 4, S::COPY_DEST)?;
     let dense = device.create_texture_2d([2, 1], PixelFormat::Abgr8888, 1, 0, S::COPY_DEST)?;
     read.copy_tiles(Reserved::Texture(&image), start, span(2), &upload, 0, true);
     let pitch = BufferImageCopy {
@@ -191,6 +198,31 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
         },
     );
     check_tile_sampling(device, &mut null, &image, &readback, 6 * PAGE + 2560)?;
+    // A typed store and load on the same two texels exercise both sides
+    // of the 64 KiB page boundary. Every dispatch also probes x = -1.
+    null.transition_texture(
+        &image,
+        S::PIXEL_SHADER_RESOURCE,
+        S::UNORDERED_ACCESS,
+        Transition::Full,
+    );
+    for (i, x) in [127, 128].into_iter().enumerate() {
+        let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
+        let shader = modern_shader_bytes::compute_typed_uav_at(0x5555, 15, true, 3, [x, 0, 0]);
+        let table = device.create_compute_pipeline(&shader)?.create_table()?;
+        table.write_texture_uav(3, Some(&image))?;
+        table.write_uav(0, Some((&output, 0..32)))?;
+        null.set_compute_table(&table);
+        null.dispatch([1; 3]);
+        null.uav_barrier(None);
+        null.transition_buffer(
+            &output,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        null.copy_buffer_region(&readback, 6 * PAGE + 5120 + i as u32 * 32, &output, 0, 32);
+    }
     null.close()?;
     queue.execute_command_lists(&[&null])?;
     check_tile_atomics(&queue, &allocator, &readback, atomics)?;
@@ -241,6 +273,10 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     Ok(std::array::from_fn(|i| {
         let at = if i < 7 {
             i * PAGE as usize
+        } else if i >= 32 {
+            (6 * PAGE + 5120) as usize + 4 * (i - 32)
+        } else if i >= 30 {
+            (6 * PAGE + 4096) as usize + 512 * (i - 30)
         } else if i >= 28 {
             (7 * PAGE) as usize + (i - 28) * (PAGE - 4) as usize
         } else if i >= 20 {
@@ -360,6 +396,7 @@ fn check_tile_sampling(
         S::PIXEL_SHADER_RESOURCE,
         Transition::Full,
     );
+    use ringdx::graphics::modern::SamplerReduction::{Maximum, Minimum, Weighted};
     let mapped = modern_shader_bytes::sparse_feedback_pixel_shader(127.5 / 256., 0.);
     let edge = modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 0.);
     // Legacy DXBC keeps fixed t4/s2 slots. The standalone DXIL linker
@@ -370,13 +407,16 @@ fn check_tile_sampling(
         image,
         result,
         [
-            (mapped.as_slice(), offset, 4, 2),
-            (edge.as_slice(), offset + 512, 4, 2),
+            (mapped.as_slice(), offset, 4, 2, Weighted),
+            (edge.as_slice(), offset + 512, 4, 2, Weighted),
+            (edge.as_slice(), offset + 1536, 4, 2, Minimum),
+            (edge.as_slice(), offset + 2048, 4, 2, Maximum),
             (
                 include_bytes!("../support/dxil/sparse.ps.dxil").as_slice(),
                 offset + 1024,
                 0,
                 0,
+                Weighted,
             ),
         ],
     )
@@ -387,7 +427,15 @@ fn draw_tile_samples<'a>(
     list: &mut d3d12::CommandList,
     image: &d3d12::Texture,
     result: &d3d12::Buffer,
-    samples: impl IntoIterator<Item = (&'a [u8], u32, u32, u32)>,
+    samples: impl IntoIterator<
+        Item = (
+            &'a [u8],
+            u32,
+            u32,
+            u32,
+            ringdx::graphics::modern::SamplerReduction,
+        ),
+    >,
 ) -> d3d12::Result<()> {
     use ringdx::graphics::{
         AddressMode, BufferImageCopy, PixelFormat, Rect,
@@ -400,7 +448,7 @@ fn draw_tile_samples<'a>(
         bytemuck::cast_slice(&[[-1f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]]),
     )?;
     list.set_vertex_buffer(&vertices, 0, 16);
-    for (shader, addr, srv, smp) in samples {
+    for (shader, addr, srv, smp, reduction) in samples {
         let target = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
         let table = device
             .create_graphics_pipeline(
@@ -425,7 +473,10 @@ fn draw_tile_samples<'a>(
             lod_max: f32::MAX,
         };
         table.pixel().write_texture_srv(srv, Some(image))?;
-        table.pixel().write_sampler(smp, Some(sampler.into()))?;
+        table.pixel().write_sampler(
+            smp,
+            Some(ringdx::graphics::modern::SamplerBinding::from(sampler).with_reduction(reduction)),
+        )?;
         list.set_render_target(&target);
         list.set_graphics_table(&table);
         list.draw_instanced(0..3, 0..1);

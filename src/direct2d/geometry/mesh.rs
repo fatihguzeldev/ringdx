@@ -101,7 +101,7 @@ impl Mesh {
         let right = (r.ceil() as i32).min(clip[2]).max(left);
         let bottom = (b.ceil() as i32).min(clip[3]).max(top);
         let bounds = [left, top, right, bottom];
-        let coverage = coverage::rasterize(&vertices, self.indices(), bounds, aliased)
+        let coverage = coverage::path_mask(&vertices, self.indices(), bounds, aliased)
             .ok_or(Error::OUT_OF_MEMORY)?;
         let mask = Rc::new(Mask { bounds, coverage });
         self.0.last.replace(Some((projection, mask.clone())));

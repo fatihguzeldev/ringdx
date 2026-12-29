@@ -1,5 +1,7 @@
 //! Deterministic coverage for tessellated paths and glyph outlines.
 //! One scanline of bits keeps overlapping triangles from doubling alpha.
+mod path;
+pub(crate) use path::path_mask;
 type Point = [f64; 2];
 type Triangle = [Point; 3];
 

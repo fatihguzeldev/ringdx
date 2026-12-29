@@ -232,3 +232,50 @@ fn path_walk_indexes_canonical_segments_across_curves_and_closing_edges() {
         Err(Error::INVALID_ARGUMENT)
     );
 }
+
+#[test]
+fn cubic_segments_stay_inside_a_quarter_pixel_after_rotation_reflection_or_collapse() {
+    let g = factory().create_path_geometry();
+    let mut sink = g.open().unwrap();
+    sink.begin_figure([0., 0.], true);
+    sink.add_cubic([0., 32.], [48., -24.], [48., 8.]);
+    sink.end_figure(false);
+    sink.close().unwrap();
+    for m in [
+        Matrix::rotate(37., [2., 3.]),
+        Matrix::scale([-2., 0.5]),
+        Matrix([1., 2., 2., 4., 0., 0.]),
+    ] {
+        let tol = 0.25 / m.maximum_scale_factor().ceil();
+        let lines = g.flattened(tol).unwrap();
+        let line = &lines[0].points;
+        let mut worst = 0f32;
+        for i in 0..=2048 {
+            let t = i as f32 / 2048.;
+            let u = 1. - t;
+            let [x, y] = m.point([
+                48. * t * t * (3. * u + t),
+                96. * u * u * t - 72. * u * t * t + 8. * t * t * t,
+            ]);
+            let distance = line
+                .windows(2)
+                .map(|pair| {
+                    let [l, b] = m.point(pair[0]);
+                    let [r, e] = m.point(pair[1]);
+                    let dx = r - l;
+                    let dy = e - b;
+                    let len = dx * dx + dy * dy;
+                    let w = if len == 0. {
+                        0.
+                    } else {
+                        (((x - l) * dx + (y - b) * dy) / len).clamp(0., 1.)
+                    };
+                    (x - l - dx * w).hypot(y - b - dy * w)
+                })
+                .fold(f32::INFINITY, f32::min);
+            worst = worst.max(distance);
+        }
+        println!("matrix={m:?} max_error={worst}");
+        assert!(worst <= 0.25);
+    }
+}

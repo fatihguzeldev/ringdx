@@ -18,6 +18,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
   const fences = [];
   let retire = null,
     copied = 0,
+    canvasBytes = 0,
     maxBacklog = 0,
     waits = 0;
   const done = GPUQueue.prototype.onSubmittedWorkDone,
@@ -28,11 +29,19 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
     return promise;
   };
   GPUCommandEncoder.prototype.copyTextureToTexture = function (from, to, size) {
-    copied +=
+    const bytes =
       4 *
       (size.width ?? size[0]) *
       (size.height ?? size[1] ?? 1) *
       (size.depthOrArrayLayers ?? size[2] ?? 1);
+    // The final canvas transfer can use an identity copy instead of a
+    // render pass. It is separate from back-buffer and overlay traffic.
+    if (this.label === "DirectX identity present") {
+      if (bytes !== width * height * 4) throw Error("incomplete canvas copy");
+      canvasBytes += bytes;
+    } else {
+      copied += bytes;
+    }
     return copyTexture.call(this, from, to, size);
   };
   const rows = [];
@@ -46,7 +55,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
       if (i === warm) {
         await drain();
         before = fixture.counters();
-        copied = 0;
+        copied = canvasBytes = 0;
         maxBacklog = 0;
         waits = 0;
       }
@@ -94,11 +103,12 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
       samples * ((copy ? 4 * width * height : 0) + (overlay ? 256 : 0));
     if (
       copied !== expectedCopy ||
+      (canvasBytes !== 0 && canvasBytes !== samples * width * height * 4) ||
       (warm >= 4 && stats[0] !== samples * (overlay ? 256 : 0))
     )
       throw Error(
         "unexpected present bandwidth " +
-          JSON.stringify({ copied, expectedCopy, uploaded: stats[0] }),
+          JSON.stringify({ copied, canvasBytes, expectedCopy, uploaded: stats[0] }),
       );
     await fixture.verify(warm + samples - 1);
     return {
@@ -116,7 +126,9 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
         blockedAttempts: waits,
         textureUploadBytes: stats[0],
         explicitReadbacks: stats[1],
-        textureCopyBytes: copied,
+        textureCopyBytes: copied + canvasBytes,
+        canvasCopyBytes: canvasBytes,
+        internalCopyBytes: copied,
         drawSubmissions: stats[2],
         drawRenderPasses: stats[3],
         displayStatsAvailable: !!Number(fixture.counters()[5]),

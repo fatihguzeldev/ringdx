@@ -91,8 +91,9 @@ export async function runDirectDraw(warm, samples) {
       }
       const submit = GPUQueue.prototype.submit;
       const beginPass = GPUCommandEncoder.prototype.beginRenderPass;
+      const copyTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
       const writeTexture = GPUQueue.prototype.writeTexture;
-      const stats = { queueSubmissions: 0, renderPasses: 0, textureWrites: 0 };
+      const stats = { queueSubmissions: 0, renderPasses: 0, identityCopies: 0, textureWrites: 0 };
       const ringdx = [];
       for (let i = 0; i < warm; i++) {
         p.frame();
@@ -107,6 +108,14 @@ export async function runDirectDraw(warm, samples) {
       GPUQueue.prototype.writeTexture = function (...args) {
         stats.textureWrites++;
         return writeTexture.apply(this, args);
+      };
+      GPUCommandEncoder.prototype.copyTextureToTexture = function (source, target, size) {
+        if (this.label === "DirectX identity present") {
+          if ((size.width ?? size[0]) !== canvas.width || (size.height ?? size[1]) !== canvas.height)
+            throw Error("incomplete DirectDraw canvas copy");
+          stats.identityCopies++;
+        }
+        return copyTexture.apply(this, arguments);
       };
       GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
         stats.renderPasses++;
@@ -132,6 +141,7 @@ export async function runDirectDraw(warm, samples) {
         GPUQueue.prototype.submit = submit;
         GPUQueue.prototype.writeTexture = writeTexture;
         GPUCommandEncoder.prototype.beginRenderPass = beginPass;
+        GPUCommandEncoder.prototype.copyTextureToTexture = copyTexture;
       }
       const [uploads, uploadBytes, readbacks] = Array.from(p.stats(), (v, i) =>
         Number(v - before[i]),
@@ -145,7 +155,8 @@ export async function runDirectDraw(warm, samples) {
       if (
         (keyed && uploadBytes > samples * canvas.width * canvas.height * 2) ||
         stats.queueSubmissions !== samples * passes ||
-        stats.renderPasses !== samples * passes ||
+        (stats.identityCopies !== 0 && stats.identityCopies !== samples) ||
+        stats.renderPasses + stats.identityCopies !== samples * passes ||
         readbacks !== 0 ||
         uploads !== (stable ? 0 : samples) ||
         (expectedBytes !== null && uploadBytes !== samples * expectedBytes)

@@ -2,6 +2,7 @@
 //! All interface generations share these objects and their Immediate Mode targets.
 mod animation;
 mod frame;
+pub mod xfile;
 pub use animation::*;
 mod scene;
 pub use scene::*;

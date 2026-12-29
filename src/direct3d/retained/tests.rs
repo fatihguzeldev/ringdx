@@ -336,3 +336,78 @@ fn keys_tick_in_set_order_then_call_snapshot() -> Result<()> {
     assert_eq!(animation.delete_key(end), Err(Error::NO_SUCH_KEY));
     Ok(())
 }
+
+const SCENE: &[u8] = br#"xof 0303txt 0032
+template Extra {<58c1384c-3aed-11d1-a943-00a0c90f0a5e> DWORD marker;}
+Extra Skip {8;}
+Material Red {1;0;0;1;; 4; 0;0;0;; 0;0;0;;}
+Frame Body {
+ Frame Child {
+  Mesh Tri {
+   3; -1;-1;2;, 0;1;2;, 1;-1;2;; 1; 3;0,1,2;;
+   MeshNormals {1;0;0;-1;;1;3;0,0,0;;}
+   MeshTextureCoords {3;0;0;,0.5;1;,1;0;;}
+   MeshMaterialList {1;1;0;;{Red}}
+  }
+ }
+}
+AnimationSet Steps {
+ Animation Forward {
+  {Child}
+  AnimationKey {2;2;0;3;0,0,0;;,2;3;0,0,2;;;}
+ }
+}
+"#;
+#[test]
+fn bounded_x_file_codecs_and_named_references() -> Result<()> {
+    use xfile::*;
+    let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[2])?;
+    let scene = f.load_x(SCENE)?;
+    assert_eq!(scene.templates, ["Extra"]);
+    assert_eq!(scene.animations.len(), 1);
+    let ray = |root: &Frame| root.ray_pick([0.; 3], [0., 0., 1.], 28);
+    let hit = ray(&scene.root)?.remove(0);
+    assert_eq!(hit.point, [0., 0., 2.]);
+    assert_eq!(hit.uv, Some([0.5, 0.5]));
+    assert_eq!(hit.color, Some([1., 0., 0., 1.]));
+    scene.animations[0].set_time(1.)?;
+    assert_eq!(ray(&scene.root)?[0].point, [0., 0., 3.]);
+    for format in [Format::Text, Format::Binary, Format::Compressed] {
+        let mut bytes = vec![];
+        scene.root.save_x(format, 15, &mut bytes)?;
+        let copy = f.load(
+            Source::Stream(&mut bytes.as_slice()),
+            Selection::Name("Body"),
+            20,
+            &mut (),
+        )?;
+        let hit = ray(&copy.root)?.remove(0);
+        assert_eq!(hit.distance, 3.);
+        assert_eq!(hit.normal, Some([0., 0., -1.]));
+        assert_eq!(hit.color, Some([1., 0., 0., 1.]));
+        let before = f.objects::<FrameData>().len();
+        for len in [0, 10, 16, 21, bytes.len() - 3] {
+            assert!(f.load_x(&bytes[..len]).is_err());
+        }
+        if format == Format::Compressed {
+            bytes[24] = 0;
+            assert!(f.load_x(&bytes).is_err());
+        }
+        assert_eq!(before, f.objects::<FrameData>().len());
+    }
+    let bad = String::from_utf8(SCENE.to_vec()).unwrap();
+    for invalid in [
+        bad.replace("{Child}", "{Missing}"),
+        bad.replace("3;0,1,2", "3;0,1,9"),
+        bad.replace("3; -1", "4294967295; -1"),
+    ] {
+        let count = f.objects::<MeshData>().len();
+        assert!(matches!(f.load_x(invalid.as_bytes()), Err(Error::BAD_FILE)));
+        assert_eq!(f.objects::<MeshData>().len(), count)
+    }
+    assert!(matches!(
+        f.load(Source::Url("x"), Selection::All, 8, &mut ()),
+        Err(Error::NO_INTERNET)
+    ));
+    Ok(())
+}

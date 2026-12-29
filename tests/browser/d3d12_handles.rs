@@ -12,7 +12,19 @@ async fn verify_dxil_handles(
     {
         return Err(js(format!("DXIL indexed resources returned {result:?}")));
     }
-    verify_dxil_texture_shapes(renderer).await
+    let cache = mapped_guest::Origin::open()?;
+    let cold = verify_dxil_texture_shapes(renderer, &cache).await?;
+    if cache.counts() != (1, 0) {
+        return Err(js("DXIL cold PSO did not commit one origin record"));
+    }
+    let warm = verify_dxil_texture_shapes(renderer, &cache).await?;
+    if cache.counts() != (1, 1) || cold != warm {
+        return Err(js(format!(
+            "DXIL warm PSO differed: {cold:?} vs {warm:?}, cache counts {:?}",
+            cache.counts()
+        )));
+    }
+    cache.cleanup()
 }
 
 async fn dispatch_dxil_handles(
@@ -137,7 +149,10 @@ async fn dispatch_dxil_handles(
 
 // The first five inputs contribute distinct bits. The last checks tap order.
 // Only the chosen layer, slice or cube face is initialized from the upload.
-async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsValue> {
+async fn verify_dxil_texture_shapes(
+    renderer: &mut Renderer,
+    cache: &std::rc::Rc<mapped_guest::Origin>,
+) -> Result<[f32; 2], JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const SHADER: &[u8] = include_bytes!("../support/dxil/shapes.cs.dxil");
     let before = renderer.statistics().readbacks;
@@ -149,6 +164,7 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
         source[at..at + 8].copy_from_slice(bytemuck::cast_slice(&row));
     }
     let mut h = mapped_guest::Guest::new(&source, 516);
+    h.cache = Some(cache.clone());
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(54)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -190,7 +206,9 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
         shader,
         SHADER.len() as u64,
     ]));
+    p.begin_shader_cache_transaction(&h).map_err(js)?;
     let pipeline = create!(PipelineState12, 11, 320);
+    p.commit_shader_cache_transaction(&h).map_err(js)?;
     let queue = create!(CommandQueue12, 8, 384);
     let allocator = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12, 12, 0, 0, allocator, pipeline);
@@ -288,5 +306,5 @@ async fn verify_dxil_texture_shapes(renderer: &mut Renderer) -> Result<(), JsVal
     if result != [0., 59. + gather + 4096. * 2.] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!("DXIL texture inputs returned {result:?}")));
     }
-    Ok(())
+    Ok(result)
 }

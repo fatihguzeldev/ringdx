@@ -2,6 +2,7 @@
 use super::{ShaderError, container::Chunk};
 mod bitcode;
 mod declarations;
+mod library;
 mod lower;
 pub(crate) use lower::mesh::{Amplification, MeshResource, MeshShader};
 mod metadata;
@@ -27,8 +28,8 @@ pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -
 }
 
 /// Reflection shared by an unlinked stage and its later generic program.
-/// Only a single shader entry point has a standalone input/output signature.
 pub(crate) struct Export {
+    pub code: Vec<u8>,
     pub name: String,
     pub stage: u32,
     pub inputs: Vec<super::Input>,
@@ -36,13 +37,25 @@ pub(crate) struct Export {
 }
 
 impl Export {
-    pub(crate) fn parse(code: &[u8]) -> Result<Self> {
-        let parts = super::container::Parts::parse(code)?;
+    pub(crate) fn parse(
+        code: Vec<u8>,
+        requested: &std::collections::BTreeSet<&str>,
+    ) -> Result<Vec<Self>> {
+        let parts = super::container::Parts::parse(&code)?;
         let (chunk, _) = parts
             .program
             .filter(|(_, tag)| *tag == b"DXIL")
             .ok_or_else(|| ShaderError::unsupported(0, "state objects require DXIL"))?;
         let (profile, records) = decode(chunk)?;
+        if profile.stage == 6 {
+            return library::exports(
+                &records,
+                profile.minor,
+                requested,
+                super::root_signature(&code)?,
+                chunk.offset,
+            );
+        }
         let values = values::Values::parse(
             &records,
             chunk.offset,
@@ -64,12 +77,13 @@ impl Export {
         {
             return Err(invalid());
         }
-        Ok(Self {
+        Ok(vec![Self {
             name,
             stage: profile.stage,
             inputs: parts.input_signature()?,
             outputs: parts.output_signature()?,
-        })
+            code,
+        }])
     }
 }
 
@@ -91,7 +105,9 @@ fn decode(chunk: Chunk<'_>) -> Result<(Profile, Vec<bitcode::Record>)> {
         return Err(invalid());
     }
     let minor = model & 15;
-    if !(model >> 16 <= 5 || matches!(model >> 16, 13 | 14) && minor == 5)
+    if !(model >> 16 <= 5
+        || model >> 16 == 6 && minor >= 1
+        || matches!(model >> 16, 13 | 14) && minor == 5)
         || model & 0xfff0 != 0x60
         || minor > 5
         || chunk.word(12)? != 0x100 + minor

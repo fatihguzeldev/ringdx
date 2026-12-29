@@ -401,6 +401,14 @@ impl Body {
                 )?;
                 return Ok(None);
             }
+            (160, name, &[LibraryResource(id)]) if name.starts_with("createHandleForLib.") => {
+                let &(class, id, register) =
+                    self.sig.library.get(&id).ok_or_else(|| invalid(at))?;
+                Handle {
+                    class,
+                    index: HandleIndex::Fixed { id, register },
+                }
+            }
             (57, "createHandle", &[class, id, index, Boolean(flag)]) => {
                 let class = class.number(at)?;
                 let id = id.number(at)?;
@@ -1002,14 +1010,33 @@ pub(super) fn program(
     records: &[Record],
     at: usize,
 ) -> Result<super::Program> {
-    let count = if profile.stage == 3 { 2 } else { 1 };
-    let first = Values::parse(records, at, 0, count)?;
+    stage(parts, profile, records, None, at)
+}
+
+pub(super) fn stage(
+    parts: &Parts<'_>,
+    profile: super::Profile,
+    records: &[Record],
+    library: Option<&super::library::Entry>,
+    at: usize,
+) -> Result<super::Program> {
+    let first = match library {
+        Some(entry) => Values::library(records, at, entry.body, entry.count)?,
+        None => Values::parse(records, at, 0, if profile.stage == 3 { 2 } else { 1 })?,
+    };
     let md = Metadata::new(records, &first.values, at)?;
     let mut words = vec![profile.stage << 16 | 0x51, 0];
-    let mut sig = declarations::declarations(&mut words, parts, &md, profile, at)?;
+    let mut sig = declarations::declarations(
+        &mut words,
+        parts,
+        &md,
+        profile,
+        library.map(|entry| (entry, &first.globals)),
+        at,
+    )?;
     let sample_index = sig.sample_index;
     if let Some(hull) = sig.hull.take() {
-        let second = Values::parse(records, at, 1, count)?;
+        let second = Values::parse(records, at, 1, 2)?;
         let (control, patch) = if hull.entry == 0 {
             (first, second)
         } else {
@@ -1020,7 +1047,15 @@ pub(super) fn program(
         words.extend(hull.patch);
         function(&mut words, sig, patch, records, 1 - hull.entry, true, at)?;
     } else {
-        function(&mut words, sig, first, records, 0, false, at)?;
+        function(
+            &mut words,
+            sig,
+            first,
+            records,
+            library.map_or(0, |entry| entry.body),
+            false,
+            at,
+        )?;
     }
     words[1] = words.len() as u32;
     Ok(super::Program {

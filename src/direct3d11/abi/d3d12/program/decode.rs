@@ -220,23 +220,45 @@ pub(super) fn read(
                     .checked_sub(usize::try_from(size).map_err(|_| INVALID)?)
                     .ok_or(Error::OUT_OF_MEMORY)?;
                 let code = pipeline::bytecode(h, reader.ptr(&data, 0), size)?;
-                let export = dxbc::Export::parse(&code).map_err(api::Error::from)?;
-                let shader = Rc::new(Shader { code, export });
-                let mut aliases = reader.aliases(&data, 2)?;
-                if aliases.is_empty() {
-                    aliases.push((shader.export.name.clone(), shader.export.name.clone()));
-                }
-                for (alias, original) in aliases {
-                    if original != "*" && original != shader.export.name {
+                let aliases = reader.aliases(&data, 2)?;
+                let requested = aliases.iter().map(|(_, s)| s.as_str()).collect();
+                let exports = Shader::parse(code, &requested)
+                    .map_err(api::Error::from)?
+                    .into_iter()
+                    .map(|s| (s.name.clone(), Rc::new(s)))
+                    .collect::<BTreeMap<_, _>>();
+                // Charge expanded library stages once, regardless of alias count.
+                let expanded = exports
+                    .values()
+                    .map(|shader| shader.code.len())
+                    .sum::<usize>();
+                budget = budget
+                    .checked_sub(expanded.saturating_sub(size as usize))
+                    .ok_or(Error::OUT_OF_MEMORY)?;
+                let mut add = |key, shader| {
+                    if shaders.len() >= 4096 || shaders.insert(key, shader).is_some() {
                         return Err(INVALID);
                     }
-                    let key = if alias == "*" {
-                        shader.export.name.clone()
-                    } else {
-                        alias
-                    };
-                    if shaders.len() >= 4096 || shaders.insert(key, shader.clone()).is_some() {
-                        return Err(INVALID);
+                    Ok(())
+                };
+                if aliases.is_empty() {
+                    for (key, shader) in exports {
+                        add(key, shader)?;
+                    }
+                } else {
+                    for (alias, original) in aliases {
+                        let shader = if original == "*" && exports.len() == 1 {
+                            exports.values().next()
+                        } else {
+                            exports.get(&original)
+                        }
+                        .ok_or(INVALID)?;
+                        let key = if alias == "*" {
+                            shader.name.clone()
+                        } else {
+                            alias
+                        };
+                        add(key, shader.clone())?;
                     }
                 }
             }

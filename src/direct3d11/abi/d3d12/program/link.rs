@@ -73,7 +73,7 @@ impl Part {
             let Export::Shader(stage) = export else {
                 return Err(INVALID);
             };
-            if !present.insert(stage.shader.export.stage) {
+            if !present.insert(stage.shader.stage) {
                 return Err(INVALID);
             }
             stages.push(stage.clone());
@@ -95,10 +95,10 @@ impl Part {
             }
             let stage = stages
                 .iter()
-                .find(|s| s.shader.export.stage != 14)
+                .find(|s| s.shader.stage != 14)
                 .ok_or(INVALID)?;
             if let Some(link) = linkage(&fields, 38) {
-                check_linkage(link, &stage.shader.export.outputs, false)?;
+                check_linkage(link, &stage.shader.outputs, false)?;
             }
         } else {
             if present != BTreeSet::from([0])
@@ -109,7 +109,7 @@ impl Part {
                 return Err(INVALID);
             }
             if let Some(link) = linkage(&fields, 39) {
-                check_linkage(link, &stages[0].shader.export.inputs, true)?;
+                check_linkage(link, &stages[0].shader.inputs, true)?;
             }
             for (i, tag) in PIXEL_FIELDS.iter().enumerate() {
                 if value(&fields, 41, 16 + i * 4, 0) != 0
@@ -160,9 +160,7 @@ pub(super) fn combine(
             }
         };
         for stage in shaders {
-            let slot = stages
-                .get_mut(stage.shader.export.stage as usize)
-                .ok_or(INVALID)?;
+            let slot = stages.get_mut(stage.shader.stage as usize).ok_or(INVALID)?;
             if slot.replace(stage.shader.as_ref()).is_some()
                 || root.as_ref().is_some_and(|r| r != &stage.root)
             {
@@ -189,7 +187,7 @@ pub(super) fn combine(
             return Err(INVALID);
         }
         if let Some(link) = linkage(&part.fields, 38) {
-            check_linkage(link, &stages[0].ok_or(INVALID)?.export.inputs, true)?;
+            check_linkage(link, &stages[0].ok_or(INVALID)?.inputs, true)?;
         }
     }
     for part in [pre, ps].into_iter().flatten() {

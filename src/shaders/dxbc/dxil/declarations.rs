@@ -18,6 +18,7 @@ pub(super) struct Hull {
 
 #[derive(Default)]
 pub(super) struct Signatures {
+    pub library: std::collections::BTreeMap<usize, (u32, u32, u32)>,
     pub mesh_resources: Vec<super::MeshResource>,
     pub mesh: Option<super::lower::mesh::Outputs>,
     pub payload_bytes: u32,
@@ -142,6 +143,7 @@ pub(super) fn declarations(
     parts: &Parts<'_>,
     md: &Metadata<'_>,
     profile: super::Profile,
+    library: Option<(&super::library::Entry, &std::collections::BTreeSet<usize>)>,
     at: usize,
 ) -> Result<Signatures> {
     let super::Profile {
@@ -157,6 +159,7 @@ pub(super) fn declarations(
     };
     if md.text(kind)?
         != match stage {
+            _ if library.is_some() => "lib",
             0 => "ps",
             1 => "vs",
             2 => "gs",
@@ -169,8 +172,12 @@ pub(super) fn declarations(
     {
         return Err(invalid());
     }
-    let [entry, _, signature, resources, properties] = *md.named("dx.entryPoints")? else {
-        return Err(invalid());
+    let [entry, _, signature, resources, properties] = if let Some((entry, _)) = library {
+        entry.metadata
+    } else {
+        md.named("dx.entryPoints")?
+            .try_into()
+            .map_err(|_| invalid())?
     };
     let Value::Function {
         body: Some(entry), ..
@@ -378,10 +385,32 @@ pub(super) fn declarations(
                 return Err(ShaderError::unsupported(at, "DXIL resource range count"));
             }
             for &item in ranges {
-                let [id, _, _, space, first, count, kind, ref extra @ ..] = *md.node(item)? else {
+                let [id, global, _, space, first, count, kind, ref extra @ ..] = *md.node(item)?
+                else {
                     return Err(invalid());
                 };
                 let (kind, first, count) = (md.number(kind)?, md.number(first)?, md.number(count)?);
+                if let Some((_, used)) = library {
+                    let Value::LibraryGlobal { id: slot, .. } = md.value(global)? else {
+                        return Err(invalid());
+                    };
+                    if !used.contains(&slot) {
+                        continue;
+                    }
+                    if count != 1 || first == u32::MAX || matches!(kind, 17 | 18) && class == 1 {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXIL library resource binding",
+                        ));
+                    }
+                    if views
+                        .library
+                        .insert(slot, (class as u32, md.number(id)?, first))
+                        .is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
                 let last = if count == u32::MAX {
                     u32::MAX
                 } else {
@@ -462,6 +491,9 @@ pub(super) fn declarations(
                 words.push(md.number(space)?);
             }
         }
+    }
+    if library.is_some_and(|(_, used)| used.len() != views.library.len()) {
+        return Err(invalid());
     }
     Ok(Signatures {
         sample_index,

@@ -24,6 +24,11 @@ pub(super) enum Value {
         address: Address,
         element: u64,
     },
+    LibraryGlobal {
+        id: usize,
+        ty: u64,
+    },
+    LibraryResource(usize),
     Function {
         id: usize,
         ty: u64,
@@ -208,10 +213,18 @@ pub(super) struct Values {
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
     feedback: BTreeSet<usize>,
+    pub globals: BTreeSet<usize>,
 }
 
 impl Values {
     pub fn parse(records: &[Record], at: usize, body: u32, count: u32) -> Result<Self> {
+        Self::read(records, at, body, count, false)
+    }
+    pub fn library(records: &[Record], at: usize, body: u32, count: u32) -> Result<Self> {
+        Self::read(records, at, body, count, true)
+    }
+    fn read(records: &[Record], at: usize, body: u32, count: u32, library: bool) -> Result<Self> {
+        let mut globals = BTreeSet::new();
         let mut names = BTreeMap::new();
         let mut values = vec![];
         let mut types: Vec<(u32, u64)> = vec![];
@@ -236,6 +249,13 @@ impl Values {
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
+                // Library loads reference resources through external globals.
+                (8, 7, &[ty, 2 | 3, 0, 0, 0..=4, 0]) if library => {
+                    values.push(Value::LibraryGlobal {
+                        id: values.len(),
+                        ty,
+                    });
+                }
                 // Internal constants in address space zero, with optional unnamed_addr.
                 (
                     8,
@@ -418,9 +438,21 @@ impl Values {
                     values.push(pointer);
                 }
                 (11, _, _) => values.push(Value::Other),
-                // extractvalue #4 consumes the residency status from one
-                // specific SSA result. Count only value-producing records,
+                // Both global loads and extractvalue #4 (residency status) use
+                // relative SSA IDs. Count only value-producing records,
                 // including calls with a non-void return type.
+                (12, 20, &[delta, ty, _, 0]) if library => {
+                    let index = (values.len() + results)
+                        .checked_sub(usize::try_from(delta).map_err(|_| bad())?)
+                        .ok_or_else(bad)?;
+                    if let Some(Value::LibraryGlobal { ty: declared, .. }) = values.get(index) {
+                        if ty != *declared {
+                            return Err(bad());
+                        }
+                        globals.insert(index);
+                    }
+                    results += 1;
+                }
                 (12, 26, [delta, 4]) => {
                     let source = (values.len() + results)
                         .checked_sub(usize::try_from(*delta).map_err(|_| bad())?)
@@ -463,6 +495,7 @@ impl Values {
             names,
             values,
             feedback,
+            globals,
         })
     }
     pub fn payload_type(&self, function: usize, bytes: u32, at: usize) -> Result<u64> {

@@ -15,6 +15,14 @@ impl Body {
         let &[first, ..] = r.args.as_slice() else {
             return Err(bad());
         };
+        if let (20, &[_, ty, 0..=4, 0]) = (r.code, r.args.as_slice())
+            && let Value::LibraryGlobal { id, ty: declared } = get(first)?
+        {
+            if ty != declared {
+                return Err(bad());
+            }
+            return Ok(Some(Value::LibraryResource(id)));
+        }
         if r.code == 43 {
             let &[0 | 1, ty, base, zero, i] = r.args.as_slice() else {
                 return Err(bad());

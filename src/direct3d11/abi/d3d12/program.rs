@@ -2,7 +2,7 @@
 //! Snapshot them first, resolve named shader/partial exports second and only
 //! then link the executable. Collections never borrow guest memory.
 use super::*;
-use crate::shaders::dxbc;
+use crate::shaders::dxbc::{self, Export as Shader};
 use api::root::{Pipeline, Signature};
 use memory::at_u32 as word;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,10 +12,6 @@ mod link;
 
 const INVALID: Error = Error::INVALID_ARGUMENT;
 
-struct Shader {
-    code: Vec<u8>,
-    export: dxbc::Export,
-}
 #[derive(Clone)]
 struct Stage {
     shader: Rc<Shader>,

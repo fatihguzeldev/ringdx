@@ -19,7 +19,7 @@ fn invalid(at: usize) -> ShaderError {
 
 pub(super) struct Metadata<'a> {
     nodes: Vec<&'a Record>,
-    names: BTreeMap<String, u64>,
+    names: BTreeMap<String, &'a [u64]>,
     values: &'a [Value],
     offset: usize,
 }
@@ -36,20 +36,10 @@ impl<'a> Metadata<'a> {
                     let key = name.take().ok_or_else(|| invalid(r.offset))?;
                     if matches!(
                         key.as_str(),
-                        "dx.entryPoints" | "dx.shaderModel" | "dx.version"
-                    ) {
-                        let [id] = ids else {
-                            return Err(ShaderError::unsupported(
-                                r.offset,
-                                "DXIL entry point count",
-                            ));
-                        };
-                        if names
-                            .insert(key, id.checked_add(1).ok_or_else(|| invalid(r.offset))?)
-                            .is_some()
-                        {
-                            return Err(invalid(r.offset));
-                        }
+                        "dx.entryPoints" | "dx.shaderModel" | "dx.version" | "dx.subobjects"
+                    ) && names.insert(key, ids).is_some()
+                    {
+                        return Err(invalid(r.offset));
                     }
                 }
                 (6, _) => {}
@@ -82,7 +72,22 @@ impl<'a> Metadata<'a> {
         Ok(&r.args)
     }
     pub fn named(&self, name: &str) -> Result<&'a [u64]> {
-        self.node(*self.names.get(name).ok_or_else(|| invalid(self.offset))?)
+        let [id] = *self.names.get(name).ok_or_else(|| invalid(self.offset))? else {
+            return Err(invalid(self.offset));
+        };
+        self.node(id.checked_add(1).ok_or_else(|| invalid(self.offset))?)
+    }
+    pub fn entries(&self) -> Result<&'a [u64]> {
+        if self.names.contains_key("dx.subobjects") {
+            return Err(ShaderError::unsupported(
+                self.offset,
+                "DXIL library subobjects",
+            ));
+        }
+        self.names
+            .get("dx.entryPoints")
+            .copied()
+            .ok_or_else(|| invalid(self.offset))
     }
     pub fn text(&self, id: u64) -> Result<String> {
         let r = self.record(id)?;
@@ -121,7 +126,7 @@ impl<'a> Metadata<'a> {
         )
     }
 
-    fn property_id(&self, id: u64, tag: u32) -> Result<Option<u64>> {
+    pub fn property_id(&self, id: u64, tag: u32) -> Result<Option<u64>> {
         let props = self.node(id)?;
         let mut found = None;
         if !props.len().is_multiple_of(2) {

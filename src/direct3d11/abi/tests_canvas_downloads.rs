@@ -6,6 +6,7 @@ type Reply = Box<dyn FnOnce(dw::Result<Vec<u8>>)>;
 pub(in super::super) struct Source {
     pending: RefCell<Vec<(std::ops::Range<u64>, Reply)>>,
     signals: Cell<u32>,
+    font: Option<&'static [u8]>,
 }
 impl DwriteEvent for Source {
     fn handle(&self) -> u64 {
@@ -18,7 +19,7 @@ impl DwriteEvent for Source {
 impl dw::RemoteSource for Source {
     fn metadata(&self) -> dw::RemoteMetadata {
         dw::RemoteMetadata {
-            size: font_test_data::AHEM.len() as u64,
+            size: self.data().len() as u64,
             validator: 77,
         }
     }
@@ -28,12 +29,62 @@ impl dw::RemoteSource for Source {
     }
 }
 impl Source {
+    fn data(&self) -> &'static [u8] {
+        self.font.unwrap_or(font_test_data::AHEM)
+    }
+
     fn finish(&self) {
         let (range, complete) = self.pending.borrow_mut().remove(0);
-        complete(Ok(font_test_data::AHEM
-            [range.start as usize..range.end as usize]
-            .to_vec()));
+        complete(Ok(
+            self.data()[range.start as usize..range.end as usize].to_vec()
+        ));
     }
+}
+
+pub(super) fn downloaded_paint_face(h: &mut Guest, p: &mut Process) -> u64 {
+    Rc::get_mut(&mut h.remote).unwrap().font = Some(font_test_data::COLRV0V1);
+    let iid = h.store(96, &Interface::WriteFactory5.iid());
+    let out = h.base + 32;
+    let args = frame(h, 512, &[0, iid, out], None);
+    let created =
+        ready(p.invoke_export(h, &mut Backend, Export::DWriteCreateFactory, args)).unwrap();
+    assert_eq!(created.value, ReturnValue::HResult(0));
+    let factory = memory::pointer(h, out).unwrap();
+    macro_rules! call {
+        ($o:expr,$s:expr,$a:expr) => {
+            ready(p.invoke(h, &mut Backend, $o, $s, $a))
+        };
+    }
+    macro_rules! object {
+        ($o:expr,$s:expr,$a:expr) => {{
+            call!($o, $s, $a).unwrap();
+            memory::pointer(h, out).unwrap()
+        }};
+    }
+    let loader = object!(factory, 45, &[0, 0, out]);
+    call!(factory, 13, &[loader]).unwrap();
+    let base = wide(h, 128, "https://example.invalid/");
+    let url = wide(h, 192, "permitted.ttf");
+    let file = object!(loader, 6, &[factory, base, url, out]);
+    let reference = object!(factory, 33, &[file, 0, 0, out]);
+    assert_eq!(
+        call!(reference, 3, &[out]),
+        Err(dw::Error::REMOTE_FONT.into())
+    );
+    let queue = object!(factory, 39, &[out]);
+    call!(reference, 13, &[]).unwrap();
+    call!(queue, 6, &[0]).unwrap();
+    assert_eq!(
+        h.remote.pending.borrow()[0].0,
+        0..font_test_data::COLRV0V1.len() as u64
+    );
+    h.remote.finish();
+    assert_eq!(call!(queue, 8, &[]), Ok(1));
+    let face = object!(reference, 3, &[out]);
+    for object in [reference, file, queue, loader, factory] {
+        call!(object, 2, &[]).unwrap();
+    }
+    face
 }
 
 #[test]

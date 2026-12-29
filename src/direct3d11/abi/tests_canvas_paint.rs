@@ -119,15 +119,7 @@ fn factory8_selects_only_supported_paint_levels_and_keeps_older_translation_unch
             h.interface(factory).unwrap().id,
             h.interface(base).unwrap().id
         );
-        let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
-        p.output(
-            &mut h,
-            out,
-            Object::Canvas(Rc::new(super::super::super::canvas::Canvas::Face(face))),
-            Interface::WriteFontFace7,
-        )
-        .unwrap();
-        let face = memory::pointer(&h, out).unwrap();
+        let face = downloads::downloaded_paint_face(&mut h, &mut p);
         let ids = h.store(128, &148u16.to_le_bytes());
         let mut run = face.to_le_bytes()[..n].to_vec();
         run.extend(18f32.to_le_bytes());
@@ -232,7 +224,7 @@ fn recommended_modes_project_the_em_size_and_keep_grid_overrides_independent() {
 }
 
 #[test]
-fn context7_draws_paint_glyphs_directly_and_through_a_retained_command_list() {
+fn context7_draws_downloaded_paint_glyphs_directly_and_through_a_retained_command_list() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let (mut h, mut p, mut gpu, ctx, bitmap) = drawable_profile(width, true, true);
         let n = memory::pointer_bytes(&h);

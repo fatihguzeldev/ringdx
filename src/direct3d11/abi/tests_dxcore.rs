@@ -481,3 +481,50 @@ fn retirement_during_a_budget_callback_cancels_already_queued_delivery() {
     }
     println!("6 callback cases completed");
 }
+
+#[test]
+fn one_headless_adapter_and_tied_preferences_keep_snapshot_order_and_identity() {
+    let only = entry(1).with_preferences(true, true);
+    let registry = dxgi::AdapterRegistry::new(vec![only.clone()]).unwrap();
+    let first = registry.create_factory();
+    let original = first.enum_adapter(0).unwrap();
+    assert!(matches!(
+        original.enum_output(0),
+        Err(dxgi::Error::NOT_FOUND)
+    ));
+    let order = |factory: &dxgi::Factory, preference, expected: &[u64]| {
+        for (i, &luid) in expected.iter().enumerate() {
+            let adapter = factory
+                .enum_adapter_by_gpu_preference(i as u32, preference)
+                .unwrap();
+            assert_eq!(adapter.desc().luid, luid);
+            assert!(adapter.same_identity(&factory.adapter_with_luid(luid).unwrap()));
+        }
+        assert!(matches!(
+            factory.enum_adapter_by_gpu_preference(expected.len() as u32, preference),
+            Err(dxgi::Error::NOT_FOUND)
+        ));
+    };
+    for p in 0..=2 {
+        order(&first, p, &[1]);
+    }
+    let low = |id| entry(id).with_preferences(true, false);
+    let high = |id| entry(id).with_preferences(false, true);
+    registry
+        .publish(vec![entry(1), high(4), low(3), high(5), low(2)])
+        .unwrap();
+    let second = registry.create_factory();
+    order(&second, 0, &[1, 4, 3, 5, 2]);
+    order(&second, 1, &[3, 2, 1, 4, 5]);
+    order(&second, 2, &[4, 5, 1, 3, 2]);
+    assert!(!first.is_current());
+    assert!(second.enum_adapter(0).unwrap().same_identity(&original));
+    let retired = second.enum_adapter(3).unwrap();
+    registry.publish(vec![low(2), only, high(4)]).unwrap();
+    let last = registry.create_factory();
+    assert!(original.is_valid() && last.enum_adapter(1).unwrap().same_identity(&original));
+    assert!(!retired.is_valid());
+    order(&first, 2, &[1]);
+    order(&second, 2, &[4, 5, 1, 3, 2]);
+    order(&last, 2, &[1, 4, 2]);
+}

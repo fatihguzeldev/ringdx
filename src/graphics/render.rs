@@ -1013,6 +1013,23 @@ pub trait Renderer {
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())
     }
+    /// The indicated pixels become undefined at this point in the command
+    /// stream. None covers all aspects. A backend may keep the physical bytes.
+    fn discard_image_region(
+        &mut self,
+        _image: &Image,
+        _aspect: Option<super::modern::TextureAspect>,
+        _region: Rect,
+    ) {
+    }
+    /// The same hint for the named byte interval of a physical allocation.
+    fn discard_buffer_region(
+        &mut self,
+        _buffer: &super::modern::BufferMemory,
+        _range: std::ops::Range<u32>,
+    ) {
+    }
+
     fn discard_offered_images(&mut self, _images: &[Image]) -> Result<(), RenderError> {
         Ok(())
     }

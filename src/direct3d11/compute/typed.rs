@@ -73,6 +73,10 @@ impl TypedView {
 pub struct TextureUnorderedAccessView(pub(super) Device, pub(super) Rc<TypedView>);
 
 impl TextureUnorderedAccessView {
+    pub(in crate::direct3d11) fn discard_images(&self) -> &[Image] {
+        &self.1.images
+    }
+
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
         crate::direct3d11::weak_native(&self.1)
     }

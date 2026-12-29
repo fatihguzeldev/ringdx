@@ -413,14 +413,24 @@ mod tests {
             Err(Error::INVALID_ARGUMENT)
         );
         deferred
-            .record_discard_hint(super::super::TextureResource::Buffer(other))
+            .record_discard_hint(
+                super::super::revision1_discard::DiscardTarget::Resource(
+                    super::super::TextureResource::Buffer(other),
+                ),
+                None,
+            )
             .unwrap();
         assert_eq!(
             deferred.record_copy_intent(CopyIntent::NoOverwrite, key, |_| unreachable!()),
             Err(Error::INVALID_ARGUMENT)
         );
         deferred
-            .record_discard_hint(super::super::TextureResource::Buffer(buffer.clone()))
+            .record_discard_hint(
+                super::super::revision1_discard::DiscardTarget::Resource(
+                    super::super::TextureResource::Buffer(buffer.clone()),
+                ),
+                None,
+            )
             .unwrap();
         deferred
             .record_copy_intent(

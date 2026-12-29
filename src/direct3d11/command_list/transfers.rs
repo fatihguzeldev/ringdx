@@ -2,8 +2,9 @@ use super::{DeferredContext, Work};
 use crate::{
     direct3d11::{
         Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
-        Texture3D, TextureBox, TextureResource, VolumeData,
-        revision1::{ClearTarget, CopyIntent, DiscardKey, discard_allowed},
+        Texture3D, TextureBox, VolumeData,
+        revision1::{ClearTarget, CopyIntent, DiscardKey},
+        revision1_discard::DiscardTarget,
         texture::DeferredVolumeMapping,
     },
     graphics::{PixelFormat, Rect, Renderer, SignedRect},
@@ -28,7 +29,7 @@ pub(super) enum Transfer {
     GenerateMips(ShaderResourceView),
     ClearDepth(DepthStencilView, Option<f32>, Option<u8>),
     ClearView(ClearTarget, [f32; 4], Option<Box<[SignedRect]>>),
-    DiscardHint(TextureResource),
+    DiscardHint(DiscardTarget, Option<Box<[SignedRect]>>),
     UpdateBufferRegion(Buffer, u32, Rc<[u8]>),
     UpdateVolume(Texture3D, u32, Option<TextureBox>, Rc<[u8]>, u32, u32),
     DiscardVolume(DeferredVolumeMapping),
@@ -216,12 +217,18 @@ impl DeferredContext {
 
     pub(in crate::direct3d11) fn record_discard_hint(
         &mut self,
-        resource: TextureResource,
+        target: DiscardTarget,
+        rects: Option<Box<[SignedRect]>>,
     ) -> Result<()> {
-        let key = DiscardKey::resource(&resource);
-        self.record_copy_intent(CopyIntent::Discard, key, |context| {
-            context.record_work(Work::Transfer(Transfer::DiscardHint(resource)))
-        })
+        // A partial view must not enable NO_OVERWRITE on the entire resource.
+        if let DiscardTarget::Resource(resource) = &target {
+            return self.record_copy_intent(
+                CopyIntent::Discard,
+                DiscardKey::resource(resource),
+                |context| context.record_work(Work::Transfer(Transfer::DiscardHint(target, rects))),
+            );
+        }
+        self.record_work(Work::Transfer(Transfer::DiscardHint(target, rects)))
     }
 
     pub(in crate::direct3d11) fn record_copy_intent(
@@ -364,9 +371,9 @@ impl Transfer {
             Self::ClearView(target, color, rects) => {
                 target.clear(context, renderer, *color, rects.as_deref())
             }
-            // Preserving backing is a legal backend choice. Playback retains the
-            // target and does not flush, materialize, or disturb untouched contents.
-            Self::DiscardHint(resource) => discard_allowed(&context.device(), resource),
+            Self::DiscardHint(target, rects) => {
+                target.execute(&context.device(), renderer, rects.as_deref())
+            }
             Self::UpdateBufferRegion(buffer, offset, bytes) => {
                 context.apply_update_region(renderer, buffer, *offset, bytes.clone())
             }

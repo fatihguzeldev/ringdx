@@ -36,6 +36,7 @@ pub mod queries;
 mod removal;
 mod resources;
 mod revision1;
+mod revision1_discard;
 pub use revision1::{ContextInterface, DeviceContextState};
 mod sampler;
 mod shader;

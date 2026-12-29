@@ -4,9 +4,8 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::direct3d11::{
-    ConstantStage, ContextInterface, TextureResource,
-    creation::SDK_VERSION,
-    revision1::{ClearTarget, discard_allowed},
+    ConstantStage, ContextInterface, TextureResource, creation::SDK_VERSION,
+    revision1::ClearTarget, revision1_discard::DiscardTarget,
 };
 use crate::graphics::{Renderer, SignedRect};
 use std::{cell::RefCell, rc::Rc};
@@ -121,42 +120,48 @@ impl Process {
     fn discard1(
         &self,
         host: &impl Host,
-        renderer: &impl Renderer,
+        renderer: &mut impl Renderer,
         context: &Object,
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(if slot == 133 { 3 } else { 1 })?;
-        let resource = if slot == 117 {
-            match self.get(host, args[0], Interface::Resource)? {
-                Object::Buffer(buffer) => TextureResource::Buffer(buffer),
-                Object::Texture2D(texture) => TextureResource::Texture2D(texture),
-                Object::Texture3D(texture) => TextureResource::Texture3D(texture),
+        let target = if slot == 117 {
+            DiscardTarget::Resource(match self.get(host, args[0], Interface::Resource)? {
+                Object::Buffer(b) => TextureResource::Buffer(b),
+                Object::Texture2D(t) => TextureResource::Texture2D(t),
+                Object::Texture3D(t) => TextureResource::Texture3D(t),
                 _ => return Err(Error::INVALID_ARGUMENT),
-            }
+            })
         } else {
             match self.get(host, args[0], Interface::View)? {
-                Object::RenderTarget(view) => view.resource(),
-                Object::DepthStencil(view) => TextureResource::Texture2D(view.resource()),
-                Object::TextureSrv(view) => view.resource(),
-                Object::BufferSrv(view) => TextureResource::Buffer(view.resource()),
-                Object::BufferUav(view) => TextureResource::Buffer(view.resource()),
-                Object::TextureUav(view) => view.resource(),
+                Object::RenderTarget(v) => DiscardTarget::Color(v),
+                Object::DepthStencil(v) => DiscardTarget::Depth(v),
+                Object::TextureSrv(v) => DiscardTarget::Sampled(v),
+                Object::TextureUav(v) => DiscardTarget::Storage(v),
+                Object::BufferSrv(v) => {
+                    DiscardTarget::buffer(v.resource(), v.elements(), v.typed_format())?
+                }
+                Object::BufferUav(v) => {
+                    DiscardTarget::buffer(v.resource(), v.elements(), v.typed_format())?
+                }
                 _ => return Err(Error::INVALID_ARGUMENT),
             }
         };
-        if slot == 133 && args[1] != 0 {
-            let size = (args.u32(2) as usize)
-                .checked_mul(16)
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            memory::span(host, args[1], size)?;
-            host.validate_read(args[1], size)?;
-        }
+        let rects = if slot == 133 && args.u32(2) != 0 {
+            rectangles(host, args[1], args.u32(2))?
+        } else {
+            None
+        };
         let device = super::bindings::immediate_view(context).device();
         device.dxgi_device().check_renderer(renderer)?;
-        discard_allowed(&device, &resource)?;
-        if let Object::Deferred(context) = context {
-            context.borrow_mut().record_discard_hint(resource)?;
+        match context {
+            Object::Deferred(ctx) => {
+                target.validate(&device)?;
+                ctx.borrow_mut().record_discard_hint(target, rects)?;
+            }
+            Object::Immediate(_) => target.execute(&device, renderer, rects.as_deref())?,
+            _ => unreachable!(),
         }
         Ok(0)
     }

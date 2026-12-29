@@ -306,3 +306,130 @@ fn context1_output_state_interfaces_use_native_descriptor_sizes() {
         assert_eq!(memory::pointer(&host, state_out).unwrap(), rasterizer);
     }
 }
+
+#[test]
+fn discard_view1_captures_clipped_regions_and_resolves_each_replay() {
+    use crate::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::{
+            Image, PixelFormat, Rect,
+            modern::{DepthReadOnly, TextureAspect, TextureSupport},
+        },
+    };
+    #[derive(Default)]
+    struct Probe(Vec<(u64, u64, Option<TextureAspect>, Rect)>);
+    impl Renderer for Probe {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn modern_texture_support(&self, f: PixelFormat) -> TextureSupport {
+            TextureSupport {
+                mip: true,
+                ..Backend.modern_texture_support(f)
+            }
+        }
+        fn discard_image_region(&mut self, image: &Image, aspect: Option<TextureAspect>, r: Rect) {
+            self.0.push((image.id(), image.revision(), aspect, r));
+        }
+    }
+    let mut host = Guest::new(PointerWidth::Bits64);
+    let factory = factory();
+    let mut backend = Probe::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+    let mut process = Process::new(factory);
+    let desc = Texture2DDesc {
+        width: 8,
+        height: 8,
+        mip_levels: 2,
+        usage: TextureUsage::Default,
+        bind: TextureBind::RENDER_TARGET,
+        format: PixelFormat::Abgr8888,
+    };
+    let texture = device.create_texture_2d_array(desc, 2, None).unwrap();
+    let view = device
+        .create_render_target_view_at_layer(&texture, 1, 1)
+        .unwrap();
+    let selected = texture.storage.subresource(1, 1).unwrap();
+    let address = host.base + 64;
+    process
+        .output(
+            &mut host,
+            address,
+            Object::RenderTarget(view),
+            Interface::RenderTargetView,
+        )
+        .unwrap();
+    let pointer = memory::pointer(&host, address).unwrap();
+    let args = [pointer, host.base + 96, 2];
+    for (i, word) in [-2i32, 1, 2, 5, 12, 12, 14, 14].into_iter().enumerate() {
+        host.store(96 + i * 4, &word.to_le_bytes());
+    }
+    let immediate = device.immediate_context();
+    let deferred = Rc::new(RefCell::new(device.create_deferred_context().unwrap()));
+    for context in [
+        Object::Immediate(immediate.clone()),
+        Object::Deferred(deferred.clone()),
+    ] {
+        process
+            .context1_call(
+                &mut host,
+                &mut backend,
+                context,
+                133,
+                memory::Arguments::new(&args),
+            )
+            .unwrap();
+    }
+    let expected = Rect {
+        left: 0,
+        top: 1,
+        right: 2,
+        bottom: 4,
+    };
+    assert_eq!(
+        backend.0,
+        [(
+            selected.id(),
+            selected.revision(),
+            Some(TextureAspect::Color),
+            expected
+        )]
+    );
+    let list = deferred.borrow_mut().finish_command_list().unwrap();
+    host.memory[96..128].fill(0);
+    for byte in [7, 9] {
+        selected.replace_bytes(&[byte; 64]).unwrap();
+        let version = selected.revision();
+        immediate.execute_command_list(&mut backend, &list).unwrap();
+        assert_eq!(
+            backend.0.last(),
+            Some(&(selected.id(), version, Some(TextureAspect::Color), expected))
+        );
+        selected
+            .try_read(|data| assert_eq!(&data[..16], &[byte; 16]))
+            .unwrap();
+    }
+    assert_eq!(backend.0.len(), 3);
+    let depth = device
+        .create_texture_2d(
+            Texture2DDesc {
+                format: PixelFormat::Z24S8,
+                bind: TextureBind::DEPTH_STENCIL,
+                mip_levels: 1,
+                ..desc
+            },
+            None,
+        )
+        .unwrap();
+    let view = device
+        .create_depth_stencil_view_at_layer(&depth, 0, 0, DepthReadOnly::DEPTH)
+        .unwrap();
+    crate::direct3d11::revision1_discard::DiscardTarget::Depth(view)
+        .execute(&device, &mut backend, None)
+        .unwrap();
+    assert_eq!(backend.0.len(), 4);
+    assert_eq!(backend.0[3].2, Some(TextureAspect::Stencil));
+}

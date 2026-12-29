@@ -259,7 +259,37 @@ impl Process {
             .value
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
-        let Recording { list, state } = &mut *recording;
+        let result = self.record_command12(h, child, slot, a, &mut recording);
+        if let Err(error) = result {
+            // A bad guest address is an ABI fault, not a command. Other
+            // validation failures on void methods retire through Close.
+            if slot >= 11 && error != super::super::POINTER {
+                recording.list.defer_error(api::Error(error.0));
+                return Ok(0);
+            }
+            if slot == 9 || slot >= 11 {
+                self.factory.diagnose(
+                    if slot == 9 {
+                        "ID3D12GraphicsCommandList::Close"
+                    } else {
+                        "ID3D12GraphicsCommandList::Record"
+                    },
+                    error.0,
+                );
+            }
+        }
+        result
+    }
+
+    fn record_command12(
+        &self,
+        h: &impl Host,
+        child: &Child<RefCell<Recording>>,
+        slot: u32,
+        a: Arguments<'_>,
+        recording: &mut Recording,
+    ) -> Result<u64> {
+        let Recording { list, state } = recording;
         if list.kind() == api::QueueType::VideoProcess && slot >= 10 {
             match slot {
                 10 => list.reset(&self.allocator12(h, a[0])?.value)?,
@@ -314,6 +344,10 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
+            // Unbinding a shading-rate image and restoring 1x1 with
+            // default combiners require no optional VRS capability.
+            77 if a.u32(0) == 0 && a[1] == 0 => {}
+            78 if a[0] == 0 => {}
             81..=83 | 85 => list.defer_error(api::Error::UNSUPPORTED),
             68 | 80 | 86 | 87 | 94 | 95 => {
                 let result = match slot {

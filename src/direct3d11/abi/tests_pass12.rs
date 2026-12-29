@@ -83,7 +83,7 @@ struct Fixture {
 impl Fixture {
     fn new(width: PointerWidth) -> Self {
         let mut host = Guest::new(width);
-        let mut process = Process::new(factory());
+        let mut process = Process::new(factory().at_current_snapshot_with_flags(1));
         let gpu = Gpu::default();
         let output = host.base + 64;
         process
@@ -1097,6 +1097,84 @@ fn empty_async_batches_still_respect_recording_scope() {
             f.call(list, slot, &[0; 6][..n]).unwrap();
             f.call(list, 69, &[]).unwrap();
             assert_eq!(f.call(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
+    }
+}
+
+#[test]
+fn every_graphics_command_slot_isolated_from_its_neighbor_generation() {
+    use super::super::POINTER;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        for slot in 11..98 {
+            let allocator = f.make(Interface::CommandAllocator12, 9, &[0]);
+            let iid = Interface::GraphicsCommandList12_12;
+            let list = f.make(iid, 12, &[0, 0, allocator, 0]);
+            let count = iid.signature(slot).unwrap().args as usize - 1;
+            let args = vec![0; count];
+            let sentinel = f.host.store(592, &[0xcd; 32]);
+            let result = f.call(list, slot, &args);
+            let close = f.call(list, 9, &[]);
+            // Each zero argument tuple is intentional. Pointer faults never
+            // reach the recorder. Null unbinds, empty batches and dynamic
+            // defaults are legal, while invalid state poisons this list only.
+            let (record_status, close_status) = match slot {
+                15..=19 | 25 | 27 | 51..=54 | 59 | 64 | 84 | 87 | 91..=93 => (Err(POINTER), Ok(0)),
+                12..=14 | 31..=34 | 37..=42 | 47..=50 | 68 | 69 | 79 | 86 | 94 => {
+                    (Ok(0), Err(Error::INVALID_ARGUMENT))
+                }
+                56..=58 | 60..=62 | 65..=67 | 70..=76 | 81..=83 | 85 => {
+                    (Ok(0), Err(Error::UNSUPPORTED))
+                }
+                11
+                | 20..=24
+                | 26
+                | 28..=30
+                | 35
+                | 36
+                | 43..=46
+                | 55
+                | 63
+                | 77
+                | 78
+                | 80
+                | 88..=90
+                | 95..=97 => (Ok(0), Ok(0)),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                (result, close),
+                (record_status, close_status),
+                "slot {slot}"
+            );
+            let diagnostic = record_status
+                .err()
+                .map(|e| ("ID3D12GraphicsCommandList::Record", e))
+                .or_else(|| {
+                    close_status
+                        .err()
+                        .map(|e| ("ID3D12GraphicsCommandList::Close", e))
+                });
+            assert_eq!(
+                f.process.factory.next_diagnostic(),
+                diagnostic.map(|(operation, error)| dxgi::Diagnostic {
+                    operation,
+                    status: error.0
+                }),
+                "slot {slot}"
+            );
+            assert_eq!(memory::read::<32>(&f.host, sentinel).unwrap(), [0xcd; 32]);
+            if let Err(error) = close_status {
+                assert_eq!(f.call(list, 10, &[allocator, 0]), Err(error));
+            }
+            let fresh = f.make(iid, 12, &[0, 0, allocator, 0]);
+            assert_eq!(f.call(fresh, 9, &[]), Ok(0));
+            assert!(
+                f.gpu.colors.is_empty()
+                    && f.gpu.depth.is_empty()
+                    && f.gpu.resolved.is_empty()
+                    && f.gpu.integers.is_empty()
+            );
         }
     }
 }

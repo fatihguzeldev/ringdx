@@ -78,3 +78,113 @@ fn reparent_and_transform_without_draw() -> Result<()> {
     assert_eq!(c.world_matrix(), IDENTITY);
     Ok(())
 }
+
+#[test]
+fn mip_callbacks_publish_only_after_success() -> Result<()> {
+    use crate::directdraw::{DirectDraw, Version as DD};
+    let dd = DirectDraw::new(DD::V7);
+    dd.set_cooperative_level(crate::directdraw::CooperativeLevel::Exclusive { window: 1 })?;
+    let f = Direct3DRMCreate()?;
+    let t = f.create_texture(Pixels {
+        width: 4,
+        height: 4,
+        argb: vec![42; 16],
+    })?;
+    let s = t.resolve_surface(&dd)?;
+    let m = s.mip_level(1)?.texture_image()?;
+    let before = m.revision();
+    let mut calls = 0;
+    assert_eq!(
+        t.generate_mips(
+            &dd,
+            &mut Recorder::default(),
+            Some(&mut |_, out| {
+                calls += 1;
+                out.fill(1);
+                if calls == 2 {
+                    Err(Error::BAD_VALUE)
+                } else {
+                    Ok(())
+                }
+            })
+        ),
+        Err(Error::BAD_VALUE)
+    );
+    assert_eq!(m.revision(), before);
+    t.set_color_key(Some(0));
+    assert_eq!(t.generate_mips(&dd, &mut Recorder::default(), None)?, 2);
+    assert_eq!(t.generate_mips(&dd, &mut Recorder::default(), None)?, 0);
+    assert_eq!(f.texture_from_surface(&s)?.original_surface()?.id(), s.id());
+    let mut pixels = t.pixels()?;
+    pixels.argb[1] = 43;
+    t.set_pixels(pixels)?;
+    assert_eq!(t.generate_mips(&dd, &mut Recorder::default(), None)?, 2);
+    Ok(())
+}
+
+use crate::graphics::{Clear, Draw, PreparedDraw, PreparedGeometryId, RenderError, Renderer};
+#[derive(Default)]
+struct Recorder {
+    draws: Vec<(u64, usize, [f32; 4])>,
+    clears: Vec<u64>,
+    prepared: Vec<PreparedGeometryId>,
+}
+impl Renderer for Recorder {
+    fn draw(&mut self, d: Draw<'_>) -> std::result::Result<(), RenderError> {
+        self.draws
+            .push((d.target.id(), d.indices.len(), d.vertices[0].color));
+        Ok(())
+    }
+    fn draw_prepared(&mut self, p: PreparedDraw<'_>) -> std::result::Result<(), RenderError> {
+        let (d, id) = p.into_parts();
+        self.prepared.push(id);
+        self.draw(d)
+    }
+    fn clear(&mut self, c: Clear<'_>) -> std::result::Result<(), RenderError> {
+        self.clears.push(c.target.id());
+        Ok(())
+    }
+}
+
+fn triangle(f: &Factory) -> Result<Mesh> {
+    let m = f.create_mesh_builder()?;
+    m.add_vertices(&[[-1., -1., 2.], [0., 1., 2.], [1., -1., 2.]])?;
+    m.add_face(&[0, 1, 2].map(Corner::new), Appearance::default())?;
+    Ok(m)
+}
+
+#[test]
+fn indexed_mesh_edits_validate_before_publication() -> Result<()> {
+    let f = Direct3DRMCreate()?;
+    let m = f.create_mesh_builder()?;
+    m.add_vertices(&[
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [2., 2., 0.],
+        [1., 1., 0.],
+        [0., 2., 0.],
+    ])?;
+    let face = m.add_face(&[0, 1, 2, 3, 4].map(Corner::new), Appearance::default())?;
+    assert_eq!(face.triangles().len(), 3);
+    let vertices = m.vertices();
+    for [a, b, c] in face.triangles().into_iter().map(|t| t.map(|i| vertices[i])) {
+        assert!(cross(sub(b, a), sub(c, a))[2] > 0.);
+    }
+    assert_eq!(m.truncate_vertices(4), Err(Error::ELEMENT_IN_USE));
+    assert_eq!(m.set_vertices(2, &[vertices[1]]), Err(Error::BAD_VALUE));
+    assert_eq!(m.vertices(), vertices);
+    m.generate_normals(0.5, 2)?;
+    assert_eq!(face.corners()[0].normal, Some([0., 0., 1.]));
+    let nested = triangle(&f)?;
+    let held = nested.face(0)?;
+    m.add_submesh(&nested)?;
+    assert_eq!(nested.add_submesh(&m), Err(Error::BAD_OBJECT));
+    m.remove_submesh(&nested)?;
+    drop(nested);
+    assert_eq!(held.triangles(), [[0, 1, 2]]);
+    m.take_changes();
+    m.set_vertices(1, &[[3., 0., 0.]])?;
+    assert_eq!(m.take_changes().vertices, Some(1..2));
+    assert_eq!(m.bounds().unwrap().max, [3., 2., 0.]);
+    Ok(())
+}

@@ -1,6 +1,11 @@
 //! Direct3D Retained Mode. The host owns guest addresses, vtables and callbacks.
 //! All interface generations share these objects and their Immediate Mode targets.
 mod frame;
+mod mesh;
+pub use mesh::*;
+mod texture;
+use crate::directdraw::Surface;
+pub use texture::*;
 mod interface;
 use super::transform::{dot, inverse_normal, multiply, normalize, transform};
 use super::{Direct3dError, IDENTITY, Matrix};

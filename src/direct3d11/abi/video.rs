@@ -363,6 +363,7 @@ impl Process {
                             40 => s.frame_format,
                             41 => s.color,
                             50 => u32::from(s.auto),
+                            _ if s.color == 0 => 0,
                             _ => 6 + ((s.color & 4) >> 1) + u32::from(s.color & 48 == 32),
                         };
                         return memory::bytes(h, a[2], &value.to_le_bytes());

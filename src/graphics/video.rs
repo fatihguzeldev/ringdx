@@ -42,6 +42,13 @@ impl VideoProcess {
         let t = self.transform;
         let luma = &self.luma_or_rgb;
         let output = &self.output;
+        if [Some(luma), self.chroma.as_ref(), Some(output)]
+            .into_iter()
+            .flatten()
+            .any(|image| image.leased() || image.is_offered())
+        {
+            return Err(RenderError::InvalidCall);
+        }
         let valid = |image: &Image, rect: Rect| {
             image.sample_count() == 1
                 && rect.right > rect.left

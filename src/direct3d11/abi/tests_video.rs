@@ -104,6 +104,11 @@ fn video_iids_share_identity_and_blt_snapshots_only_valid_progressive_or_bob_str
             &[vp, 0, 1, 0.25f32.to_bits().into()],
         ))
         .unwrap();
+        for space in [0, 6, 7, 8, 9] {
+            ready(p.invoke(&mut h, &mut backend, ctx, 74, &[vp, 0, space])).unwrap();
+            ready(p.invoke(&mut h, &mut backend, ctx, 76, &[vp, 0, out])).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 64) as u64, space);
+        }
         let size = memory::pointer_bytes(&h);
         let stream = h.store(320, [1u32, 0, 1, 0, 0].map(u32::to_le_bytes).as_flattened());
         h.store(
@@ -121,6 +126,7 @@ fn video_iids_share_identity_and_blt_snapshots_only_valid_progressive_or_bob_str
         let op = &backend.0[0];
         assert_eq!(op.transform.field, VideoField::Bottom);
         assert_eq!(op.transform.alpha, 0.25);
+        assert!(op.transform.bt709 && !op.transform.limited);
         assert_eq!(op.transform.frame, 7);
         assert_eq!(op.chroma.as_ref().unwrap().height(), 2);
     }
@@ -240,4 +246,83 @@ fn video12_feature_queries_and_guest_list_use_the_process_queue_only() {
         call!(list, 21, &[processor, output, 2, input]).unwrap();
         assert_eq!(call!(list, 9, &[]), Err(Error::UNSUPPORTED));
     }
+}
+
+#[test]
+fn video_output_follows_presentation_rotation_and_excludes_leased_images() {
+    use crate::graphics::{Rect, VideoTransform};
+    let mut backend = VideoBackend::default();
+    let f = factory();
+    let d = Device::new(f.enum_adapter(0).unwrap(), &backend);
+    let mut window = WindowBackend::default();
+    let mut chain = ready(f.create_swap_chain(
+        d.dxgi_device(),
+        &mut window,
+        dxgi::SwapChainDesc {
+            width: 4,
+            height: 4,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 2,
+            effect: dxgi::SwapEffect::Sequential,
+            output: dxgi::Output::Window {
+                handle: 17,
+                extent: [4, 4],
+            },
+        },
+    ))
+    .unwrap();
+    let back = chain.get_buffer(0).unwrap();
+    let view = d
+        .texture_from_back_buffer(back.clone())
+        .unwrap()
+        .video_view(true, 0, 0)
+        .unwrap();
+    let src = d
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap()
+        .video_view(false, 0, 0)
+        .unwrap();
+    let rect = Rect {
+        left: 0,
+        top: 0,
+        right: 4,
+        bottom: 4,
+    };
+    let transform = VideoTransform {
+        source: rect,
+        destination: rect,
+        field: VideoField::Progressive,
+        frame: 0,
+        bt709: false,
+        limited: false,
+        alpha: 1.,
+        background: [0.; 4],
+    };
+    let c = d.immediate_context();
+    let initial = back.storage_id();
+    c.process_video(&mut backend, &src, &view, transform)
+        .unwrap();
+    assert_eq!(backend.0[0].output.id(), initial);
+    ready(chain.present(&mut window, 0, 0)).unwrap();
+    assert_ne!(back.storage_id(), initial);
+    let held = back.image().lock_region(rect, true).unwrap();
+    assert!(
+        c.process_video(&mut backend, &src, &view, transform)
+            .is_err()
+    );
+    assert_eq!(backend.0.len(), 1);
+    drop(held);
+    c.process_video(&mut backend, &src, &view, transform)
+        .unwrap();
+    assert_eq!(backend.0[1].output.id(), back.storage_id());
 }

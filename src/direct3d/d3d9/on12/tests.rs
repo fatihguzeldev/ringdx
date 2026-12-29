@@ -413,3 +413,85 @@ fn opaque_geometry_waits_for_return_and_rebinds_after_a_second_writer() {
     assert_ne!(capture.0[0].1, capture.0[1].1);
     assert_ne!(capture.0[0].2, capture.0[1].2);
 }
+
+#[test]
+fn reset_keeps_the_selected_queue_and_lost_pending_returns_cannot_reach_the_next_generation() {
+    for ex in [false, true] {
+        let s = Session {
+            adapters: &adapters(),
+            devices: &d3d12::Devices::default(),
+            process: 9,
+        };
+        let create = || {
+            s.devices
+                .create(9, s.adapters.enum_adapter(0).unwrap(), &Backend)
+        };
+        let old_id = {
+            let mut selected = explicit(&s);
+            let native = selected.device.clone().unwrap();
+            let queue = native
+                .create_command_queue(QueueType::Direct, 0, 0)
+                .unwrap();
+            selected.queue = Some(queue.clone());
+            let factory = if ex {
+                s.direct3d_create9_on12_ex(32, Default::default(), &Backend, &[selected])
+                    .unwrap()
+            } else {
+                s.direct3d_create9_on12(32, Default::default(), &Backend, &[selected])
+                    .unwrap()
+            };
+            let mut d = factory.create_device(1, 9, params()).unwrap();
+            d.reset(1, params()).unwrap();
+            assert!(d.on12_queue().unwrap().same_object(&queue));
+            assert!(d.get_d3d12_device().unwrap().same_object(&native));
+            let back = d.back_buffer(0).unwrap();
+            let resource = nine::ResourceRef::Surface(&back);
+            let gate = native.create_fence(0, 0).unwrap();
+            let Underlying::Texture(texture) = d
+                .unwrap_underlying_resource(&mut Backend, resource, &queue)
+                .unwrap()
+            else {
+                panic!()
+            };
+            d.return_underlying_resource(&mut Backend, resource, &[(&gate, 1)])
+                .unwrap();
+            assert_eq!(
+                d.unwrap_underlying_resource(&mut Backend, resource, &queue)
+                    .err(),
+                Some(Error::WAS_STILL_DRAWING)
+            );
+            native.remove();
+            assert_eq!(create().err(), Some(d3d12::Error::DEVICE_REMOVED));
+            assert_eq!(gate.signal(1), Err(d3d12::Error::DEVICE_REMOVED));
+            assert_eq!(
+                d.unwrap_underlying_resource(&mut Backend, resource, &queue)
+                    .err(),
+                Some(if ex {
+                    Error::DEVICE_REMOVED
+                } else {
+                    Error::DEVICE_LOST
+                })
+            );
+            texture.interop_image().id()
+        };
+        let next = create().unwrap();
+        let factory = s
+            .direct3d_create9_on12_ex(
+                32,
+                Default::default(),
+                &Backend,
+                &[Override {
+                    device: Some(next.clone()),
+                    enabled: true,
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let d = factory.create_device(1, 9, params()).unwrap();
+        let back = d.back_buffer(0).unwrap();
+        assert_ne!(back.image.id(), old_id);
+        d.clear(&mut Backend, &[], Some([0., 1., 0., 1.]), None, None)
+            .unwrap();
+        next.check_live().unwrap();
+    }
+}

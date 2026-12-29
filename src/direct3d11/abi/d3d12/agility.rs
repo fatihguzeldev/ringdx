@@ -9,7 +9,44 @@ const SDK_CONFIG: [u8; 16] = [
 const DEVICE_FACTORY: [u8; 16] = [
     191, 99, 72, 17, 134, 195, 238, 74, 179, 157, 143, 11, 187, 6, 41, 85,
 ];
-const CURRENT: u32 = 620;
+const CURRENT: u32 = api::Devices::CURRENT_SDK;
+
+// Highest revisions declared in each retail DirectX-Headers d3d12.idl.
+// The caller version passed to CheckFeatureSupport1 never changes these.
+pub(super) fn device_interface(sdk: u32) -> Interface {
+    match sdk {
+        ..=605 => Interface::Device12_10,
+        606..=609 => Interface::Device12_11,
+        610 => Interface::Device12_12,
+        611..=612 => Interface::Device12_13,
+        613..=618 => Interface::Device12_14,
+        619 => Interface::Device12_15,
+        _ => Interface::Device12_16,
+    }
+}
+
+pub(super) fn list_interface(sdk: u32) -> Interface {
+    match sdk {
+        ..=605 => Interface::GraphicsCommandList12_7,
+        606..=607 => Interface::GraphicsCommandList12_8,
+        608..=612 => Interface::GraphicsCommandList12_9,
+        613..=619 => Interface::GraphicsCommandList12_10,
+        _ => Interface::GraphicsCommandList12_12,
+    }
+}
+
+impl Object {
+    pub(in crate::direct3d11::abi) fn state_properties(&self) -> Option<Interface> {
+        let Object::State(state) = self else {
+            return None;
+        };
+        Some(match state.device.sdk() {
+            ..=612 => Interface::StateObjectProperties12,
+            613..=617 => Interface::StateObjectProperties12_1,
+            _ => Interface::StateObjectProperties12_2,
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Configuration {

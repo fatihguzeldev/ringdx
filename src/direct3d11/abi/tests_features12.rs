@@ -514,3 +514,133 @@ fn sdk_selection_and_query_version_are_independent_of_device_identity() {
         }
     }
 }
+
+#[test]
+fn old_runtime_limits_device_queries_until_its_last_child_is_released() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut renderer = ExplicitProfile {
+            width: 16384,
+            logic: true,
+        };
+        let out = h.base + 8;
+        let class = h.store(
+            32,
+            &[
+                202, 106, 218, 124, 62, 160, 200, 73, 148, 88, 3, 52, 210, 14, 7, 206,
+            ],
+        );
+        let configuration = h.store(48, &Interface::SdkConfiguration12_1.iid());
+        let factory = h.store(64, &Interface::DeviceFactory12.iid());
+        let v16 = h.store(80, &Interface::Device12_16.iid());
+        let path = h.store(96, b"./\0");
+        let base = h.store(112, &Interface::Device12.iid());
+        let allocator = h.store(128, &Interface::CommandAllocator12.iid());
+        let frame_args = frame(&mut h, 800, &[class, configuration, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut renderer, Export::D3D12GetInterface, frame_args))
+                .unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let sdk = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut renderer, $o, $s, $a))
+            };
+        }
+        use Interface::*;
+        let list = h.store(208, &GraphicsCommandList12.iid());
+        for (version, device_iid, list_iid) in [
+            (600, Device12_10, GraphicsCommandList12_7),
+            (602, Device12_10, GraphicsCommandList12_7),
+            (606, Device12_11, GraphicsCommandList12_8),
+            (608, Device12_11, GraphicsCommandList12_9),
+            (610, Device12_12, GraphicsCommandList12_9),
+            (611, Device12_13, GraphicsCommandList12_9),
+            (613, Device12_14, GraphicsCommandList12_10),
+            (614, Device12_14, GraphicsCommandList12_10),
+            (615, Device12_14, GraphicsCommandList12_10),
+            (616, Device12_14, GraphicsCommandList12_10),
+            (618, Device12_14, GraphicsCommandList12_10),
+            (619, Device12_15, GraphicsCommandList12_10),
+            (620, Device12_16, GraphicsCommandList12_12),
+        ] {
+            call!(sdk, 4, &[version, path, factory, out]).unwrap();
+            let f = memory::pointer(&h, out).unwrap();
+            call!(f, 9, &[0, 0xb000, base, out]).unwrap();
+            let device = memory::pointer(&h, out).unwrap();
+            assert_eq!(h.interface(device).unwrap().interface, device_iid);
+            call!(device, 51, &[0, 0, 0, list, out]).unwrap();
+            let commands = memory::pointer(&h, out).unwrap();
+            assert_eq!(h.interface(commands).unwrap().interface, list_iid);
+            call!(commands, 2, &[]).unwrap();
+            call!(device, 2, &[]).unwrap();
+            call!(f, 2, &[]).unwrap();
+        }
+        call!(sdk, 4, &[618, path, factory, out]).unwrap();
+        let old = memory::pointer(&h, out).unwrap();
+        call!(sdk, 4, &[620, path, factory, out]).unwrap();
+        let current = memory::pointer(&h, out).unwrap();
+        // A successful probe alone must not pin the old runtime.
+        assert_eq!(call!(old, 9, &[0, 0xb000, base, 0]), Ok(1));
+        assert_eq!(call!(current, 9, &[0, 0xb000, v16, 0]), Ok(1));
+        call!(old, 9, &[0, 0xb000, base, out]).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(device).unwrap().interface,
+            Interface::Device12_14
+        );
+        assert_eq!(call!(device, 0, &[v16, out]), Err(NO_INTERFACE));
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        let query = h.base + 192;
+        assert_eq!(call!(device, 103, &[53, query, 16, 620]), Err(NO_INTERFACE));
+        call!(current, 9, &[0, 0xb000, base, out]).unwrap();
+        let same = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(same), h.interface(device));
+        assert_eq!(call!(same, 0, &[v16, out]), Err(NO_INTERFACE));
+        let too_new = h.store(144, &Interface::Device12_15.iid());
+        assert_eq!(call!(device, 0, &[too_new, out]), Err(NO_INTERFACE));
+        let list10 = h.store(160, &Interface::GraphicsCommandList12_10.iid());
+        let list11 = h.store(176, &Interface::GraphicsCommandList12_11.iid());
+        assert_eq!(
+            call!(device, 51, &[0, 0, 0, list11, out]),
+            Err(NO_INTERFACE)
+        );
+        call!(device, 51, &[0, 0, 0, list10, out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(list).unwrap().interface,
+            Interface::GraphicsCommandList12_10
+        );
+        assert_eq!(call!(list, 0, &[list11, out]), Err(NO_INTERFACE));
+        call!(list, 2, &[]).unwrap();
+        call!(device, 9, &[0, allocator, out]).unwrap();
+        let child = memory::pointer(&h, out).unwrap();
+        call!(same, 2, &[]).unwrap();
+        call!(device, 2, &[]).unwrap();
+        for output in [0, out] {
+            assert_eq!(
+                call!(current, 9, &[0, 0xb000, v16, output]),
+                Err(NO_INTERFACE)
+            );
+        }
+        assert_eq!(call!(child, 7, &[v16, out]), Err(NO_INTERFACE));
+        call!(child, 7, &[base, out]).unwrap();
+        let retained = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(retained), h.interface(device));
+        call!(retained, 2, &[]).unwrap();
+        call!(child, 2, &[]).unwrap();
+        assert_eq!(call!(current, 9, &[0, 0xb000, v16, 0]), Ok(1));
+        call!(current, 9, &[0, 0xb000, v16, out]).unwrap();
+        let replacement = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(replacement).unwrap().interface,
+            Interface::Device12_16
+        );
+        for version in [618, 620] {
+            let query = h.store(192, &[0xcc; 16]);
+            call!(replacement, 103, &[53, query, 16, version]).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 196), 10);
+        }
+    }
+}

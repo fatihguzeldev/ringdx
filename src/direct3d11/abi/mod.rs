@@ -741,10 +741,10 @@ impl Object {
         {
             return Some(requested);
         }
-        if matches!(self, Self::D3d12(d3d12::Object::State(_)))
+        if let Self::D3d12(object) = self
             && requested.derives(Interface::StateObjectProperties12)
         {
-            return Some(Interface::StateObjectProperties12_2);
+            return object.state_properties().filter(|v| v.derives(requested));
         }
         if dxgi_13::supports(self, requested) {
             return Some(requested);

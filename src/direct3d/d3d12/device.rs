@@ -20,8 +20,14 @@ struct Entry {
 type Registry = RefCell<HashMap<Key, Entry>>;
 
 /// One host graphics worker serializes creation for all its guest processes.
-#[derive(Clone, Default)]
-pub struct Devices(Rc<Registry>);
+#[derive(Clone)]
+pub struct Devices(Rc<Registry>, u32);
+
+impl Default for Devices {
+    fn default() -> Self {
+        Self(Default::default(), Self::CURRENT_SDK)
+    }
+}
 
 struct State {
     registry: Weak<Registry>,
@@ -30,6 +36,7 @@ struct State {
     static_samplers: super::root::StaticSamplers,
     device: dxgi::Device,
     caps: Capabilities,
+    sdk: u32,
 }
 
 #[derive(Clone)]
@@ -76,6 +83,14 @@ impl Drop for State {
 }
 
 impl Devices {
+    pub(crate) const CURRENT_SDK: u32 = 620;
+
+    // Factories share a registry. Only a newly created generation takes the
+    // requested runtime, so a live object's interface set never changes.
+    pub(crate) fn with_sdk(&self, sdk: u32) -> Self {
+        Self(self.0.clone(), sdk)
+    }
+
     pub(crate) fn bound(&self, native: &dxgi::Device) -> Result<Device> {
         let entries = self.0.borrow();
         let entry = entries
@@ -116,7 +131,7 @@ impl Devices {
         adapter: &dxgi::Adapter,
         renderer: &impl Renderer,
         minimum: u32,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         if process == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -132,7 +147,7 @@ impl Devices {
         let existing = self.current(process, adapter, backend.as_ref())?;
         let level = existing.as_ref().map_or(level, Device::feature_level);
         if level.is_some_and(|max| minimum <= max) {
-            Ok(())
+            Ok(existing.as_ref().map_or(self.1, Device::sdk))
         } else {
             Err(Error::UNSUPPORTED)
         }
@@ -208,6 +223,7 @@ impl Devices {
             static_samplers: Default::default(),
             device,
             caps,
+            sdk: self.1,
         });
         let queues = Rc::new(Scheduler::default());
         entries.insert(
@@ -222,6 +238,10 @@ impl Devices {
 }
 
 impl Device {
+    pub(crate) fn sdk(&self) -> u32 {
+        self.0.sdk
+    }
+
     pub fn qualified_feature_level(renderer: &impl Renderer) -> Option<u32> {
         Capabilities::query(renderer).qualification.feature_level()
     }

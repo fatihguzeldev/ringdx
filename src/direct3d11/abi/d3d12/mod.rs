@@ -35,6 +35,12 @@ pub(super) struct Bindings {
     maps: std::collections::HashMap<u64, resource::ActiveMap>,
 }
 
+impl Bindings {
+    pub(super) fn runtime_devices(&self, host: &impl Host) -> Result<api::Devices> {
+        Ok(self.devices.with_sdk(self.agility.runtime(host)?))
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Object {
     Configuration(Rc<()>),
@@ -64,9 +70,11 @@ impl Object {
             Self::Configuration(_) => Interface::SdkConfiguration12_1,
             Self::Factory(_) => Interface::DeviceFactory12,
             Self::Allocator(_) => Interface::CommandAllocator12,
+            Self::Root(root) if root.device.sdk() < 619 => Interface::RootSignature12,
             Self::Root(_) => Interface::RootSignature12_1,
+            Self::Pipeline(pso) if pso.device.sdk() < 618 => Interface::PipelineState12,
             Self::Pipeline(_) => Interface::PipelineState12_1,
-            Self::List(_) => Interface::GraphicsCommandList12_12,
+            Self::List(list) => agility::list_interface(list.device.sdk()),
             Self::VideoList(_) => Interface::VideoProcessCommandList12,
             Self::Processor(_) => Interface::VideoProcessor12,
             Self::State(_) => Interface::StateObject12,
@@ -74,7 +82,7 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_16,
+            Self::Device(device) => agility::device_interface(device.sdk()),
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
             Self::Texture(_) | Self::Buffer(_) | Self::Feedback(_) => Interface::Resource12_2,
@@ -161,16 +169,18 @@ impl Process {
     ) -> Result<()> {
         memory::validate_output(host, output, memory::pointer_bytes(host))?;
         let native = self.factory.enum_adapter(adapter)?;
-        let device = self
-            .explicit
-            .devices
-            .create(self.process_id, native, renderer)?;
+        let device =
+            self.explicit
+                .runtime_devices(host)?
+                .create(self.process_id, native, renderer)?;
         self.output(
             host,
             output,
             Public::D3d12(Object::Device(device)),
             Interface::Device12,
-        )
+        )?;
+        self.explicit.agility.created = true;
+        Ok(())
     }
 
     pub(super) fn d3d12_create_device(
@@ -204,24 +214,22 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_16.derives(interface)
-            || (interface.derives(Interface::Device12_16) && sdk < 620)
-        {
+        if !agility::device_interface(sdk).derives(interface) {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
             memory::validate_output(host, output, memory::pointer_bytes(host))?;
         }
+        let devices = self.explicit.devices.with_sdk(sdk);
         if output == 0 {
-            self.explicit
-                .devices
-                .probe_qualified(self.process_id, &adapter, renderer, minimum)?;
-            return Ok(1);
+            let runtime = devices.probe_qualified(self.process_id, &adapter, renderer, minimum)?;
+            return if agility::device_interface(runtime).derives(interface) {
+                Ok(1)
+            } else {
+                Err(NO_INTERFACE)
+            };
         }
-        let device =
-            self.explicit
-                .devices
-                .create_qualified(self.process_id, adapter, renderer, minimum)?;
+        let device = devices.create_qualified(self.process_id, adapter, renderer, minimum)?;
         self.output(
             host,
             output,

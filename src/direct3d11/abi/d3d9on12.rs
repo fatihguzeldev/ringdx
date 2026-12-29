@@ -65,10 +65,17 @@ impl Process {
                 nine::direct3d_create9(sdk, context).ok_or(Error(nine::Error::NOT_AVAILABLE.0))?
             };
             let records = self.overrides9(host, args[1], args[2] as u32)?;
+            let devices = if records.iter().any(|r| r.enabled && r.device.is_none()) {
+                self.explicit
+                    .runtime_devices(host)
+                    .map_err(|_| Error(nine::Error::NOT_AVAILABLE.0))?
+            } else {
+                self.explicit.devices.clone()
+            };
             let session = Session {
                 process: self.process_id,
                 adapters: &self.factory,
-                devices: &self.explicit.devices,
+                devices: &devices,
             };
             let selected = session
                 .select(factory, renderer, &records)

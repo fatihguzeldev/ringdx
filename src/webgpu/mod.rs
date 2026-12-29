@@ -2,6 +2,7 @@ mod batch;
 mod blocks;
 mod browser_errors;
 mod canvas;
+pub use canvas::CanvasRange;
 mod canvas_copy;
 mod canvas_flip;
 mod cast;
@@ -192,6 +193,13 @@ pub struct Renderer {
 
 impl Renderer {
     pub async fn new(canvas: Option<web_sys::HtmlCanvasElement>) -> Result<Self> {
+        Self::new_with_canvas_range(canvas, CanvasRange::Standard).await
+    }
+
+    pub async fn new_with_canvas_range(
+        canvas: Option<web_sys::HtmlCanvasElement>,
+        range: CanvasRange,
+    ) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -313,7 +321,7 @@ impl Renderer {
         image::write(&queue, white.texture.as_image_copy(), &[255; 4], 4, 1, 1);
         let canvas = if let (Some(html), Some(surface)) = (canvas, surface) {
             Some(canvas::Canvas::configure(
-                html, surface, &adapter, &device, &shaders,
+                html, surface, &adapter, &device, &shaders, range,
             )?)
         } else {
             None

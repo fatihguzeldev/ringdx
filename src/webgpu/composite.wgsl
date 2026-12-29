@@ -134,8 +134,8 @@ fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
         color = select(vec3f(0.0), color / max(source.a, 1e-15), source.a != 0.0);
     }
     if display.transform.y == 1u {
-        let linear = max(color, vec3f(0.0));
-        color = select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - vec3f(0.055),
+        let linear = abs(color);
+        color = sign(color) * select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - vec3f(0.055),
                        linear * 12.92, linear <= vec3f(0.0031308));
     } else if display.transform.y == 2u {
         color = (color * 1023.0 - vec3f(384.0)) / 510.0;

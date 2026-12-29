@@ -87,6 +87,7 @@ pub(super) struct VideoCanvas {
 }
 
 struct Pipeline {
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     parameters: Option<[u32; 16]>,
@@ -135,6 +136,7 @@ impl Pipeline {
             mapped_at_creation: false,
         });
         Self {
+            format,
             pipeline,
             uniform,
             parameters: None,
@@ -154,6 +156,9 @@ pub(super) fn render_video(
     } else {
         &mut cache.normalized
     };
+    if slot.as_ref().is_some_and(|p| p.format != target.format()) {
+        *slot = None;
+    }
     let video = slot.get_or_insert_with(|| Pipeline::new(device, target.format(), source.raw_u16));
     let (luma, chroma, _, _) = plane_bindings(source.raw_u16);
     let mut parameters = source.parameters;

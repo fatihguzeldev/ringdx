@@ -2,7 +2,9 @@ use super::{Error, PixelFormat, Result, SwapChain, SwapChainDesc};
 use crate::graphics::TypedFormat;
 
 impl SwapChainDesc {
-    // Canvas composition selects the same single SDR transfer per admitted format.
+    // DXGI scRGB and sRGB both use Rec.709 primaries. The final canvas pass
+    // selects standard or extended encoded sRGB without changing the input
+    // transfer, so negotiating a float surface grants no new DXGI color spaces.
     pub fn color_space(&self) -> u32 {
         u32::from(self.format == PixelFormat::Typed(TypedFormat::Rgba16Float))
     }

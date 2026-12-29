@@ -209,10 +209,10 @@ fn blend_factor(id:u32,src:vec4f,dst:vec4f)->vec3f {
 
 @fragment fn present_linear(input: Vertex) -> @location(0) vec4f {
     let color = textureSample(image, sample_state, coords0(input));
-    let linear = max(color.rgb, vec3f(0.0));
+    let linear = abs(color.rgb);
     let encoded = select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - vec3f(0.055),
                           linear * 12.92, linear <= vec3f(0.0031308));
-    return vec4f(encoded, color.a);
+    return vec4f(sign(color.rgb) * encoded, color.a);
 }
 
 @fragment fn present_xr(input: Vertex) -> @location(0) vec4f {

@@ -5,6 +5,67 @@ use std::{
     rc::Rc,
 };
 
+/// Requested and negotiated browser composition range. Neither choice makes
+/// a claim about the physical display, scanout, or HDR metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasRange {
+    #[default]
+    Standard,
+    ExtendedSrgb,
+}
+
+// Some browsers accept the fp16 format but ignore the toneMapping dictionary.
+// Read the actual WebGPU configuration at setup, never on each present.
+fn extended_configured(html: &web_sys::HtmlCanvasElement) -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let get = |object: &JsValue, key: &str| js_sys::Reflect::get(object, &key.into()).ok();
+    let read = || {
+        let context = html.get_context("webgpu").ok()??;
+        let config = get(&context, "getConfiguration")?
+            .dyn_into::<js_sys::Function>()
+            .ok()?
+            .call0(&context)
+            .ok()?;
+        Some(
+            get(&config, "format")? == "rgba16float"
+                && get(&get(&config, "toneMapping")?, "mode")? == "extended",
+        )
+    };
+    read().unwrap_or(false)
+}
+
+fn configure_range(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    html: &web_sys::HtmlCanvasElement,
+    config: &mut wgpu::SurfaceConfiguration,
+    extended: Option<&wgpu::Adapter>,
+    standard: wgpu::TextureFormat,
+) {
+    if let Some(adapter) = extended
+        && surface
+            .get_capabilities(adapter)
+            .format_capabilities
+            .iter()
+            .any(|caps| {
+                caps.format == wgpu::TextureFormat::Rgba16Float
+                    && caps
+                        .color_spaces
+                        .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
+            })
+    {
+        config.format = wgpu::TextureFormat::Rgba16Float;
+        config.color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
+        surface.configure(device, config);
+        if extended_configured(html) {
+            return;
+        }
+    }
+    config.format = standard;
+    config.color_space = wgpu::SurfaceColorSpace::Auto;
+    surface.configure(device, config);
+}
+
 pub(super) struct Canvas {
     pub(super) clock: Option<super::refresh::Clock>,
     pub(super) copy_front: Option<Image>,
@@ -13,6 +74,7 @@ pub(super) struct Canvas {
     pub(super) target: Rc<CanvasTarget>,
     pub(super) flip: Option<super::canvas_flip::FlipPump>,
     pipeline: wgpu::RenderPipeline,
+    pipeline_format: wgpu::TextureFormat,
     converted: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
     transformed: Option<CanvasTransform>,
 }
@@ -21,6 +83,8 @@ pub(super) struct CanvasTarget {
     html: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     config: RefCell<wgpu::SurfaceConfiguration>,
+    extended: Option<wgpu::Adapter>,
+    standard: wgpu::TextureFormat,
     opaque: wgpu::CompositeAlphaMode,
     supports_alpha: bool,
     output: Cell<Option<u64>>,
@@ -52,6 +116,7 @@ impl Encoding {
 type GammaRamp = Rc<[[u16; 256]; 3]>;
 
 pub(super) struct CanvasTransform {
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -77,6 +142,7 @@ impl CanvasTransform {
             }],
         });
         Self {
+            format,
             pipeline,
             uniform,
             bindings,
@@ -228,6 +294,9 @@ pub(super) fn render_display(
         queue.submit([encoder.finish()]);
         return;
     }
+    if cache.as_ref().is_some_and(|p| p.format != target.format()) {
+        *cache = None;
+    }
     let transform = cache.get_or_insert_with(|| CanvasTransform::new(device, target.format()));
     transform.update(
         queue,
@@ -312,6 +381,7 @@ impl Renderer {
                     | PixelFormat::Argb8888Srgb
                     | PixelFormat::Abgr8888Srgb
             )
+            && canvas.target.extended.is_none()
             && canvas.target.supports_copy()
             && canvas.target.format() == gpu.texture.format()
             && [canvas.html.width(), canvas.html.height()] == [image.width(), image.height()]
@@ -397,6 +467,12 @@ impl Renderer {
                 color_attachments: &[Some(attachment(&view, Some(wgpu::Color::BLACK)))],
                 ..Default::default()
             });
+            let format = frame.texture.format();
+            if canvas.pipeline_format != format {
+                canvas.pipeline = self.shaders.pipeline(&self.device, format, None);
+                canvas.pipeline_format = format;
+                canvas.converted = Default::default();
+            }
             let convert = |slot: usize, entry| {
                 canvas.converted[slot].get_or_init(|| {
                     self.shaders
@@ -527,7 +603,14 @@ impl CanvasTarget {
             config.width = width;
             config.height = height;
             config.alpha_mode = alpha;
-            self.surface.configure(device, &config);
+            configure_range(
+                &self.surface,
+                device,
+                &self.html,
+                &mut config,
+                self.extended.as_ref(),
+                self.standard,
+            );
         }
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -536,7 +619,14 @@ impl CanvasTarget {
                 Err(RenderError::WouldBlock)
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(device, &config);
+                configure_range(
+                    &self.surface,
+                    device,
+                    &self.html,
+                    &mut config,
+                    self.extended.as_ref(),
+                    self.standard,
+                );
                 Err(RenderError::WouldBlock)
             }
             _ => Err(RenderError::DeviceLost),
@@ -555,6 +645,7 @@ impl Canvas {
         adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         shaders: &super::Shaders,
+        range: CanvasRange,
     ) -> Result<Self> {
         let limit = device.limits().max_texture_dimension_2d;
         if html.width() > limit || html.height() > limit {
@@ -568,13 +659,23 @@ impl Canvas {
         let supports_alpha = capabilities
             .alpha_modes
             .contains(&wgpu::CompositeAlphaMode::PreMultiplied);
-        surface.configure(device, &config);
-        let pipeline = shaders.pipeline(device, config.format, None);
         let clock = html
             .owner_document()
             .and_then(|document| document.default_view().map(|window| (document, window)))
             .map(|(document, window)| super::refresh::Clock::new(document, window))
             .transpose()?;
+        let extended = (range == CanvasRange::ExtendedSrgb).then(|| adapter.clone());
+        let standard = config.format;
+        configure_range(
+            &surface,
+            device,
+            &html,
+            &mut config,
+            extended.as_ref(),
+            standard,
+        );
+        let pipeline_format = config.format;
+        let pipeline = shaders.pipeline(device, pipeline_format, None);
         Ok(Self {
             clock,
             html: html.clone(),
@@ -583,12 +684,15 @@ impl Canvas {
                 surface,
                 opaque: config.alpha_mode,
                 config: RefCell::new(config),
+                extended,
+                standard,
                 supports_alpha,
                 output: Cell::default(),
                 slices: RefCell::default(),
             }),
             flip: None,
             pipeline,
+            pipeline_format,
             converted: Default::default(),
             transformed: None,
             copy_front: None,
@@ -603,6 +707,15 @@ impl Renderer {
         &mut self,
         window: u64,
         canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<()> {
+        self.register_present_window_with_range(window, canvas, CanvasRange::Standard)
+    }
+
+    pub fn register_present_window_with_range(
+        &mut self,
+        window: u64,
+        canvas: web_sys::HtmlCanvasElement,
+        range: CanvasRange,
     ) -> Result<()> {
         self.live()?;
         if window == 0
@@ -631,10 +744,28 @@ impl Renderer {
             &self.outputs.adapter,
             &self.device,
             &self.shaders,
+            range,
         )?;
         self.outputs.windows.insert(window, output);
         Ok(())
     }
+    /// Resizing invalidates the old negotiation until the next acquisition.
+    pub fn canvas_range(&self, window: Option<u64>) -> Option<CanvasRange> {
+        self.live().ok()?;
+        let target = &self.outputs.canvas(window)?.target;
+        let config = target.config.borrow();
+        if [config.width, config.height] != target.extent() {
+            return None;
+        }
+        Some(
+            if config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb {
+                CanvasRange::ExtendedSrgb
+            } else {
+                CanvasRange::Standard
+            },
+        )
+    }
+
     /// Associate a browser canvas with the virtual monitor identity used by DXGI restrictions.
     pub fn set_present_window_output(
         &mut self,

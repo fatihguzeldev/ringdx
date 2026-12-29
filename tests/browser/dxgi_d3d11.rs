@@ -1,5 +1,74 @@
 #[wasm_bindgen]
 impl Probe {
+    pub fn verify_dxgi_canvas_range(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        capture: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            graphics::{Image, TypedFormat},
+            webgpu::CanvasRange,
+        };
+        let window = 1704;
+        let mut bytes = Vec::new();
+        for r in [-0.5f32, 0.25, 1.0, 2.0] {
+            for component in [r, 0.0, 0.0, 1.0] {
+                bytes.extend_from_slice(&half::f16::from_f32(component).to_le_bytes());
+            }
+        }
+        let image = Image::from_bytes(
+            4,
+            1,
+            PixelFormat::Typed(TypedFormat::Rgba16Float),
+            32,
+            bytes,
+        )
+        .map_err(js)?;
+        for requested in [CanvasRange::ExtendedSrgb, CanvasRange::Standard] {
+            canvas.set_width(4);
+            canvas.set_height(1);
+            self.renderer
+                .register_present_window_with_range(window, canvas.clone(), requested)
+                .map_err(js)?;
+            let result = (|| {
+                let reads = self.renderer.statistics().readbacks;
+                for height in [1, 2] {
+                    if height == 2 {
+                        canvas.set_height(height);
+                        if self.renderer.canvas_range(Some(window)).is_some() {
+                            return Err(js("stale canvas negotiation after resizing"));
+                        }
+                    }
+                    self.renderer
+                        .with_present_window(window, 0, |r| r.present(&image))
+                        .map_err(js)?;
+                    let selected = self
+                        .renderer
+                        .canvas_range(Some(window))
+                        .ok_or_else(|| js("missing canvas negotiation"))?;
+                    if requested == CanvasRange::Standard && selected != requested
+                        || self.renderer.statistics().readbacks != reads
+                    {
+                        return Err(js("canvas range changed or read back during display"));
+                    }
+                    capture.call1(
+                        &JsValue::NULL,
+                        &JsValue::from_bool(selected == CanvasRange::ExtendedSrgb),
+                    )?;
+                }
+                Ok(())
+            })();
+            self.renderer
+                .unregister_present_window(window)
+                .map_err(js)?;
+            result?;
+            if self.renderer.canvas_range(Some(window)).is_some() {
+                return Err(js("old window retained its canvas range"));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_dxgi_flip_present1(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,

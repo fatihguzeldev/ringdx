@@ -136,7 +136,57 @@ async function verifyDxgiMedia(probe) {
   }
 }
 
+async function verifyCanvasRange(probe) {
+  // Observe the actual GPU values before browser compositing or display clamping.
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("webgpu");
+  const configure = context.configure;
+  const samples = [];
+  let configured;
+  context.configure = function (options) {
+    // Simulate a browser that silently ignores toneMapping on resize.
+    configured = { ...options, usage: options.usage | GPUTextureUsage.COPY_SRC };
+    if (canvas.height === 2) delete configured.toneMapping;
+    return configure.call(this, configured);
+  };
+  try {
+    probe.verify_dxgi_canvas_range(canvas, (extended) => {
+      const { device, format } = configured;
+      if (extended !== (format === "rgba16float") || (canvas.height === 2 && extended))
+        throw Error("canvas range mismatch after negotiation");
+      const buffer = device.createBuffer({
+        size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture: context.getCurrentTexture() }, { buffer, bytesPerRow: 256 }, [4, 1, 1]);
+      device.queue.submit([encoder.finish()]);
+      samples.push({ buffer, format, extended });
+    });
+    if (samples.length !== 4) throw Error("missing DXGI canvas sample");
+    for (const { buffer, format, extended } of samples) {
+      await buffer.mapAsync(GPUMapMode.READ);
+      const bytes = new DataView(buffer.getMappedRange());
+      for (const [i, linear] of [-0.5, 0.25, 1, 2].entries()) {
+        const encoded = Math.sign(linear) * (1.055 * Math.abs(linear) ** (1 / 2.4) - 0.055);
+        const expected = extended ? encoded : Math.max(0, Math.min(1, encoded));
+        const half = bytes.getUint16(8 * i, true);
+        const actual = extended
+          ? (half & 32768 ? -1 : 1) * 2 ** (((half >> 10) & 31) - 15) * (1 + (half & 1023) / 1024)
+          : bytes.getUint8(4 * i + (format === "bgra8unorm" ? 2 : 0)) / 255;
+        if (Math.abs(actual - expected) > 0.004)
+          throw Error(`canvas ${format} sample ${i} expected ${expected}, got ${actual}`);
+      }
+      buffer.unmap();
+    }
+    console.info("DXGI canvas formats", samples.map(({ format }) => format));
+  } finally {
+    delete context.configure;
+    for (const { buffer } of samples) buffer.destroy();
+  }
+}
+
 async function verifyDxgiD3d11(probe) {
+  await verifyCanvasRange(probe);
   const canvas = document.createElement("canvas");
   canvas.width = 4;
   canvas.height = 2;

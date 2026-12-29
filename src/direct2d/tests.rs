@@ -1077,3 +1077,45 @@ fn component_text_requires_an_opaque_axis_aligned_source_over_target() {
         assert_eq!(spans[0].composite, mode);
     }
 }
+
+#[test]
+fn translated_realizations_reuse_the_plane_until_clip_or_phase_changes() {
+    let (mut gpu, d, mut target) = setup();
+    let path = d
+        .factory()
+        .create_rectangle_geometry([0., 0., 2., 2.])
+        .unwrap();
+    let realized = d.create_filled_geometry_realization(&path, 0.25).unwrap();
+    let brush = d.create_solid_color_brush([1.; 4]);
+    for _ in 0..2 {
+        target.begin_draw();
+        for i in 0..400 {
+            target.set_transform(Matrix::translation([(i % 20) as f32, (i / 20) as f32]));
+            target.draw_geometry_realization(&realized, &brush);
+        }
+        target.end_draw(&mut gpu).unwrap();
+    }
+    let first = gpu.frames[0].spans[0].source.as_ref().unwrap().id();
+    for frame in &gpu.frames {
+        assert_eq!(frame.spans.len(), 1);
+        assert_eq!(frame.spans[0].source.as_ref().unwrap().id(), first);
+        assert_eq!(frame.quads.len(), 400);
+        assert_eq!(frame.quads.last().unwrap().bounds, [19., 19., 21., 21.]);
+    }
+    target.begin_draw();
+    for x in [-1., 0.25, 1.25] {
+        target.set_transform(Matrix::translation([x, 0.]));
+        target.draw_geometry_realization(&realized, &brush);
+    }
+    target.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[2];
+    assert_eq!(frame.spans.len(), 2);
+    assert_eq!(frame.quads[0].bounds, [0., 0., 1., 2.]);
+    assert_eq!(frame.spans[1].instances, 1..3);
+    assert!(
+        frame
+            .spans
+            .iter()
+            .all(|s| s.source.as_ref().unwrap().id() != first)
+    );
+}

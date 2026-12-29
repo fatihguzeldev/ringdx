@@ -39,7 +39,13 @@ impl Brush {
 }
 
 impl RenderTarget {
-    fn paint_mask(&mut self, brush: &Brush, mask: Result<Rc<Mask>>, opacity: Option<&Brush>) {
+    fn paint_mask(
+        &mut self,
+        brush: &Brush,
+        mask: Result<Rc<Mask>>,
+        opacity: Option<&Brush>,
+        offset: Point,
+    ) {
         let mask = match mask {
             Ok(m) => m,
             Err(e) => return self.fail(e),
@@ -51,7 +57,7 @@ impl RenderTarget {
             Ok(i) => i,
             Err(e) => return self.fail(e),
         };
-        let bounds = mask.bounds.map(|v| v as f32);
+        let bounds = std::array::from_fn(|i| mask.bounds[i] as f32 + offset[i % 2]);
         if brush.image_properties().is_some() {
             if let Err(error) = self.fill_masked_image(bounds, image, brush, opacity) {
                 self.fail(error);
@@ -89,12 +95,26 @@ impl RenderTarget {
         if !mesh.factory().same_object(self.device().factory()) {
             return self.fail(Error::WRONG_FACTORY);
         }
-        let mask = mesh.mask(
-            self.transform(),
-            self.device_clip(),
-            self.state.antialias == Antialias::Aliased,
-        );
-        self.paint_mask(brush, mask, None);
+        // Moving an unclipped realization by whole pixels does not change
+        // any coverage samples. Keep the mask and its backing in local space.
+        let mut m = self.transform();
+        let mut clip = self.device_clip();
+        let mut offset = [0.; 2];
+        let [l, t, r, b] = m.bounds(mesh.bounds());
+        if l >= clip[0] as f32
+            && t >= clip[1] as f32
+            && r <= clip[2] as f32
+            && b <= clip[3] as f32
+            && m.0[4].abs() < 16_777_216.
+            && m.0[5].abs() < 16_777_216.
+        {
+            offset = [m.0[4].floor(), m.0[5].floor()];
+            m.0[4] -= offset[0];
+            m.0[5] -= offset[1];
+            clip = [i32::MIN, i32::MIN, i32::MAX, i32::MAX];
+        }
+        let mask = mesh.mask(m, clip, self.state.antialias == Antialias::Aliased);
+        self.paint_mask(brush, mask, None, offset);
     }
     fn geometry(
         &mut self,
@@ -130,7 +150,7 @@ impl RenderTarget {
             stroke,
             self.state.antialias == Antialias::Aliased,
         );
-        self.paint_mask(brush, mask, opacity);
+        self.paint_mask(brush, mask, opacity, [0.; 2]);
     }
     pub fn fill_geometry(&mut self, g: &Geometry, brush: &Brush) {
         self.geometry(g, brush, None, None);

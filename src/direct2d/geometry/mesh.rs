@@ -21,6 +21,7 @@ struct Projection {
 struct Triangles {
     factory: Factory,
     vertices: Vec<Point>,
+    bounds: Rect,
     indices: Vec<u32>,
     last: RefCell<Option<(Projection, Rc<Mask>)>>,
 }
@@ -43,6 +44,7 @@ impl Mesh {
         }
         Ok(Self(Rc::new(Triangles {
             factory: factory.clone(),
+            bounds: flatten::bounds(data.vertices.iter().copied()),
             vertices: data.vertices,
             indices: data.indices,
             last: RefCell::default(),
@@ -62,7 +64,7 @@ impl Mesh {
         Rc::ptr_eq(&self.0, &other.0)
     }
     pub fn bounds(&self) -> Rect {
-        flatten::bounds(self.vertices().iter().copied())
+        self.0.bounds
     }
     pub fn triangles(&self) -> impl ExactSizeIterator<Item = [Point; 3]> + '_ {
         self.indices()

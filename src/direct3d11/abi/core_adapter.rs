@@ -134,6 +134,24 @@ impl Process {
                         host.validate_read(args[2], len)?;
                     }
                     if slot == 13 {
+                        if state == 17 {
+                            // DXCoreEngineNamePropertyInput ends in a pointer after three UINTs.
+                            let pointer = memory::pointer_bytes(host);
+                            if len != 12usize.next_multiple_of(pointer) + pointer || args[3] < 4 {
+                                return Err(Error::INVALID_ARGUMENT);
+                            }
+                            let chars =
+                                u32::from_le_bytes(memory::read(host, args[2] + 8)?) as usize;
+                            if chars != 0 {
+                                let name =
+                                    memory::pointer(host, args[2] + len as u64 - pointer as u64)?;
+                                memory::validate_output(
+                                    host,
+                                    name,
+                                    chars.checked_mul(2).ok_or(Error::INVALID_ARGUMENT)?,
+                                )?;
+                            }
+                        }
                         return write_value(host, &mut self.core_value, args[3], args[4], |out| {
                             if len > 0 && state != 17 {
                                 return Err(crate::dxgi::Error::INVALID_ARGUMENT);

@@ -100,6 +100,47 @@ fn dxcore_export_preserves_session_identity_and_windows_layouts_on_both_widths()
             HResult(0)
         );
         assert_eq!(&guest.memory[64..80], &23u128.to_le_bytes());
+        let size = if width == PointerWidth::Bits32 {
+            16u64
+        } else {
+            24
+        };
+        let name = guest.store(352, &[0xfa; 16]);
+        let input = guest.store(320, &[0; 24]);
+        guest.store(328, &8u32.to_le_bytes());
+        guest.store(
+            320 + size as usize - memory::pointer_bytes(&guest),
+            &name.to_le_bytes()[..memory::pointer_bytes(&guest)],
+        );
+        for (len, capacity, hr) in [
+            (0, 4, Error::INVALID_ARGUMENT),
+            (size - 1, 4, Error::INVALID_ARGUMENT),
+            (size + 1, 4, Error::INVALID_ARGUMENT),
+            (size, 3, Error::INVALID_ARGUMENT),
+            (size, 4, Error::UNSUPPORTED),
+        ] {
+            assert_eq!(
+                method(
+                    &mut process,
+                    &mut guest,
+                    13,
+                    &[adapter, 17, len, input, capacity, out]
+                ),
+                HResult(hr.0)
+            );
+            assert_eq!(&guest.memory[64..80], &23u128.to_le_bytes());
+            assert_eq!(&guest.memory[352..368], &[0xfa; 16]);
+        }
+        guest.store(320 + size as usize - memory::pointer_bytes(&guest), &[0; 8]);
+        assert_eq!(
+            method(
+                &mut process,
+                &mut guest,
+                13,
+                &[adapter, 17, size, input, 4, out]
+            ),
+            HResult(POINTER.0)
+        );
         let details = guest.store(160, &[0; 8]);
         let input = guest.store(168, &42u64.to_le_bytes());
         assert_eq!(

@@ -158,14 +158,14 @@ async function planes(frame, { width, height }) {
   };
 }
 
-async function run({ method, config, input }) {
+async function run({ method, config, input, destination }) {
   const encoding = method === "encode";
   const outputs = [];
   let codec, failure;
   try {
     const support = await negotiate(config);
     if (method === "probe") return !!support;
-    if (!support)
+    if (!support || (destination !== undefined && !await negotiate(destination)))
       throw new DOMException("Unsupported video configuration", "NotSupportedError");
     if (!Array.isArray(input) || !input.length) invalid("Empty video batch");
     for (const [i, frame] of input.entries()) {

@@ -176,6 +176,31 @@ async function verifyReferences(host, config) {
   return decoded.map(frame => frame.references);
 }
 
+async function verifyEpoch(host, config, packet) {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const stale = source(config, 32, packet.timestamp);
+  try {
+    const session = host.transcode(config, [packet], config, async (_, signal) => {
+      entered.resolve(signal);
+      await release.promise;
+      return [stale];
+    });
+    const signal = await Promise.race([entered.promise, session]);
+    host.reset();
+    await rejected(session, "AbortError");
+    if (!signal.aborted) throw Error("Reset left video processor live");
+    const fresh = host.decode(config, [packet]);
+    release.resolve();
+    const [frame] = await fresh;
+    if (stale.format !== null || frame.timestamp !== packet.timestamp || frame.references.length)
+      throw Error("Late video output survived reset");
+  } finally {
+    release.resolve();
+    stale.close();
+  }
+}
+
 async function verifyUnsupported(host, config, packet) {
   const rejectedControls = [];
   for (const field of ["protected", "references", "dpb", "slices", "motion", "headers", "metadata", "reorder", "bitDepth"]) {
@@ -183,6 +208,8 @@ async function verifyUnsupported(host, config, packet) {
     await rejected(host.decode(config, [{ ...packet, [field]: true }]), "NotSupportedError");
     rejectedControls.push(field);
   }
+  // Reject destination controls before attempting to consume any input.
+  await rejected(host.transcode(config, [], { ...config, protected: true }, null), "NotSupportedError");
   const corrupt = mutator => {
     const data = packet.data.slice();
     mutator(data);
@@ -195,7 +222,36 @@ async function verifyUnsupported(host, config, packet) {
   await rejected(host.decode(config, [packet, packet]), "DataError");
   await rejected(host.decode(config, [packet, { ...packet, timestamp: 0 }]), "DataError");
   await rejected(host.encode(config, [source({ ...config, width: 48 }, 128, 0)]), "DataError");
+  await rejected(host.transcode(config, [packet], config, () => [source(config, 32, 0)]), "DataError");
   return rejectedControls;
+}
+
+// Exercise the guest D3D11On12 VideoProcessorBlt and waitable DXGI Present.
+// Capture during the submit, but do not encode before the wait completes.
+async function verifyGuest(host, config, probe) {
+  const output = { ...config, width: 4, height: 2 };
+  const timestamp = 2 ** 34 + 200;
+  const packets = await host.encode(config, [source(config, 128, timestamp)]);
+  let expected, waitableRanges, frame;
+  try {
+    const encoded = await host.transcode(config, packets, output, async ([sample]) => {
+      expected = gray(sample) / 2;
+      waitableRanges = await verifyCanvasRange(probe, {
+        data: sample.data, pitch: sample.layout[0].stride, flags: flags(sample), expected,
+        capture(canvas) { frame = new VideoFrame(canvas, { timestamp: sample.timestamp }); },
+      });
+      return [frame];
+    });
+    const [decoded] = await host.decode(output, encoded);
+    if (decoded.timestamp !== timestamp || Math.abs(gray(decoded) - expected) > 6)
+      throw Error("Guest video output or timestamp changed");
+    return { waitableRanges, guest: {
+      timestamp, bytes: encoded[0].data.length, width: decoded.width, height: decoded.height,
+      error: Math.abs(gray(decoded) - expected),
+    } };
+  } finally {
+    frame?.close();
+  }
 }
 
 export async function verifyWebCodecs(probe) {
@@ -212,39 +268,44 @@ export async function verifyWebCodecs(probe) {
     const codes = [32, 128, 224];
     const packets = await host.encode(config, codes.map((v, i) => source(config, v, timestamps[i])));
     if (packets.length !== 3 || packets[0].type !== "key") throw Error("No VP8 key frame");
-    const decoded = await host.decode(config, packets);
-    const decodedMs = performance.now() - start;
     const canvas = document.createElement("canvas");
-    for (const [i, frame] of decoded.entries()) {
-      if (frame.timestamp !== timestamps[i] || Math.abs(gray(frame) - (codes[i] - 16) * 255 / 219) > 6)
-        throw Error("Unexpected decoded VP8 luma or order at " + i);
-    }
     const trackMaps = function (...a) { maps++; return originalMap.apply(this, a); };
-    GPUBuffer.prototype.mapAsync = trackMaps;
-    const timeline = await presentBatch(probe, canvas, decoded, frames, false);
-    GPUBuffer.prototype.mapAsync = originalMap;
-    if (maps || frames.length !== 3) throw Error("Unexpected frame import or hidden staging map");
-    const outputError = frames.map((frame, i) => checkPixels(frame, decoded, i, false));
-    const processMs = performance.now() - start - decodedMs;
     const second = { ...config, bitrate: 500000, bitrateMode: "constant" };
     if (!await host.probe(second)) second.bitrateMode = "variable";
-    const encoded = await host.encode(second, frames);
+    let decoded, decodedMs, timeline, outputError, processMs;
+    const encoded = await host.transcode(config, packets, second, async batch => {
+      decoded = batch;
+      decodedMs = performance.now() - start;
+      for (const [i, frame] of decoded.entries()) {
+        if (frame.timestamp !== timestamps[i] || Math.abs(gray(frame) - (codes[i] - 16) * 255 / 219) > 6)
+          throw Error("Unexpected decoded VP8 luma or order at " + i);
+        const refs = frame.references;
+        if (refs.length !== (packets[i].type === "key" ? 0 : 3) ||
+            refs.some(time => !timestamps.slice(0, i).includes(time)))
+          throw Error("Unexpected VP8 reference at " + i);
+      }
+      GPUBuffer.prototype.mapAsync = trackMaps;
+      timeline = await presentBatch(probe, canvas, decoded, frames, false);
+      GPUBuffer.prototype.mapAsync = originalMap;
+      if (maps || frames.length !== 3) throw Error("Unexpected frame import or hidden staging map");
+      outputError = frames.map((frame, i) => checkPixels(frame, decoded, i, false));
+      processMs = performance.now() - start - decodedMs;
+      return frames;
+    });
     const roundtrip = await host.decode(second, encoded);
     const encodeMs = performance.now() - start - processMs - decodedMs;
     const encodedError = roundtrip.map((frame, i) => {
       if (frame.timestamp !== timestamps[i]) throw Error("VP8 timestamp changed at " + i);
       return checkPixels(frame, decoded, i, true);
     });
-    const sample = decoded[1];
-    const waitableRanges = await verifyCanvasRange(probe, {
-      data: sample.data, pitch: sample.layout[0].stride, flags: flags(sample), expected: gray(sample) / 2,
-    });
+    const { waitableRanges, guest } = await verifyGuest(host, config, probe);
     // Retire a queued session before it can deliver, then seek from the
     // original key unit. Invalid new-generation input invalidates its batch.
     const stale = host.decode(config, packets);
     host.reset();
     await rejected(stale, "AbortError");
     const referenceSlots = await verifyReferences(host, config);
+    await verifyEpoch(host, config, packets[0]);
     const rejectedControls = await verifyUnsupported(host, config, packets[0]);
     const seek = await host.decode(config, [packets[0]]);
     if (seek.length !== 1 || seek[0].timestamp !== timestamps[0]) throw Error("Lost key frame after reset");
@@ -264,10 +325,10 @@ export async function verifyWebCodecs(probe) {
     return {
       status: "passed", codec: config.codec, width: config.width, height: config.height,
       timestamps, format: decoded[0].format, pitch: decoded[0].layout[0].stride,
-      referenceSlots, references: decoded.map(frame => frame.references), rejectedControls,
+      referenceSlots, references: decoded.map(frame => frame.references),
       payloadBytes: packets.map(p => p.data.byteLength), outputBytes: encoded.map(p => p.data.byteLength),
       bitrate: [config.bitrate, second.bitrate], bitrateMode: [config.bitrateMode, second.bitrateMode],
-      timeline, waitableRanges, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,
+      timeline, waitableRanges, guest, rejectedControls, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,
     };
   } finally {
     GPUBuffer.prototype.mapAsync = originalMap;

@@ -42,7 +42,10 @@ export async function verifyCanvasRange(probe, video) {
     GPUQueue.prototype.submit = function (commands) {
       const result = submit.call(this, commands);
       if (current && this === configured.device.queue) {
-        sample(current, flipLevels[samples.length - 4]);
+        const levels = flipLevels[samples.length - 4];
+        sample(current, levels);
+        // Capturing the canvas may release its current texture on WebKit.
+        if (!levels) video?.capture?.(canvas);
         current = null;
       }
       return result;

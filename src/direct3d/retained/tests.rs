@@ -566,3 +566,5 @@ fn user_visuals_keep_their_insertion_order_around_geometry() -> Result<()> {
     assert_eq!(frame.scene(1)?.callbacks.len(), 2);
     Ok(())
 }
+
+mod guest;

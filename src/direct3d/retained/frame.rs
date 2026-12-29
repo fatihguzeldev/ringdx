@@ -201,15 +201,22 @@ impl Frame {
         if old.as_ref() == Some(self) {
             return Ok(());
         }
-        self.edit().children.try_reserve(1)?;
+        self.reserve_child()?;
         if let Some(p) = old {
             p.remove_child(child)?;
         }
+        self.attach_new(child);
+        Ok(())
+    }
+    pub(super) fn reserve_child(&self) -> Result<()> {
+        Ok(self.edit().children.try_reserve(1)?)
+    }
+    pub(super) fn attach_new(&self, child: &Self) {
+        debug_assert!(child.parent().is_none());
         self.edit().children.push(child.clone());
         child.edit().parent = Rc::downgrade(&self.0);
         self.touch();
         child.touch();
-        Ok(())
     }
     pub fn remove_child(&self, child: &Self) -> Result<()> {
         self.factory().owns(child)?;

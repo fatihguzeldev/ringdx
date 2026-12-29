@@ -1,0 +1,448 @@
+//! Decoded d3drm.dll calls. The host maps each interface to a guest vtable,
+//! widens arguments (float arguments carry their low 32 bits), and converts
+//! errors to HRESULTs. Scene ownership stays in the retained session.
+use super::*;
+use crate::graphics::{PointerWidth, Renderer};
+mod frames;
+mod slots;
+pub use slots::Signature;
+
+const IUNKNOWN: u128 = 0x0000000000000000c000000000000046;
+const NOT_IMPL: Error = Error(0x80004001);
+const POINTER: Error = Error(0x80004003);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Interface {
+    pub object: ObjectId,
+    pub class: Class,
+    pub version: Version,
+}
+
+impl Interface {
+    pub fn iid(self) -> [u8; 16] {
+        let mut b = self.class.iids()[self.version as usize].to_be_bytes();
+        guid(&mut b);
+        b
+    }
+}
+
+fn guid(bytes: &mut [u8; 16]) {
+    bytes[..4].reverse();
+    bytes[4..6].reverse();
+    bytes[6..8].reverse();
+}
+
+pub enum Write<'a> {
+    Bytes(u64, &'a [u8]),
+    Interface(u64, Interface),
+}
+
+pub trait Host {
+    fn pointer_width(&self) -> PointerWidth;
+    fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
+    fn interface(&self, address: u64) -> Result<Interface>;
+    /// Resolve live views canonically. Allocate and validate all writes before
+    /// publishing any bytes or bindings. Memory operations must not reenter.
+    fn publish(&mut self, writes: &[Write<'_>]) -> Result<()>;
+    /// Invalidate all addresses for this generation before dropping its lease.
+    fn retire(&mut self, object: ObjectId);
+}
+
+fn read<const N: usize>(h: &impl Host, p: u64) -> Result<[u8; N]> {
+    if p == 0 {
+        return Err(POINTER);
+    }
+    let mut data = [0; N];
+    h.read(p, &mut data)?;
+    Ok(data)
+}
+fn read_iid(h: &impl Host, p: u64) -> Result<u128> {
+    let mut bytes = read(h, p)?;
+    guid(&mut bytes);
+    Ok(u128::from_be_bytes(bytes))
+}
+fn write(h: &mut impl Host, p: u64, bytes: &[u8]) -> Result<u64> {
+    if p == 0 {
+        return Err(POINTER);
+    }
+    h.publish(&[Write::Bytes(p, bytes)])?;
+    Ok(0)
+}
+fn write_ptr(h: &mut impl Host, p: u64, value: u64) -> Result<u64> {
+    let width = match h.pointer_width() {
+        PointerWidth::Bits32 => 4,
+        PointerWidth::Bits64 => 8,
+    };
+    write(h, p, &value.to_le_bytes()[..width])
+}
+fn string(h: &impl Host, p: u64) -> Result<String> {
+    let mut s = String::new();
+    for i in 0..65536 {
+        let [c] = read(h, p.checked_add(i).ok_or(POINTER)?)?;
+        if c == 0 {
+            return Ok(s);
+        }
+        s.push(char::from(c));
+    }
+    Err(Error::BAD_VALUE)
+}
+fn return_string(h: &mut impl Host, size: u64, out: u64, name: &str) -> Result<u64> {
+    let available = u32::from_le_bytes(read(h, size)?);
+    let mut bytes = name
+        .chars()
+        .map(|v| u8::try_from(v as u32).map_err(|_| Error::BAD_VALUE))
+        .collect::<Result<Vec<_>>>()?;
+    bytes.push(0);
+    let count = (bytes.len() as u32).to_le_bytes();
+    if out == 0 {
+        return write(h, size, &count);
+    }
+    if (available as usize) < bytes.len() {
+        return Err(Error::BAD_VALUE);
+    }
+    h.publish(&[Write::Bytes(size, &count), Write::Bytes(out, &bytes)])?;
+    Ok(0)
+}
+fn float(v: u64) -> f32 {
+    f32::from_bits(v as u32)
+}
+
+// One strong lease per externally reachable identity, shared by every view.
+// The graph may keep an object alive after its last guest reference is gone.
+#[derive(Clone)]
+struct Lease {
+    factory: Factory,
+    object: Option<(Rc<Meta>, Rc<dyn Any>)>,
+}
+impl Lease {
+    fn id(&self) -> ObjectId {
+        self.object.as_ref().map_or(self.factory.id(), |x| x.0.id)
+    }
+    fn class(&self) -> Class {
+        self.object.as_ref().map_or(Class::Factory, |x| x.0.class)
+    }
+    fn view(&self, iid: u128) -> Result<Interface> {
+        let mut class = self.class();
+        if self.object.is_some() && !is_array(class) {
+            if Class::Object.iids().contains(&iid) {
+                class = Class::Object
+            }
+            if Class::Visual.iids().contains(&iid)
+                && matches!(
+                    class,
+                    Class::Frame
+                        | Class::Mesh
+                        | Class::MeshBuilder
+                        | Class::ProgressiveMesh
+                        | Class::Shadow
+                        | Class::UserVisual
+                        | Class::ClippedVisual
+                )
+            {
+                class = Class::Visual
+            }
+        }
+        let version = if iid == IUNKNOWN {
+            Version::V1
+        } else {
+            Version::from_iid(class, iid)?
+        };
+        Ok(Interface {
+            object: self.id(),
+            class,
+            version,
+        })
+    }
+    fn typed<T: 'static>(&self) -> Result<Object<T>> {
+        self.factory.resolve(self.id())
+    }
+}
+
+impl<T: 'static> From<&Object<T>> for Lease {
+    fn from(obj: &Object<T>) -> Self {
+        Self {
+            factory: obj.factory(),
+            object: Some((obj.0.meta.clone(), obj.0.clone())),
+        }
+    }
+}
+
+fn is_array(c: Class) -> bool {
+    matches!(
+        c,
+        Class::ObjectArray
+            | Class::DeviceArray
+            | Class::ViewportArray
+            | Class::FrameArray
+            | Class::VisualArray
+            | Class::LightArray
+            | Class::PickedArray
+            | Class::FaceArray
+            | Class::AnimationArray
+            | Class::Picked2Array
+    )
+}
+#[derive(Default)]
+pub struct Process {
+    live: RefCell<BTreeMap<ObjectId, (Lease, u32)>>,
+}
+impl Process {
+    /// d3drm.dll!Direct3DRMCreate
+    pub fn direct3drm_create(&self, h: &mut impl Host, out: u64) -> Result<u64> {
+        self.publish(
+            h,
+            out,
+            Lease {
+                factory: direct3drm_create()?,
+                object: None,
+            },
+            IUNKNOWN,
+        )
+    }
+    fn publish(&self, h: &mut impl Host, out: u64, lease: Lease, iid: u128) -> Result<u64> {
+        if out == 0 {
+            return Err(POINTER);
+        }
+        let view = lease.view(iid)?;
+        let mut live = self.live.borrow_mut();
+        let count = live
+            .get(&view.object)
+            .map_or(0, |e| e.1)
+            .checked_add(1)
+            .ok_or(Error::BAD_ALLOC)?;
+        h.publish(&[Write::Interface(out, view)])?;
+        live.insert(view.object, (lease, count));
+        Ok(0)
+    }
+    fn give<T: 'static>(&self, h: &mut impl Host, out: u64, obj: &Object<T>) -> Result<u64> {
+        self.publish(
+            h,
+            out,
+            obj.into(),
+            obj.class().iids()[obj.version() as usize],
+        )
+    }
+    fn lookup(&self, h: &impl Host, p: u64) -> Result<(Interface, Lease)> {
+        let view = h.interface(p)?;
+        let mut lease = self
+            .live
+            .borrow()
+            .get(&view.object)
+            .ok_or(Error::BAD_OBJECT)?
+            .0
+            .clone();
+        let iid = *view
+            .class
+            .iids()
+            .get(view.version as usize)
+            .ok_or(Error::BAD_OBJECT)?;
+        if lease.view(iid)? != view {
+            return Err(Error::BAD_OBJECT);
+        }
+        lease.factory.version = view.version;
+        Ok((view, lease))
+    }
+    fn get<T: 'static>(&self, h: &impl Host, p: u64) -> Result<Object<T>> {
+        self.lookup(h, p)?.1.typed()
+    }
+    fn release(&self, h: &mut impl Host, id: ObjectId) -> Result<u64> {
+        let old = {
+            let mut live = self.live.borrow_mut();
+            let (_, count) = live.get_mut(&id).ok_or(Error::BAD_OBJECT)?;
+            *count -= 1;
+            if *count != 0 {
+                return Ok((*count).into());
+            }
+            live.remove(&id)
+        };
+        h.retire(id);
+        drop(old);
+        Ok(0)
+    }
+    /// Arguments exclude 'this'. Return raw integral/float bits on success.
+    pub fn invoke(
+        &self,
+        h: &mut impl Host,
+        _renderer: &mut impl Renderer,
+        this: u64,
+        slot: usize,
+        args: &[u64],
+    ) -> Result<u64> {
+        let (view, lease) = self.lookup(h, this)?;
+        if view
+            .signature(slot)
+            .is_none_or(|sig| sig.arguments as usize != args.len())
+        {
+            return Err(Error::BAD_VALUE);
+        }
+        match (slot, args) {
+            (0, &[iid, out]) => {
+                let iid = read_iid(h, iid)?;
+                return self.publish(h, out, lease, iid);
+            }
+            (1, _) => {
+                let mut live = self.live.borrow_mut();
+                let (_, count) = live.get_mut(&view.object).ok_or(Error::BAD_OBJECT)?;
+                *count = count.checked_add(1).ok_or(Error::BAD_ALLOC)?;
+                return Ok((*count).into());
+            }
+            (2, _) => return self.release(h, view.object),
+            _ => {}
+        }
+        let f = &lease.factory;
+        if view.class == Class::Factory {
+            return self.factory(h, f, slot, args);
+        }
+        if is_array(view.class) {
+            let array = lease.typed::<Vec<Lease>>()?;
+            let data = array.data();
+            return match (slot, args) {
+                (3, _) => Ok(data.len() as u64),
+                (4, &[i, out]) => self.publish(
+                    h,
+                    out,
+                    data.get(i as usize).ok_or(Error::BAD_VALUE)?.clone(),
+                    IUNKNOWN,
+                ),
+                _ => Err(NOT_IMPL),
+            };
+        }
+        if slot < 11 || view.class == Class::Object {
+            return self.object(h, &lease, view, slot, args);
+        }
+        match view.class {
+            Class::Frame => self.frame(h, &lease.typed()?, slot, args),
+            _ => Err(NOT_IMPL),
+        }
+    }
+
+    fn factory(&self, h: &mut impl Host, f: &Factory, slot: usize, a: &[u64]) -> Result<u64> {
+        match (slot, a) {
+            (4, &[parent, out]) => {
+                let parent: Option<Frame> =
+                    (parent != 0).then(|| self.get(h, parent)).transpose()?;
+                if let Some(p) = &parent {
+                    f.owns(p)?;
+                    p.reserve_child()?;
+                }
+                let child = f.create_frame(None)?;
+                self.give(h, out, &child)?;
+                // Newly allocated, detached, from this session and pre-reserved.
+                if let Some(p) = parent {
+                    p.attach_new(&child)
+                }
+            }
+            (5, &[out]) => return self.give(h, out, &f.create_mesh()?),
+            (6, &[out]) => return self.give(h, out, &f.create_mesh_builder()?),
+            (8, &[out]) => return self.give(h, out, &f.create_animation(None)?),
+            (9, &[out]) => return self.give(h, out, &f.create_animation_set()?),
+            (14, &[w, height, out]) => {
+                return self.give(h, out, &f.create_device(w as u32, height as u32)?);
+            }
+            (30, &[out]) => {
+                let list = f
+                    .objects::<DeviceData>()
+                    .iter()
+                    .map(Lease::from)
+                    .collect::<Vec<_>>();
+                return self.give(h, out, &f.object(Class::DeviceArray, list)?);
+            }
+            (31, &[name, out]) => {
+                let id = f.named(&string(h, name)?)?;
+                let (m, e) = f
+                    .session
+                    .objects
+                    .borrow()
+                    .get(&id)
+                    .cloned()
+                    .ok_or(Error::NOT_FOUND)?;
+                let lease = Lease {
+                    factory: f.clone(),
+                    object: Some((
+                        m.upgrade().ok_or(Error::NOT_FOUND)?,
+                        e.upgrade().ok_or(Error::NOT_FOUND)?,
+                    )),
+                };
+                return self.publish(h, out, lease, Class::Object.iids()[0]);
+            }
+            (34, &[delta]) => f.tick(float(delta))?,
+            (35, &[out]) => return self.give(h, out, &f.create_progressive_mesh()?),
+            (36, &[guid, out]) => {
+                let client = f.register_client(read_iid(h, guid)?)?;
+                if let Err(e) = write(h, out, &client.0.to_le_bytes()) {
+                    f.unregister_client(client)?;
+                    return Err(e);
+                }
+            }
+            (37, &[client]) => f.unregister_client(Client(client as u32))?,
+            (39, &[v]) => f.set_options(v as u32)?,
+            (40, &[out]) => return write(h, out, &f.options().to_le_bytes()),
+            _ => return Err(NOT_IMPL),
+        }
+        Ok(0)
+    }
+
+    fn object(
+        &self,
+        h: &mut impl Host,
+        l: &Lease,
+        v: Interface,
+        slot: usize,
+        args: &[u64],
+    ) -> Result<u64> {
+        let m = &l.object.as_ref().ok_or(Error::BAD_OBJECT)?.0;
+        let object2 = v.class == Class::Object && v.version == Version::V2;
+        match (object2, slot, args) {
+            (false, 3, &[0, iid, out]) | (true, 4, &[0, iid, out]) => {
+                let iid = read_iid(h, iid)?;
+                let clone = match m.class {
+                    Class::Frame => Lease::from(&l.typed::<FrameData>()?.clone_frame()?),
+                    Class::ProgressiveMesh => {
+                        Lease::from(&l.typed::<ProgressiveData>()?.duplicate()?)
+                    }
+                    _ => return Err(NOT_IMPL),
+                };
+                return self.publish(h, out, clone, iid);
+            }
+            (false, 6, &[v]) => {
+                m.app.set(v as u32);
+                m.touch()
+            }
+            (false, 7, _) => return Ok(m.app.get().into()),
+            (false, 8, &[p]) | (true, 10, &[p]) => {
+                *m.name.borrow_mut() = if p == 0 { String::new() } else { string(h, p)? };
+                m.touch()
+            }
+            (false, 9, &[size, p]) | (true, 8, &[size, p]) => {
+                return return_string(h, size, p, &m.name.borrow());
+            }
+            (false, 10, &[size, p]) => return return_string(h, size, p, &format!("{:?}", m.class)),
+            (true, 6, &[client, p]) => {
+                let client = Client(client as u32);
+                l.factory.client_guid(client)?;
+                return write_ptr(h, p, m.data.borrow().get(&client).copied().unwrap_or(0));
+            }
+            (true, 7, &[out]) => {
+                return self.publish(
+                    h,
+                    out,
+                    Lease {
+                        factory: l.factory.clone(),
+                        object: None,
+                    },
+                    IUNKNOWN,
+                );
+            }
+            (true, 9, &[client, cookie, 0]) => {
+                let client = Client(client as u32);
+                l.factory.client_guid(client)?;
+                m.data.borrow_mut().insert(client, cookie);
+                m.touch()
+            }
+            (true, 11, &[0, p]) => return write(h, p, &m.age.get().to_le_bytes()),
+            _ => return Err(NOT_IMPL),
+        }
+        Ok(0)
+    }
+}

@@ -261,3 +261,88 @@ fn dxcore_exit_retires_reservations_but_keeps_live_backings_charged() {
     assert_eq!(info.current_usage, 64);
     assert_eq!(info.current_reservation, 0);
 }
+
+#[test]
+fn dxcore_oversized_values_reuse_storage_without_partial_guest_writes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let registry = dxgi::AdapterRegistry::new(vec![entry(23)]).unwrap();
+        let mut process = Process::new(registry.create_factory());
+        let adapter = crate::dxcore::Factory::new(&process.factory)
+            .adapter_by_luid(23)
+            .unwrap();
+        let out = host.base + 128;
+        let query = |p: &mut Process, h: &mut Guest, n, out| {
+            p.dxcore_call(
+                h,
+                Object::CoreAdapter(adapter.clone()),
+                6,
+                memory::Arguments::new(&[0, n, out]),
+            )
+        };
+        let mut previous = None;
+        for len in [384, 640, 385, 640, 384] {
+            host.memory[128..769].fill(0xab);
+            process.core_value.fill(0xaa);
+            query(&mut process, &mut host, len, out).unwrap();
+            assert_eq!(&host.memory[128..136], &23u64.to_le_bytes());
+            assert!(host.memory[136..128 + len as usize].iter().all(|b| *b == 0));
+            assert_eq!(host.memory[128 + len as usize], 0xab);
+            if len > 384 {
+                let allocation = (process.core_value.as_ptr(), process.core_value.capacity());
+                assert_eq!(previous.get_or_insert(allocation), &allocation);
+            }
+        }
+        let old = host.memory.clone();
+        assert_eq!(
+            query(&mut process, &mut host, 7, out),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert!(query(&mut process, &mut host, 640, out + 512).is_err());
+        assert_eq!(host.memory, old);
+    }
+}
+
+#[test]
+fn dxcore_warm_property_queries_hold_scratch_capacity() {
+    use std::time::Instant;
+    for count in [1, 2, 8] {
+        let mut host = Guest::new(PointerWidth::Bits64);
+        let registry = dxgi::AdapterRegistry::new((1..=count).map(entry).collect()).unwrap();
+        let mut process = Process::new(registry.create_factory());
+        let factory = crate::dxcore::Factory::new(&process.factory);
+        let adapters: Vec<_> = (1..=count)
+            .map(|luid| factory.adapter_by_luid(luid).unwrap())
+            .collect();
+        let args = [0, 640, host.base + 128];
+        let mut query = |index: usize| {
+            process
+                .dxcore_call(
+                    &mut host,
+                    Object::CoreAdapter(adapters[index % adapters.len()].clone()),
+                    6,
+                    memory::Arguments::new(&args),
+                )
+                .unwrap();
+        };
+        let cold = Instant::now();
+        query(0);
+        let cold = cold.elapsed();
+        let mut samples = Vec::with_capacity(100_000);
+        for index in 0..100_000 {
+            let t = Instant::now();
+            query(index);
+            samples.push(t.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "DXCore {count} adapters, cold {cold:?}, hot p95 {:?}",
+            samples[94_999]
+        );
+        assert_eq!(process.core_value.len(), 640);
+        assert_eq!(
+            u64::from_le_bytes(host.memory[128..136].try_into().unwrap()),
+            count
+        );
+    }
+}

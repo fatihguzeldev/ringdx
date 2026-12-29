@@ -116,7 +116,7 @@ impl Process {
                     adapter.is_attribute_supported(&memory::read(host, args[0])?),
                 )),
                 5 => Ok(u64::from(adapter.property_size(args.u32(0)).is_ok())),
-                6 => write_value(host, args[1], args[2], |out| {
+                6 => write_value(host, &mut self.core_value, args[1], args[2], |out| {
                     adapter.property(args.u32(0), out)
                 }),
                 7 => {
@@ -134,7 +134,7 @@ impl Process {
                         host.validate_read(args[2], len)?;
                     }
                     if slot == 13 {
-                        return write_value(host, args[3], args[4], |out| {
+                        return write_value(host, &mut self.core_value, args[3], args[4], |out| {
                             if len > 0 && state != 17 {
                                 return Err(crate::dxgi::Error::INVALID_ARGUMENT);
                             }
@@ -155,7 +155,7 @@ impl Process {
                         adapter.set_state(self.process_id, state, details, input)?;
                         return Ok(0);
                     }
-                    write_value(host, args[3], args[4], |out| {
+                    write_value(host, &mut self.core_value, args[3], args[4], |out| {
                         adapter.query_state(self.process_id, state, details, out)
                     })
                 }
@@ -186,6 +186,7 @@ fn size(word: u64) -> Result<usize> {
 
 fn write_value(
     host: &mut impl Host,
+    oversized: &mut Vec<u8>,
     len: u64,
     address: u64,
     fill: impl FnOnce(&mut [u8]) -> crate::dxgi::Result<()>,
@@ -194,12 +195,13 @@ fn write_value(
     memory::validate_output(host, address, len)?;
     // All first-class properties, including 127 UTF-16 units plus NUL, fit here.
     let mut scratch = [0; 384];
-    let mut oversized = Vec::new();
+    // The process owns the staging bytes until the single atomic publish.
+    // Both property and state readers initialize their entire output, padding included.
     let bytes = if let Some(out) = scratch.get_mut(..len) {
         out
     } else {
         oversized
-            .try_reserve_exact(len)
+            .try_reserve_exact(len.saturating_sub(oversized.len()))
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         oversized.resize(len, 0);
         &mut oversized[..]

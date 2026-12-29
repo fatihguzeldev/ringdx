@@ -913,6 +913,7 @@ pub struct Process {
     core_notifications: HashMap<u32, (u64, crate::dxcore::Notification)>,
     dxgi_dcs: HashMap<u64, surface::DcLease>,
     present_dirty: Vec<crate::graphics::Rect>,
+    core_value: Vec<u8>,
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
     fences: revision4::SharedFences,
@@ -949,6 +950,7 @@ impl Process {
             core_notifications: HashMap::new(),
             dxgi_dcs: HashMap::new(),
             present_dirty: Vec::new(),
+            core_value: Vec::new(),
             dxgi_shared_handles: HashMap::new(),
             fences: Default::default(),
             explicit: Default::default(),

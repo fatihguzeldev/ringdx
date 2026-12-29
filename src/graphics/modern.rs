@@ -24,6 +24,25 @@ pub(crate) use color::ColorFamily;
 pub use vertex_format::PackedVertexFormat;
 pub(crate) use vertex_format::{vertex_component_type, vertex_format_for_dxgi};
 
+/// Physical shape for a long, narrow plane in a sampled atlas. Dense
+/// planes use row-major offsets with a power-of-two pitch. Keeping both
+/// axes near sqrt(area) avoids allocating a square of the longest edge
+/// when two descriptors have opposite aspect ratios.
+pub(crate) fn folded_plane(width: u32, height: u32, limit: u32) -> Option<[u32; 2]> {
+    let longest = width.max(height);
+    if limit == 0
+        || width.min(height) == 0
+        || longest <= limit && (longest <= 1024 || longest / width.min(height) < 4)
+    {
+        return None;
+    }
+    let pixels = width.checked_mul(height)?;
+    let bits = (u32::BITS - (pixels - 1).leading_zeros()).div_ceil(2);
+    let pitch = 1 << bits.min(limit.ilog2());
+    let rows = pixels.div_ceil(pitch);
+    (rows <= limit).then_some([pitch, rows])
+}
+
 #[derive(Clone, Debug)]
 pub enum BufferData {
     Host(Rc<[u8]>),

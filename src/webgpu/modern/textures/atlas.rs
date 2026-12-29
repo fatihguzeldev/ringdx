@@ -599,6 +599,7 @@ struct Plane<'a> {
     component: TextureComponent,
     sample: u32,
     bank: usize,
+    folded: Option<[u32; 2]>,
     row: usize,
     sparse: Option<TilePlane>,
 }
@@ -648,6 +649,9 @@ impl Plane<'_> {
                 tile.rectangle.right - tile.rectangle.left,
                 tile.rectangle.bottom - tile.rectangle.top,
             );
+        }
+        if let Some([w, h]) = self.folded {
+            return (w, h);
         }
         let alignment = if self.bank == 0 { 1 } else { 4 };
         (
@@ -834,6 +838,14 @@ impl<'a> Plan<'a> {
                     .is_none_or(|counts| slot / counts.len() < counts[slot % counts.len()] as usize)
             });
             for (slot, image) in visible.zip(view.levels.iter()) {
+                let bank = mode.bank(image);
+                // Sparse pages already have a tile address. BC banks copy
+                // original blocks and never go through the dense upload.
+                let folded = if bank == 0 && image.tiled_resource().is_none() {
+                    crate::graphics::modern::folded_plane(image.width(), image.height(), max)
+                } else {
+                    None
+                };
                 for sample in 0..samples {
                     let plane = Plane {
                         image,
@@ -847,7 +859,8 @@ impl<'a> Plan<'a> {
                         },
                         component: binding.component,
                         sample,
-                        bank: mode.bank(image),
+                        bank,
+                        folded,
                         row: first_row + slot * samples as usize + sample as usize,
                         sparse: None,
                     };
@@ -1193,7 +1206,12 @@ fn pack(
             }
         }
         bottom = bottom.max(y + h);
-        position(plane.row, [x, y, layer, plane.bank as u32]);
+        // The fourth word also encodes BC banks (1..=14) and the sparse
+        // sentinel (all ones). A folded plane needs only the pitch shift.
+        let tag = plane
+            .folded
+            .map_or(plane.bank as u32, |[pitch, _]| 0x8000_0000 | pitch.ilog2());
+        position(plane.row, [x, y, layer, tag]);
         x += w;
         used_width = used_width.max(x);
         used_height = used_height.max(bottom);
@@ -1378,7 +1396,10 @@ impl Renderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D atlas placement"),
-                    contents: bytemuck::bytes_of(&[origin, [width, height, 0, 0]]),
+                    contents: bytemuck::bytes_of(&[
+                        origin,
+                        [width, height, plane.image.width(), plane.image.height()],
+                    ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             let pipeline = self

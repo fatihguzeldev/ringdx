@@ -80,17 +80,24 @@ impl ShaderTable {
         declared.dimension = range.dimension;
         let mut base = self.validate_sampled(&declared, first, *range)?;
         let [width, height, _] = first.layout().extent(base.mip);
-        let (native, atlas) = self.0.device.sampled_layer_limits();
+        let (native, atlas, folding) = self.0.device.sampled_layer_limits();
         let samples = first.sample_count();
         let volume = array == TextureDimension::D3;
         // The renderer packs mixed indexed views, independent volume chains
         // and arrays beyond the physical layer limit. A homogeneous array
         // fitting natively does not need an atlas, regardless of plane width.
         let mut requires_atlas = volume || total_layers > native / samples;
-        let mut edge = width.max(height);
-        if volume {
-            edge = edge.max(base.layers);
-        }
+        let fits = |w: u32, h: u32, r: SampleRange| {
+            if volume && r.layers > atlas {
+                return false;
+            }
+            w.max(h) <= atlas
+                || folding
+                    && declared.indexed
+                    && !matches!(r.format, crate::graphics::PixelFormat::Compressed(_))
+                    && crate::graphics::modern::folded_plane(w, h, atlas).is_some()
+        };
+        let mut fits_atlas = fits(width, height, base);
         let plane_count = |range: SampleRange| {
             if volume {
                 (0..range.levels)
@@ -120,15 +127,12 @@ impl ShaderTable {
                 return Err(Error::UNSUPPORTED);
             }
             requires_atlas |= mixed;
-            edge = edge.max(w).max(h);
-            if volume {
-                edge = edge.max(next.layers);
-            }
+            fits_atlas &= fits(w, h, next);
         }
         // Never admit a late outlier just because the first plane fits.
         // Do not sum logical areas: overlapping views and mapped tiles
         // share storage after per-format placement on the renderer.
-        if requires_atlas && edge > atlas {
+        if requires_atlas && !fits_atlas {
             return Err(Error::UNSUPPORTED);
         }
         if mixed_aspect {

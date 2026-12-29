@@ -23,6 +23,16 @@ fn validate_source(source: &str) {
     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
 }
 #[test]
+fn sampled_atlas_uploads_validate_for_each_numeric_type() {
+    for component in ["f32", "i32", "u32"] {
+        validate_source(
+            &include_str!("../src/webgpu/modern/textures/atlas_upload.wgsl")
+                .replace("SCALAR", component),
+        );
+    }
+}
+
+#[test]
 fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     let layout = VertexLayout::from_fvf(D3d9, 0x0104).unwrap();
     // ps_3_0: dcl_texcoord0 v0; dcl_2d s4; texld r3,v0,s4; mov oC2,r3

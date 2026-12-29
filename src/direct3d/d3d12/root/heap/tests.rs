@@ -70,7 +70,7 @@ impl Renderer for Gpu {
     }
 }
 
-fn device(gpu: &Gpu) -> Device {
+fn device(gpu: &impl Renderer) -> Device {
     let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
         .unwrap()
         .enum_adapter(0)
@@ -1874,6 +1874,109 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     }
     write(0, &a);
     assert!(matches!(table.snapshot(), Err(Error::UNSUPPORTED)));
+}
+
+#[test]
+fn folded_layers_keep_shader_dimensions_and_the_physical_sheet_limit() {
+    use crate::graphics::{DeviceLimits, modern::folded_plane};
+    use crate::shaders::dxbc::{BindingRange, RegisterLink};
+    struct Folded;
+    impl Renderer for Folded {
+        fn sampled_atlas_extent(&self) -> u32 {
+            128
+        }
+        fn supports_folded_atlas_planes(&self) -> bool {
+            true
+        }
+        fn device_limits(&self) -> DeviceLimits {
+            DeviceLimits {
+                texture_2d: 16384,
+                ..Default::default()
+            }
+        }
+        fn modern_texture_support(
+            &self,
+            format: PixelFormat,
+        ) -> crate::graphics::modern::TextureSupport {
+            Gpu::default().modern_texture_support(format)
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    let device = device(&Folded);
+    let (code, registers) = RegisterLink::layered()
+        .shader(
+            include_bytes!("../../../../../tests/support/dxil/large_textures.cs.dxil"),
+            &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            },
+        )
+        .unwrap();
+    let table = device
+        .compile_compute(&code, registers.binding_model())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let heap = Heap::new(false, 129, None).unwrap();
+    table.link(Link {
+        table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+        offset: 0,
+        file: File::Srv,
+        slot: 0,
+        projection: Some(Projection::Layers {
+            count: 129,
+            dimension: TextureDimension::D2,
+        }),
+        array: None,
+    });
+    let make = |size| {
+        device
+            .create_texture_2d(size, PixelFormat::Abgr8888, 1, 0, ResourceState::COMMON)
+            .unwrap()
+    };
+    let write = |slot, texture: &Texture| {
+        heap.write(slot, Rc::new(Descriptor::texture(texture, false).unwrap()))
+            .unwrap()
+    };
+    let small = make([1, 1]);
+    let wide = make([16384, 1]);
+    let tall = make([1, 16384]);
+    write(0, &small);
+    write(9, &wide);
+    write(127, &wide);
+    write(128, &tall);
+    let captured = ShaderTable::snapshot(&table).unwrap();
+    let view = captured.textures[1].as_ref().unwrap();
+    assert_eq!(view.depth_or_array_layers, 3);
+    assert_eq!(
+        view.levels
+            .iter()
+            .map(|p| (p.width(), p.height()))
+            .collect::<Vec<_>>(),
+        [(1, 1), (16384, 1), (1, 16384)]
+    );
+    for limit in [128, 16384] {
+        assert_eq!(folded_plane(16384, 1, limit), Some([128, 128]));
+        assert_eq!(folded_plane(1, 16384, limit), Some([128, 128]));
+        assert_eq!(folded_plane(73, 31, limit), None);
+    }
+    // A single extra row would exceed a 128x128 sheet. It must fail even
+    // if a previous selector aliases the original, valid resource.
+    let too_large = make([16384, 2]);
+    write(128, &too_large);
+    assert!(matches!(
+        ShaderTable::snapshot(&table),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert_eq!(view.levels[2].id(), tall.color.image.id());
+    let shorter = make([16383, 1]);
+    write(128, &shorter);
+    assert!(ShaderTable::snapshot(&table).is_ok());
 }
 
 #[test]

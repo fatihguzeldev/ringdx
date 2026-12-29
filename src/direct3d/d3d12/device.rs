@@ -48,10 +48,11 @@ pub struct Device(Rc<State>, Rc<Scheduler>);
 pub(super) struct Owner(Rc<State>);
 
 impl Owner {
-    pub(super) fn sampled_layer_limits(&self) -> (u32, u32) {
+    pub(super) fn sampled_layer_limits(&self) -> (u32, u32, bool) {
         (
             self.0.caps.limits.texture_array_layers,
             self.0.caps.sampled_atlas_extent,
+            self.0.caps.folded_atlas_planes,
         )
     }
 

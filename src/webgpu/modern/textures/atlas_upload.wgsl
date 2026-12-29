@@ -6,7 +6,14 @@ struct Placement { coord: vec4u, extent: vec4u }
 @compute @workgroup_size(8, 8)
 fn upload(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= placement.extent.xy) { return; }
-    var pixel = bitcast<vec4u>(textureLoad(src, vec2i(id.xy), 0));
+    var source = id.xy;
+    if (placement.coord.w & 0x80000000u) != 0u {
+        let offset = id.y * placement.extent.x + id.x;
+        let width = placement.extent.z;
+        if offset >= width * placement.extent.w { return; }
+        source = vec2u(offset % width, offset / width);
+    }
+    var pixel = bitcast<vec4u>(textureLoad(src, vec2i(source), 0));
     if placement.coord.w == 1u { pixel.w = bitcast<u32>(1.0f); }
     if placement.coord.w == 2u { pixel = vec4u(0u, 0u, 0u, pixel.x); }
     textureStore(atlas, vec2i(placement.coord.xy + id.xy), i32(placement.coord.z), pixel);

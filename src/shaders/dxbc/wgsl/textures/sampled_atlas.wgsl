@@ -61,7 +61,17 @@ fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32
     let plane = dx_atlas_row(row + layer * samples + sample);
     /* DXBC tiled atlas lookup */
     let placement = plane;
-    let coordinate = position + vec2<i32>(placement.xy);
+    var local = position;
+    if (placement.w & 0x80000000u) != 0u {
+        let dims = dx_atlas_dims(tex, mip).xy;
+        if any(vec2u(position) >= dims) {
+            return vec4u(0u, 0u, 0u, dx_atlas_row(tex.slot * 2u + 1u).z);
+        }
+        let offset = u32(position.y) * dims.x + u32(position.x);
+        let shift = placement.w & 31u;
+        local = vec2i(vec2u(offset & ((1u << shift) - 1u), offset >> shift));
+    }
+    let coordinate = local + vec2<i32>(placement.xy);
     /* DXBC compressed atlas loads */
     return textureLoad(dx_atlas_pixels, coordinate, i32(placement.z), 0);
 }

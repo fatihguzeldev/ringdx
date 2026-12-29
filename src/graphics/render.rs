@@ -1293,6 +1293,11 @@ pub trait Renderer {
     fn sampled_atlas_extent(&self) -> u32 {
         0
     }
+    /// The sampled atlas can repack long dense rows without changing
+    /// shader-visible dimensions or requiring another texture binding.
+    fn supports_folded_atlas_planes(&self) -> bool {
+        false
+    }
     fn supports_d3d11_resource_limits(&self) -> bool {
         false
     }

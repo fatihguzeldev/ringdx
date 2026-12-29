@@ -10,7 +10,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
     const STATUS: u32 = 96 + 13 * 24;
     const TAIL: u32 = STATUS + 24;
-    const BYTES: u32 = TAIL + 24;
+    const STRIPS: u32 = TAIL + 32;
+    const BYTES: u32 = STRIPS + 64;
+    const STRIP_TABLE: u32 = SLOTS - 512;
+    let edge = ringdx::graphics::Renderer::device_limits(renderer)
+        .texture_2d
+        .min(16384);
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
     // green endpoint distinguishes the second cube from the first.
@@ -235,6 +240,21 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             late[(i - 128) as usize] = image;
         }
     }
+    // Opposite aspect ratios must not produce an edge x edge atlas.
+    let mut strips = [0; 2];
+    for (index, (w, height, base)) in [(edge, 1, 17.), (1, edge, 33.)].into_iter().enumerate() {
+        h.host
+            .words(416, &[3, 0, 0, 0, w, 0, height, 0x10001, 28, 1, 0, 0, 1, 0]);
+        let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
+        call!(dev, 20, &[image, 0, rtv]);
+        h.host
+            .words(608, &[base / 255f32, 0., 0., 1.].map(f32::to_bits));
+        call!(list, 48, &[rtv, 608, 0, 0]);
+        h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
+        h.host.words(528, &[u32::MAX, 4, 0xc0]);
+        call!(list, 26, &[1, 512]);
+        strips[index] = image;
+    }
     let end = cpu + step * u64::from(SLOTS - 1);
     h.host
         .words(416, &[1, 0, 0, 0, 24, 0, 1, 0x10001, 0, 1, 0, 1, 1, 0]);
@@ -260,6 +280,30 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // selectors. None of those lanes may wrap into the first table.
     call!(list, 31, &[0, gpu + u64::from(SLOTS - 129) * step]);
     call!(list, 41, &[1, output_address + u64::from(TAIL)]);
+    call!(list, 14, &[1, 1, 1]);
+    call!(list, 31, &[0, gpu + u64::from(STRIP_TABLE) * step]);
+    call!(list, 41, &[1, output_address + u64::from(STRIPS)]);
+    call!(list, 14, &[1, 1, 1]);
+    // After the Load dispatch has already materialized these views,
+    // update one pixel through each RTV. SampleLevel wraps (1.25, 0.5)
+    // to the changed pixel, testing both addressing and cache freshness.
+    for (image, x, y, marked) in [
+        (strips[0], edge / 4, 0, 81.),
+        (strips[1], 0, edge / 2, 137.),
+    ] {
+        h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
+        h.host.words(528, &[u32::MAX, 0xc0, 4]);
+        call!(list, 26, &[1, 512]);
+        call!(dev, 20, &[image, 0, rtv]);
+        h.host.words(608, &[(marked / 255f32).to_bits()]);
+        h.host.words(624, &[x, y, x + 1, y + 1]);
+        call!(list, 48, &[rtv, 608, 1, 624]);
+        h.host.words(528, &[u32::MAX, 4, 0xc0]);
+        call!(list, 26, &[1, 512]);
+    }
+    call!(list, 25, &[open_sample]);
+    call!(list, 31, &[2, sampler_gpu]);
+    call!(list, 41, &[1, output_address + u64::from(STRIPS + 32)]);
     call!(list, 14, &[1, 1, 1]);
     for (sample, signature, offset) in [(bounded_sample, bounded, 32), (open_sample, root, 64)] {
         call!(list, 25, &[sample]);
@@ -302,7 +346,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(list, 15, &[result, offset, resource, 0, size]);
         if resource == output {
             let tail = u64::from(TAIL);
-            call!(list, 15, &[result, tail, output, tail, 24]);
+            call!(
+                list,
+                15,
+                &[result, tail, output, tail, u64::from(BYTES - TAIL)]
+            );
         }
     }
     h.host.words(384, &[2]);
@@ -534,6 +582,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // through the swizzled and sRGB selectors in the first table.
     call!(dev, 18, &[late[0], 560, end - step * 128]);
     call!(dev, 18, &[0, 560, end - step * 119]);
+    for (slot, texture) in [(0, strips[0]), (9, strips[1]), (127, late[0]), (128, 0)] {
+        call!(
+            dev,
+            18,
+            &[texture, 560, cpu + step * u64::from(STRIP_TABLE + slot)]
+        );
+    }
     // R8's missing alpha maps to green, even on a clamped-out sample.
     h.host.words(560, &[61, 4, 0x1698]);
     h.host.words(588, &[1f32.to_bits()]);
@@ -750,7 +805,29 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
     }
-    for (lane, (word, red)) in h.bytes()[TAIL as usize..BYTES as usize]
+    {
+        let result = h.bytes();
+        let loads = &result[STRIPS as usize..STRIPS as usize + 24];
+        let samples = &result[STRIPS as usize + 32..BYTES as usize];
+        for (op, bytes, reds) in [
+            ("load", loads, &[17., 129., 0., 0., 0., 33.][..]),
+            (
+                "sample",
+                samples,
+                &[81., 255., 0., 0., 0., 137., 255., 137.][..],
+            ),
+        ] {
+            for (lane, (word, red)) in bytes.chunks_exact(4).zip(reds).enumerate() {
+                let bits = u32::from_le_bytes(word.try_into().unwrap());
+                if !matches(bits, *red / 255.) {
+                    return Err(js(format!(
+                        "Mixed {edge}-texel strip {op} lane {lane} returned {bits:#x}, expected {red}/255"
+                    )));
+                }
+            }
+        }
+    }
+    for (lane, (word, red)) in h.bytes()[TAIL as usize..TAIL as usize + 24]
         .chunks_exact(4)
         .zip([129., 0., 130., 0., 0., 0.])
         .enumerate()

@@ -1233,6 +1233,10 @@ impl Render for Renderer {
             && self.read_write_storage_textures
     }
 
+    fn supports_folded_atlas_planes(&self) -> bool {
+        self.sampled_atlas_extent() != 0
+    }
+
     fn sampled_atlas_extent(&self) -> u32 {
         use crate::shaders::dxbc::{SAMPLED_ATLAS_ROWS_BINDING, SAMPLED_ATLAS_ROWS_WIDTH};
         let edge = self.limits.max_texture_dimension_2d;

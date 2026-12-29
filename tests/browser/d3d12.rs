@@ -343,6 +343,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/paired_ops.cs.dxil"),
     include_bytes!("../support/dxil/return_wave.cs.dxil"),
     include_bytes!("../support/dxil/early_ret.cs.dxil"),
+    DXIL_LINEAR_CB,
 ];
 // DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
 const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
@@ -357,6 +358,7 @@ const FLOAT_PAIRS: [f32; 8] = [
     1.,
 ];
 const DXIL_WIDE_BUFFER: &[u8] = include_bytes!("../support/dxil/wide_buffer.cs.dxil");
+const DXIL_LINEAR_CB: &[u8] = include_bytes!("../support/dxil/linear_cb.cs.dxil");
 const DXIL_INDEXED_CB: &[u8] = include_bytes!("../support/dxil/indexed_cb.cs.dxil");
 const WIDE_FACTORS: [[u64; 2]; 4] = [
     [u64::MAX, 0x7fff_ffff_0000_0003],
@@ -1012,6 +1014,11 @@ async fn verify_dxil_control_flow(
     }
     expected.extend(returned);
     expected.extend(returned);
+    let cb: &[u8] = bytemuck::cast_slice(&WIDE_FACTORS);
+    let read = |offset: usize| u32::from_le_bytes(cb[offset..offset + 4].try_into().unwrap());
+    for (i, x) in input.into_iter().enumerate() {
+        expected.push((read(4 * i).wrapping_add(x) ^ read(4 * i + 4)).wrapping_add(read(i)));
+    }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }
@@ -1066,7 +1073,7 @@ async fn dispatch_dxil_control_flow(
     for (i, (shader, format)) in shaders.enumerate() {
         let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
         let table = device.create_compute_pipeline(shader)?.create_table()?;
-        if shader == DXIL_WIDE_BUFFER || shader == DXIL_INDEXED_CB {
+        if shader == DXIL_WIDE_BUFFER || shader == DXIL_INDEXED_CB || shader == DXIL_LINEAR_CB {
             let cb = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
             cb.write(0, bytemuck::cast_slice(&WIDE_FACTORS))?;
             table.write_cbv(0, Some((&cb, 0..256)))?;

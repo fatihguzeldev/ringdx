@@ -752,6 +752,7 @@ mod tests {
             fixture!("paired_ops.cs"),
             fixture!("return_wave.cs"),
             fixture!("early_ret.cs"),
+            fixture!("linear_cb.cs"),
             fixture!("wide_buffer.cs"),
             fixture!("wide_bits.cs"),
             fixture!("wide.cs"),

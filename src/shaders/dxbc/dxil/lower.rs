@@ -2,6 +2,7 @@
 //! shaders. Descriptor locations stay in their original register spaces until
 //! the common pipeline linker packs them into per-stage backend slots.
 mod buffers;
+mod constants;
 mod feedback;
 mod flow;
 mod local;
@@ -470,36 +471,16 @@ impl Body {
                 return Ok(None);
             }
             (
+                58,
+                "cbufferLoad.f32" | "cbufferLoad.i32" | "cbufferLoad.i64",
+                &[Handle { class: 2, index }, offset, alignment],
+            ) => self.constant_load(index, offset, alignment.number(at)?, name)?,
+            (
                 59,
                 "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32" | "cbufferLoadLegacy.i64",
                 &[Handle { class: 2, index }, row],
             ) => {
-                let dst = self.temp()?;
-                let relative = if matches!(row, Constant(_, false)) {
-                    None
-                } else if row.is_boolean() {
-                    return Err(invalid(at));
-                } else {
-                    Some(self.register(row)?)
-                };
-                self.packet(54, |out| {
-                    out.extend([0x0010_00f2, dst]);
-                    // Linked mesh operands omit the declaration ID, shifting the
-                    // index mode of the final (constant row) dimension down one.
-                    let shift = if matches!(index, HandleIndex::Linked { .. }) {
-                        25
-                    } else {
-                        28
-                    };
-                    let mode = if relative.is_some() { 2 << shift } else { 0 };
-                    index.emit(out, 0x0030_8e46 | mode);
-                    if let Some(temp) = relative {
-                        out.extend([0x0010_000a, temp]);
-                    } else {
-                        out.push(row.number(at)?);
-                    }
-                    Ok(())
-                })?;
+                let dst = self.constant_row(index, row)?;
                 if name.ends_with(".i64") {
                     ConstantPair64(dst)
                 } else {

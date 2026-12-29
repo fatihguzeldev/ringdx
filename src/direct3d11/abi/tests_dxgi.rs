@@ -1736,6 +1736,24 @@ fn waitable_fullscreen_preserves_scrgb_history_until_resize() {
         frames: Vec<[f32; 4]>,
     }
     impl Renderer for Capture {
+        fn video_support(&self) -> crate::graphics::VideoSupport {
+            crate::graphics::VideoSupport {
+                rgb: true,
+                nv12: true,
+                p010: false,
+            }
+        }
+        fn process_video(&mut self, op: &crate::graphics::VideoProcess) -> DrawResult {
+            assert_eq!(op.transform.source, op.luma_or_rgb.bounds());
+            assert_eq!(op.transform.destination, op.output.bounds());
+            assert_eq!(op.transform.alpha, 0.5);
+            assert_eq!(op.output.format(), PixelFormat::Abgr8888);
+            assert_eq!(op.output.height(), 2);
+            assert_eq!(op.luma_or_rgb.width(), 32);
+            assert!(op.transform.bt709 && op.transform.limited);
+            self.rows.insert(op.output.id(), [0.5; 4]);
+            Ok(())
+        }
         fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
             TextureSupport {
                 render_target: true,
@@ -1794,14 +1812,29 @@ fn waitable_fullscreen_preserves_scrgb_history_until_resize() {
         }
     }
     let mut capture = Capture::default();
-    ready(fullscreen_flip::run(&mut capture, 1755, |_| {}, |_| {})).unwrap();
+    let mut nv12 = vec![128; 64 * 48];
+    nv12[..64 * 32].fill(235);
+    let frame = fullscreen_flip::VideoFrame {
+        nv12,
+        pitch: 64,
+        color_space: 8,
+    };
+    ready(fullscreen_flip::run(
+        &mut capture,
+        1755,
+        Some(frame),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
     assert_eq!(
         capture.frames,
         [
             [2., 2., -0.5, 2.],
             [2., 0.25, 0.25, -0.5],
             [2.; 4],
-            [-0.5; 4]
+            [-0.5; 4],
+            [0.5; 4]
         ]
     );
 }

@@ -24,7 +24,7 @@ impl FullscreenLease for Lease {
 }
 
 struct Guest {
-    memory: [u8; 512],
+    memory: [u8; 4096],
     refs: Vec<InterfaceRef>,
     window: u64,
     height: u32,
@@ -130,9 +130,16 @@ impl Host for Guest {
     }
 }
 
+pub struct VideoFrame {
+    pub nv12: Vec<u8>,
+    pub pitch: u32,
+    pub color_space: u32,
+}
+
 pub async fn run<R: Renderer>(
     renderer: &mut R,
     window: u64,
+    frame: Option<VideoFrame>,
     mut resize: impl FnMut(u32),
     mut observe: impl FnMut(&R),
 ) -> Result<()> {
@@ -149,7 +156,7 @@ pub async fn run<R: Renderer>(
         height: 1,
         monitor,
         refs: Vec::new(),
-        memory: [0; 512],
+        memory: [0; 4096],
         event: None,
     };
     let registry = AdapterRegistry::new(vec![AdapterSnapshot::new(
@@ -250,6 +257,65 @@ pub async fn run<R: Renderer>(
         assert_eq!(get!(chain, 17, &[16]), count + 1);
         observe(renderer);
         for object in [list, alloc, target] {
+            call!(object, 2, &[])?;
+        }
+    }
+    if let Some(frame) = frame {
+        // Keep the HWND, direct queue and waitable chain, but switch from
+        // scRGB to an SDR video output supported by the processor.
+        resize(2);
+        g.height = 2;
+        call!(chain, 13, &[0, 4, 2, 28, 0x40])?;
+        assert_eq!(get!(chain, 11, &[16, 0]), 1);
+        assert_eq!(get!(chain3, 37, &[1, 16]), 0);
+        assert_eq!(call!(chain3, 33, &[])?, 712);
+        assert!(credit.same_object(&g.event.take().unwrap()));
+        credit.wait().await?;
+        g.iid(Interface::Resource12);
+        let target = get!(chain, 9, &[0, 32, 16]);
+        p.bind_d3d11_on12_device(&mut g, renderer, device, &[queue], 0, 16)?;
+        let d11 = g.output();
+        let ctx = get!(d11, 40, &[16]);
+        g.iid(Interface::On12);
+        let on12 = get!(d11, 0, &[32, 16]);
+        g.iid(Interface::Texture2D);
+        g.words(64, &[0; 4]);
+        let wrapped = get!(on12, 3, &[target, 64, 4, 0, 32, 16]);
+
+        // The worker returns the 32x32 VP8 frame with 64-byte pitch.
+        let size = frame.nv12.len();
+        g.memory[512..]
+            .get_mut(..size)
+            .ok_or(Error::INVALID_ARGUMENT)?
+            .copy_from_slice(&frame.nv12);
+        g.words(64, &[32, 32, 1, 1, 103, 1, 0, 0, 8, 0, 0]);
+        g.words(112, &[512, frame.pitch, size as u32]);
+        let source = get!(d11, 5, &[64, 112, 16]);
+        g.iid(Interface::VideoDevice2);
+        let vd = get!(d11, 0, &[32, 16]);
+        g.iid(Interface::VideoContext3);
+        let vc = get!(ctx, 0, &[32, 16]);
+        g.words(128, &[0, 30, 1, 32, 32, 30, 1, 4, 2, 0]);
+        let en = get!(vd, 10, &[128, 16]);
+        let vp = get!(vd, 4, &[en, 0, 16]);
+        g.words(176, &[0, 1, 0, 0, 1, 0, 0, 0]);
+        let input = get!(vd, 8, &[source, en, 176, 16]);
+        let output = get!(vd, 9, &[wrapped, en, 192, 16]);
+        call!(vc, 74, &[vp, 0, frame.color_space.into()])?;
+        call!(vc, 32, &[vp, 0, 1, 0.5f32.to_bits().into()])?;
+        g.words(256, &[1, 0, 0, 0, 0, 0, input as u32, 0, 0, 0, 0]);
+        call!(vc, 53, &[vp, output, 4, 1, 256])?;
+        g.words(304, &[wrapped as u32]);
+        call!(on12, 4, &[304, 1])?;
+        call!(ctx, 111, &[])?;
+        g.words(224, &[0; 4]);
+        call!(chain, 22, &[1, 0, 224])?;
+        credit.wait().await?;
+        assert_eq!(call!(chain3, 36, &[])?, 1);
+        observe(renderer);
+        for object in [
+            output, input, vp, en, vc, vd, source, wrapped, on12, ctx, d11, target,
+        ] {
             call!(object, 2, &[])?;
         }
     }

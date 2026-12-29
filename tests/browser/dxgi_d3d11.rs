@@ -76,8 +76,28 @@ impl Probe {
     pub async fn verify_dxgi_waitable_range(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
+        mut data: Vec<u8>,
+        pitch: u32,
+        flags: u32,
     ) -> Result<Vec<u8>, JsValue> {
-        use ringdx::webgpu::CanvasRange;
+        use ringdx::{graphics::ChromaLayout, webgpu::CanvasRange};
+        let frame = if data.is_empty() {
+            None
+        } else {
+            let layout = if flags & 1 == 0 {
+                ChromaLayout::I420
+            } else {
+                ChromaLayout::Nv12
+            };
+            layout
+                .convert_to_nv12([32, 32], pitch, &mut data)
+                .map_err(js)?;
+            Some(fullscreen_flip::VideoFrame {
+                nv12: data,
+                pitch,
+                color_space: 6 + (flags & 2) + ((flags & 4) >> 2),
+            })
+        };
         let window = 1755;
         canvas.set_width(4);
         canvas.set_height(1);
@@ -89,6 +109,7 @@ impl Probe {
         let result = fullscreen_flip::run(
             r,
             window,
+            frame,
             |height| canvas.set_height(height),
             |r| {
                 ranges.push(match r.canvas_range(Some(window)) {

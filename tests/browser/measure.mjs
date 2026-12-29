@@ -136,7 +136,7 @@ async function verifyDxgiMedia(probe) {
   }
 }
 
-async function verifyCanvasRange(probe) {
+async function verifyCanvasRange(probe, video) {
   // Observe the actual GPU values before browser compositing or display clamping.
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("webgpu");
@@ -187,12 +187,15 @@ async function verifyCanvasRange(probe) {
     };
     let ranges;
     try {
-      ranges = await probe.verify_dxgi_waitable_range(canvas);
+      ranges = await probe.verify_dxgi_waitable_range(
+        canvas, video?.data ?? new Uint8Array(), video?.pitch ?? 0, video?.flags ?? 0);
     } finally {
       delete context.getCurrentTexture;
       GPUQueue.prototype.submit = submit;
     }
-    if (samples.length !== 8 || ranges.length !== 4 || ranges[2] !== 0 ||
+    const count = video ? 5 : 4;
+    if (samples.length !== count + 4 || ranges.length !== count || ranges[2] !== 0 ||
+        (video && ranges[4] !== 0) ||
         ranges[0] !== ranges[1] || ranges[0] !== ranges[3] ||
         ranges.some((range, i) => range !== Number(samples[i + 4].extended))) {
       throw Error(`waitable DXGI canvas range mismatch: ${ranges}, ${samples.map(s => s.format)}`);
@@ -200,6 +203,18 @@ async function verifyCanvasRange(probe) {
     for (const { buffer, format, extended, levels } of samples) {
       await buffer.mapAsync(GPUMapMode.READ);
       const bytes = new DataView(buffer.getMappedRange());
+      if (!levels) {
+        // The processor writes display-encoded RGB scaled to half intensity.
+        for (let x = 0; x < 4; x++) {
+          for (let channel = 0; channel < 3; channel++) {
+            const actual = bytes.getUint8(4 * x + channel);
+            if (Math.abs(actual - video.expected) > 3)
+              throw Error(`waitable video sample ${x} channel ${channel}: ${actual} vs ${video.expected}`);
+          }
+        }
+        buffer.unmap();
+        continue;
+      }
       for (const [i, linear] of levels.entries()) {
         const encoded = Math.sign(linear) * (1.055 * Math.abs(linear) ** (1 / 2.4) - 0.055);
         const expected = extended ? encoded : Math.max(0, Math.min(1, encoded));
@@ -1158,7 +1173,7 @@ async function verifyRuntime(candidate, adapter, setup, timeGpu) {
   if (tiledTier >= 3) await verify(candidate, "verify_d3d11_tiled_guest");
   await verify(candidate, "verify_d3d11_shared_video_planes");
   const { verifyWebCodecs } = await import("./webcodecs.mjs");
-  const webCodecs = await verifyWebCodecs(candidate);
+  const webCodecs = await verifyWebCodecs(candidate, verifyCanvasRange);
   await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
   await verify(candidate, "verify_d3d11_typed_texture_uav");

@@ -76,6 +76,8 @@ function checkPixels(frame, decoded, index, encoded) {
   return maxError;
 }
 
+const flags = frame => Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2);
+
 async function presentBatch(probe, canvas, decoded, frames, fallback) {
   const first = decoded[0];
   const { width, height } = first;
@@ -90,7 +92,6 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
     format = selected.format;
     return configure.call(this, selected);
   };
-  const flags = frame => Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2);
   const data = new Uint8Array(first.data.length * decoded.length);
   const timeline = [];
   try {
@@ -116,7 +117,7 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
   }
 }
 
-export async function verifyWebCodecs(probe) {
+export async function verifyWebCodecs(probe, verifyCanvasRange) {
   const loss = new AbortController();
   const host = new CodecBridge(loss.signal);
   const config = { codec: "vp8", width: 32, height: 32, framerate: 30, bitrate: 250000, bitrateMode: "variable" };
@@ -156,6 +157,10 @@ export async function verifyWebCodecs(probe) {
       if (frame.timestamp !== timestamps[i]) throw Error("VP8 timestamp changed at " + i);
       return checkPixels(frame, decoded, i, true);
     });
+    const sample = decoded[1];
+    const waitableRanges = await verifyCanvasRange(probe, {
+      data: sample.data, pitch: sample.layout[0].stride, flags: flags(sample), expected: gray(sample) / 2,
+    });
     // Retire a queued session before it can deliver, then seek from the
     // original key unit. Invalid new-generation input invalidates its batch.
     const stale = host.decode(config, packets);
@@ -185,7 +190,7 @@ export async function verifyWebCodecs(probe) {
       timestamps, format: decoded[0].format, pitch: decoded[0].layout[0].stride,
       payloadBytes: packets.map(p => p.data.byteLength), outputBytes: encoded.map(p => p.data.byteLength),
       bitrate: [config.bitrate, second.bitrate], bitrateMode: [config.bitrateMode, second.bitrateMode],
-      timeline, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,
+      timeline, waitableRanges, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,
     };
   } finally {
     GPUBuffer.prototype.mapAsync = originalMap;

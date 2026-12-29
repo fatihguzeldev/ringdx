@@ -216,6 +216,22 @@ fn device5_and_context4_share_com_identity_and_full_width_fence_values() {
             host.interface(base).unwrap().id,
             host.interface(device).unwrap().id
         );
+        for size in [0, 3, 5, 8, 4] {
+            host.store(80, &[0xaa; 8]);
+            let result = call!(
+                device,
+                DeviceMethod::CheckFeatureSupport as u32,
+                &[17, sentinel, size]
+            );
+            if size == 4 {
+                assert_eq!(result, Ok(0));
+                assert_eq!(&host.memory[80..88], &[0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa]);
+            } else {
+                assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+                assert_eq!(&host.memory[80..88], &[0xaa; 8]);
+            }
+        }
+        host.store(80, &[0xaa; 8]);
         call!(device, 61, &[output]).unwrap();
         let immediate = memory::pointer(&host, output).unwrap();
         call!(immediate, 0, &[c4, output]).unwrap();

@@ -223,6 +223,19 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                     );
                 }
                 renderer.waves = waves;
+                // A second live creation must share IUnknown identity and removal.
+                assert_eq!(request!(minimum, out), ReturnValue::HResult(0));
+                let peer = memory::pointer(&h, out).unwrap();
+                let unknown = h.store(160, &Interface::Unknown.iid());
+                let mut identities = [0; 2];
+                for (index, handle) in [device, peer].into_iter().enumerate() {
+                    ready(p.invoke(&mut h, &mut renderer, handle, 0, &[unknown, out])).unwrap();
+                    identities[index] = memory::pointer(&h, out).unwrap();
+                }
+                assert_eq!(identities[0], identities[1]);
+                for handle in identities {
+                    ready(p.invoke(&mut h, &mut renderer, handle, 2, &[])).unwrap();
+                }
                 // The registered generation retains its original grant.
                 renderer.logic = !logic;
                 assert_eq!(
@@ -232,6 +245,11 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                 renderer.logic = logic;
                 ready(p.invoke(&mut h, &mut renderer, device, 58, &[])).unwrap();
                 h.store(64, &[0; 8]);
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut renderer, peer, 37, &[])),
+                    Err(Error::DEVICE_REMOVED)
+                );
+                ready(p.invoke(&mut h, &mut renderer, peer, 2, &[])).unwrap();
                 for output in [0, out] {
                     assert_eq!(
                         request!(minimum, output),

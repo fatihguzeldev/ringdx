@@ -10,6 +10,7 @@ pub(super) struct Broker {
     pub(super) debug: bool,
     pub(super) target: Rc<()>,
     pub(super) published: usize,
+    pub(super) queued: Vec<std::rc::Weak<(dxgi::NotificationTarget, bool)>>,
     pub(super) debug_factory: Option<dxgi::Factory>,
     pub(super) event: Option<dxgi::FrameLatencyEvent>,
 }

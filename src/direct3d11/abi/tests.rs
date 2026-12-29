@@ -574,6 +574,19 @@ impl Host for Guest {
         )))
     }
 
+    fn dxgi_register_notification(
+        &mut self,
+        target: dxgi::NotificationTarget,
+        stereo: bool,
+    ) -> Result<Box<dyn std::any::Any>> {
+        if let dxgi::NotificationTarget::Event(handle) = target {
+            self.dxgi_retain_queue_event(handle)?;
+        }
+        let lease = Rc::new((target, stereo));
+        self.dxgi13.queued.push(Rc::downgrade(&lease));
+        Ok(Box::new(lease))
+    }
+
     fn dxgi_debug_available(&self) -> bool {
         self.dxgi13.debug
     }
@@ -5426,6 +5439,8 @@ impl Drop for TestFullscreen {
 
 #[derive(Default)]
 struct WindowBackend {
+    allocation_failure: bool,
+    evict_mip: bool,
     media_refresh: u32,
     presented_rotation: Option<u32>,
     captured_rotation: Option<u32>,
@@ -5442,6 +5457,23 @@ impl WindowBackend {
 }
 
 impl Renderer for WindowBackend {
+    async fn prepare_images(
+        &mut self,
+        _: &[crate::graphics::Image],
+    ) -> std::result::Result<(), RenderError> {
+        if std::mem::take(&mut self.allocation_failure) {
+            Err(RenderError::OutOfMemory)
+        } else {
+            Ok(())
+        }
+    }
+    fn image_resident(&self, image: &crate::graphics::Image) -> bool {
+        !self.evict_mip || image.width() != 2
+    }
+    fn modern_buffer_resident(&self, _: &crate::graphics::modern::BufferMemory) -> bool {
+        true
+    }
+
     fn modern_texture_support(
         &self,
         format: crate::graphics::PixelFormat,

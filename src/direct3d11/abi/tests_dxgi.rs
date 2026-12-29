@@ -1231,6 +1231,144 @@ fn output1_enumerates_only_host_stereo_modes_and_matches_the_requested_kind() {
 }
 
 #[test]
+fn queued_occlusion_deliveries_require_a_live_registration() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut guest = Guest::new(width);
+        guest.event = Some(std::sync::Arc::new(|| {}));
+        let mut renderer = Backend;
+        let f = factory();
+        let mut process = Process::new(f.clone());
+        let out = guest.base + 32;
+        process
+            .output(&mut guest, out, Object::Factory(f), Interface::DxgiFactory2)
+            .unwrap();
+        let reference = address(&guest, 32);
+        for unregister in [true, false] {
+            for (slot, args) in [(21, &[1, 0x403, out][..]), (22, &[75, out][..])] {
+                guest.store(32, &[0xa5; 8]);
+                ready(process.invoke(&mut guest, &mut renderer, reference, slot, args)).unwrap();
+                let cookie = memory::at_u32(&guest.memory, 32);
+                assert_ne!(cookie, 0);
+                assert_eq!(guest.memory[36..40], [0xa5; 4]);
+                if unregister {
+                    ready(process.invoke(
+                        &mut guest,
+                        &mut renderer,
+                        reference,
+                        23,
+                        &[cookie.into()],
+                    ))
+                    .unwrap();
+                }
+            }
+            let delivered: Vec<_> = guest
+                .dxgi13
+                .queued
+                .drain(..)
+                .filter_map(|item| item.upgrade())
+                .collect();
+            if unregister {
+                assert!(delivered.is_empty());
+            } else {
+                assert_eq!(delivered.len(), 2);
+                assert!(matches!(
+                    delivered[0].0,
+                    dxgi::NotificationTarget::Window {
+                        handle: 1,
+                        message: 0x403
+                    }
+                ));
+                assert!(matches!(
+                    delivered[1].0,
+                    dxgi::NotificationTarget::Event(75)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_residency_checks_every_mip_and_publishes_the_complete_array_once() {
+    use crate::direct3d11::{
+        BufferBind, BufferDesc, BufferUsage, Texture2DDesc, TextureBind, TextureUsage,
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut r) = (Guest::new(width), WindowBackend::default());
+        let f = factory();
+        let d = Device::new(f.enum_adapter(0).unwrap(), &r);
+        let foreign = Device::new(f.enum_adapter(0).unwrap(), &r);
+        let mut p = Process::new(f);
+        let out = h.base + 24;
+        let mut publish = |object, interface| {
+            p.output(&mut h, out, object, interface).unwrap();
+            address(&h, 24)
+        };
+        let dev = publish(Object::Device(d.clone()), Interface::DxgiDevice);
+        let buf = |owner: &Device| {
+            owner
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: 16,
+                        bind: BufferBind::VERTEX,
+                        usage: BufferUsage::Default,
+                    },
+                    Some(&[7; 16]),
+                )
+                .unwrap()
+        };
+        let a = publish(Object::Buffer(buf(&d)), Interface::Buffer);
+        let b = publish(Object::Buffer(buf(&foreign)), Interface::Buffer);
+        let tex = d
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    mip_levels: 3,
+                    format: crate::graphics::PixelFormat::Abgr8888,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                None,
+            )
+            .unwrap();
+        let t = publish(Object::Texture2D(tex), Interface::Texture2D);
+        let array = h.base + 64;
+        let stride = memory::pointer_bytes(&h);
+        let status = h.base + 112;
+        for (last, evict, lost, expected, hr) in [
+            (a, false, false, [1u32, 1, 1], Ok(0)),
+            (a, true, false, [1, 2, 1], Ok(0)),
+            (
+                b,
+                true,
+                false,
+                [0xaaaa_aaaa; 3],
+                Err(Error::INVALID_ARGUMENT),
+            ),
+            (a, false, true, [2; 3], Err(Error::DEVICE_REMOVED)),
+        ] {
+            for (i, ptr) in [a, t, last].into_iter().enumerate() {
+                h.store(64 + i * stride, &ptr.to_le_bytes()[..stride]);
+            }
+            h.store(112, &[0xaa; 16]);
+            r.evict_mip = evict;
+            if lost {
+                d.dxgi_device().loss().report();
+            }
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, dev, 9, &[array, status, 3])),
+                hr
+            );
+            assert_eq!(
+                &h.memory[112..124],
+                expected.map(u32::to_le_bytes).as_flattened()
+            );
+            assert_eq!(h.memory[124..128], [0xaa; 4]);
+        }
+    }
+}
+
+#[test]
 fn dxgi_virtual_stereo_window_cookies_unregister_only_as_stereo() {
     let mut guest = Guest::new(PointerWidth::Bits32);
     let mut renderer = Backend;
@@ -1920,6 +2058,60 @@ fn guest_queue_chains_preserve_device_buffer_identity_and_present_affinity() {
             Ok(2)
         );
         host.store(168, &0u32.to_le_bytes());
+        let snapshot = |process: &Process, host: &Guest| {
+            let Object::SwapChain(object) =
+                process.get(host, chain, Interface::DxgiSwapChain5).unwrap()
+            else {
+                unreachable!()
+            };
+            let binding = object.borrow();
+            let chain = binding.dxgi();
+            (
+                chain.get_buffer(2).unwrap().image().clone(),
+                chain.present_queue().unwrap().clone(),
+                chain.generation(),
+            )
+        };
+        let (old, queue, generation) = snapshot(&process, &host);
+        old.write(|bytes| bytes.fill(0x4d));
+        for held in [true, false] {
+            let visible = held.then(|| get_buffer(&mut process, &mut host, &mut renderer, 2));
+            renderer.allocation_failure = !held;
+            let expected = if held {
+                Error::INVALID_CALL
+            } else {
+                Error::OUT_OF_MEMORY
+            };
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut renderer,
+                    chain,
+                    43,
+                    &[0, 16, 16, 0, 0, masks, queues, 0]
+                )),
+                Err(expected)
+            );
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut renderer, chain, 36, &[])),
+                Ok(2)
+            );
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut renderer, chain, 42, &[])),
+                Ok(0)
+            );
+            let (image, current, after) = snapshot(&process, &host);
+            assert_eq!((image.id(), after), (old.id(), generation));
+            assert!(
+                image
+                    .try_read(|bytes| bytes.iter().all(|v| *v == 0x4d))
+                    .unwrap()
+            );
+            assert!(current.same_object(&queue));
+            if let Some(view) = visible {
+                ready(process.invoke(&mut host, &mut renderer, view, 2, &[])).unwrap();
+            }
+        }
         ready(process.invoke(
             &mut host,
             &mut renderer,

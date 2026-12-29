@@ -33,7 +33,7 @@ impl d2::WicSource for Tiles {
         Ok(())
     }
 }
-fn run(id: u16, count: usize) -> d2::Result<dw::GlyphRun> {
+pub(super) fn run(id: u16, count: usize) -> d2::Result<dw::GlyphRun> {
     let face = dw::FontFace::from_bytes(
         include_bytes!("../../support/fonts/probe.ttf").as_slice(),
         0,

@@ -1,6 +1,10 @@
 //! Separate fixture so allocator instrumentation cannot affect any ordinary
 //! browser workload. Run WORKLOADS=canvas node tests/browser/run.mjs.
 #![cfg(target_arch = "wasm32")]
+#[path = "canvas/checks.rs"]
+mod checks;
+#[path = "canvas/effects.rs"]
+mod effects;
 #[path = "canvas/generation.rs"]
 mod generation;
 #[path = "canvas/scenes.rs"]

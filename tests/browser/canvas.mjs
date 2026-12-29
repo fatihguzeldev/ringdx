@@ -137,6 +137,18 @@ async function run() {
       scenarios.push({name, pixels, ringdx:rows.map(r=>timingFields.map(k=>r[k])),gpu:[[],gpu],
         stats:{createMs,createCalls,createBytes,createPeak,cold:frames[0],rows}});
     }
+    const {row:copies, result:checks} = await monitor.measure(() => probe.canvas_checks(clock));
+    const effects = await probe.verify_effects();
+    const oracles = {
+      copies,
+      // For each direction: pending, retained and final resident counts,
+      // followed by the first and two repeated Map durations.
+      shift:[...checks.slice(0,12)], fringe:checks[12], min:[...checks.slice(13,17)],
+      add:[...checks.slice(17,21)], coloredTextPixels:[...checks.slice(21)],
+      artisticModes:26,
+      precisionPassesAndHalo:[...effects.slice(0,12)],
+      colorContexts:[...effects.slice(12,32)], trilinear:[...effects.slice(32)]
+    };
     const phases = [];
     const requested = monitor.requests.length;
     const {result} = await monitor.measure(() => probe.replace_device(async () => {
@@ -154,7 +166,7 @@ async function run() {
         phases[2].shaders !== phases[3].shaders || phases[2].pipelines !== phases[3].pipelines)
       throw Error("GPU generation "+JSON.stringify(generation));
     if (monitor.errors.length) throw Error(monitor.errors.join("\n"));
-    return {browser:navigator.userAgent, generation, adapter:monitor.adapters[0], features, limits, timingFields, scenarios};
+    return {browser:navigator.userAgent, generation, oracles, adapter:monitor.adapters[0], features, limits, timingFields, scenarios};
   } finally {
     probe.free();
     monitor.dispose();

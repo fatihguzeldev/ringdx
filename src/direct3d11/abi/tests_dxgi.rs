@@ -2406,3 +2406,124 @@ fn dxgi_17_matches_sdk_iids_returns_and_stack_cleanup() {
         ],
     );
 }
+
+#[test]
+fn flip_output_binding_and_keyed_offers_follow_their_owners_across_resize() {
+    use crate::direct3d11::{SharedTextures, Texture2DDesc, TextureBind, TextureUsage};
+    use crate::graphics::PixelFormat;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut r) = (Guest::new(width), WindowBackend::default());
+        let f = factory();
+        let d = Device::new(f.enum_adapter(0).unwrap(), &r);
+        let other = Device::new(f.enum_adapter(0).unwrap(), &r);
+        let ctx = d.immediate_context();
+        let shares = SharedTextures::default();
+        let mut p = Process::with_shared_textures(f.clone(), shares.clone());
+        let result = h.base + 8;
+        let mut publish = |object, interface| {
+            p.output(&mut h, result, object, interface).unwrap();
+            address(&h, 8)
+        };
+        let dev = publish(Object::Device(d.clone()), Interface::DxgiDevice4);
+        let context = publish(Object::Immediate(ctx.clone()), Interface::DeviceContext);
+        let created = ready(CreatedSwapChain::create(
+            &f,
+            &mut r,
+            d.clone(),
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 4,
+                buffer_count: 3,
+                format: PixelFormat::Abgr8888,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: 99,
+                    extent: [4, 4],
+                },
+            },
+            dxgi::SwapChainDetails::default(),
+        ))
+        .unwrap();
+        let back = d
+            .texture_from_back_buffer(created.dxgi().get_buffer(0).unwrap())
+            .unwrap();
+        let rtv = d.create_render_target_view(&back).unwrap();
+        drop(back);
+        let chain = publish(
+            Object::SwapChain(Rc::new(RefCell::new(swap_chain::Chain::Immediate(created)))),
+            Interface::DxgiSwapChain5,
+        );
+        let mut local = Vec::new();
+        let mut remote = Vec::new();
+        let mut addresses = Vec::new();
+        for _ in 0..2 {
+            let mut t = d
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width: 2,
+                        height: 2,
+                        mip_levels: 1,
+                        format: PixelFormat::Argb8888,
+                        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                        usage: TextureUsage::Default,
+                    },
+                    None,
+                )
+                .unwrap();
+            shares.export_keyed(&mut t).unwrap();
+            let alias = shares
+                .open(&other, t.shared_token().unwrap())
+                .unwrap()
+                .unwrap();
+            local.push(t.keyed_mutex().unwrap());
+            remote.push(alias.keyed_mutex().unwrap());
+            addresses.push(publish(Object::Texture2D(t), Interface::DxgiResource));
+        }
+        let array = h.base + 64;
+        let stride = memory::pointer_bytes(&h);
+        for (i, ptr) in addresses.into_iter().enumerate() {
+            h.store(64 + i * stride, &ptr.to_le_bytes()[..stride]);
+        }
+        local[0].try_acquire(0).unwrap();
+        remote[1].try_acquire(0).unwrap();
+        let offer = [2, array, 2, 0];
+        assert_eq!(
+            ready(p.invoke(&mut h, &mut r, dev, 18, &offer)),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        remote[1].release(&mut r, 1).unwrap();
+        local[1].try_acquire(1).unwrap();
+        ready(p.invoke(&mut h, &mut r, dev, 18, &offer)).unwrap();
+
+        for (interval, flags, hr, retained) in [
+            (0, u64::from(dxgi::PRESENT_TEST), Ok(0), true),
+            (5, 0, Err(Error::INVALID_CALL), true),
+            (0, 0, Ok(0), false),
+            (0, u64::from(dxgi::PRESENT_DO_NOT_SEQUENCE), Ok(0), true),
+        ] {
+            ctx.set_render_target(Some(&rtv)).unwrap();
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, chain, 8, &[interval, flags])),
+                hr
+            );
+            ready(p.invoke(&mut h, &mut r, context, 89, &[1, result, 0])).unwrap();
+            let actual = address(&h, 8);
+            assert_eq!(actual != 0, retained);
+            if actual != 0 {
+                ready(p.invoke(&mut h, &mut r, actual, 2, &[])).unwrap();
+            }
+        }
+        ctx.set_render_target(None).unwrap();
+        drop(rtv);
+        ready(p.invoke(&mut h, &mut r, chain, 43, &[0, 8, 8, 0, 0, 0, 0, 0])).unwrap();
+        ready(p.invoke(&mut h, &mut r, dev, 19, &[2, array, 0])).unwrap();
+        ready(p.invoke(&mut h, &mut r, dev, 18, &offer)).unwrap();
+        h.store(8, &[0xaa; 12]);
+        ready(p.invoke(&mut h, &mut r, dev, 19, &[2, array, result])).unwrap();
+        assert_eq!(h.memory[8..16], [0; 8]);
+        assert_eq!(h.memory[16..20], [0xaa; 4]);
+        for mutex in local {
+            mutex.release(&mut r, 2).unwrap();
+        }
+    }
+}

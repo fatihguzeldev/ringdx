@@ -194,6 +194,7 @@ pub struct Device {
     pub(super) objects: super::shader::ShaderObjects,
     pub(super) state: super::state::State,
     status: DeviceStatus,
+    hung_resources: bool,
     backend_loss: Option<crate::graphics::DeviceLoss>,
     pub(super) loss_reported: bool,
     pub(super) scene: bool,
@@ -280,6 +281,7 @@ impl Device {
             targets,
             depth,
             status: DeviceStatus::Ready,
+            hung_resources: false,
             backend_loss,
             loss_reported: false,
             resetting: false,
@@ -343,6 +345,9 @@ impl Device {
             ) {
                 self.output.release();
             }
+            // A failed ResetEx reports LOST, but the hung generation still
+            // needs replacement when the caller retries successfully.
+            self.hung_resources |= status == DeviceStatus::Hung;
             self.status = status
         }
     }
@@ -507,7 +512,7 @@ impl Device {
             {
                 return Err(Error::INVALID_CALL);
             }
-            let preserve = ex && self.status != DeviceStatus::Hung;
+            let preserve = ex && !self.hung_resources;
             let generation = if preserve {
                 self.generation
             } else {
@@ -537,6 +542,7 @@ impl Device {
             self.generation = generation;
             self.scene = false;
             self.status = DeviceStatus::Ready;
+            self.hung_resources = false;
             self.loss_reported = false;
             self.mode_changed = false;
             self.submitted_presents.clear();
@@ -839,6 +845,61 @@ mod tests {
             ),
             Err(Error::INVALID_CALL)
         ));
+    }
+
+    #[test]
+    fn hung_reset_advances_generation_and_removed_ex_never_recovers() {
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, params())
+            .unwrap();
+        let initial = d.generation();
+        let old = d
+            .create_buffer(BufferKind::Vertex, 64, Usage(0), Pool::Default)
+            .unwrap();
+        d.notify_status(DeviceStatus::Hung);
+        assert_eq!(d.check_device_state(), Err(Error::DEVICE_HUNG));
+        assert_eq!(d.test_cooperative_level(), Ok(()));
+        assert_eq!(d.reset(2, params()), Err(Error::INVALID_CALL));
+        assert_eq!(d.check_device_state(), Err(Error::DEVICE_HUNG));
+        d.reset(1, params()).unwrap();
+        assert_eq!(d.generation(), initial + 1);
+        assert_eq!(d.check_device_state(), Ok(PresentStatus::Presented));
+        assert_eq!(d.set_stream(0, Some(&old), 0, 16), Err(Error::INVALID_CALL));
+        let mut invalid = params();
+        invalid.back_buffer_count = 100;
+        assert_eq!(d.reset(1, invalid), Err(Error::INVALID_CALL));
+        assert_eq!(d.generation(), initial + 1);
+        assert_eq!(d.check_device_state(), Err(Error::DEVICE_LOST));
+        assert_eq!(d.test_cooperative_level(), Ok(()));
+        d.reset(1, params()).unwrap();
+        assert_eq!(d.generation(), initial + 1);
+        d.notify_status(DeviceStatus::Removed);
+        d.notify_status(DeviceStatus::Ready);
+        assert_eq!(d.reset(1, params()), Err(Error::DEVICE_REMOVED));
+        assert_eq!(d.check_device_state(), Err(Error::DEVICE_REMOVED));
+        assert_eq!(d.test_cooperative_level(), Ok(()));
+        assert_eq!(d.generation(), initial + 1);
+    }
+
+    #[test]
+    fn failed_reset_does_not_forget_that_hung_resources_need_a_new_generation() {
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, params())
+            .unwrap();
+        let old = d
+            .create_buffer(BufferKind::Vertex, 64, Usage(0), Pool::Default)
+            .unwrap();
+        let generation = d.generation();
+        d.notify_status(DeviceStatus::Hung);
+        let mut invalid = params();
+        invalid.back_buffer_count = 100;
+        assert_eq!(d.reset(1, invalid), Err(Error::INVALID_CALL));
+        assert_eq!(d.check_device_state(), Err(Error::DEVICE_LOST));
+        assert_eq!(d.test_cooperative_level(), Ok(()));
+        assert_eq!(d.generation(), generation);
+        d.reset(1, params()).unwrap();
+        assert_eq!(d.generation(), generation + 1);
+        assert_eq!(d.set_stream(0, Some(&old), 0, 16), Err(Error::INVALID_CALL));
     }
 
     #[test]

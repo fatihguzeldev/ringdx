@@ -11,8 +11,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const STATUS: u32 = 96 + 13 * 24;
     const TAIL: u32 = STATUS + 24;
     const STRIPS: u32 = TAIL + 32;
-    const BYTES: u32 = STRIPS + 64;
-    const STRIP_TABLE: u32 = SLOTS - 512;
+    const BYTES: u32 = STRIPS + 128;
+    const STRIP_TABLES: [(u32, u32); 2] = [(SLOTS - 512, 1), (SLOTS - 1024, 17)];
+    let native_layers = ringdx::graphics::Renderer::device_limits(renderer)
+        .texture_array_layers
+        .min(2048);
     let edge = ringdx::graphics::Renderer::device_limits(renderer)
         .texture_2d
         .min(16384);
@@ -241,19 +244,25 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         }
     }
     // Opposite aspect ratios must not produce an edge x edge atlas.
-    let mut strips = [0; 2];
-    for (index, (w, height, base)) in [(edge, 1, 17.), (1, edge, 33.)].into_iter().enumerate() {
-        h.host
-            .words(416, &[3, 0, 0, 0, w, 0, height, 0x10001, 28, 1, 0, 0, 1, 0]);
-        let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
-        call!(dev, 20, &[image, 0, rtv]);
-        h.host
-            .words(608, &[base / 255f32, 0., 0., 1.].map(f32::to_bits));
-        call!(list, 48, &[rtv, 608, 0, 0]);
-        h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
-        h.host.words(528, &[u32::MAX, 4, 0xc0]);
-        call!(list, 26, &[1, 512]);
-        strips[index] = image;
+    // The second pair crosses multiple physical sheets in both directions.
+    let mut strips = [[0; 2]; 2];
+    for (pair, (_, short)) in strips.iter_mut().zip(STRIP_TABLES) {
+        for (index, (w, height, base)) in [(edge, short, 17.), (short, edge, 33.)]
+            .into_iter()
+            .enumerate()
+        {
+            h.host
+                .words(416, &[3, 0, 0, 0, w, 0, height, 0x10001, 28, 1, 0, 0, 1, 0]);
+            let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
+            call!(dev, 20, &[image, 0, rtv]);
+            h.host
+                .words(608, &[base / 255f32, 0., 0., 1.].map(f32::to_bits));
+            call!(list, 48, &[rtv, 608, 0, 0]);
+            h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
+            h.host.words(528, &[u32::MAX, 4, 0xc0]);
+            call!(list, 26, &[1, 512]);
+            pair[index] = image;
+        }
     }
     let end = cpu + step * u64::from(SLOTS - 1);
     h.host
@@ -281,30 +290,34 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(list, 31, &[0, gpu + u64::from(SLOTS - 129) * step]);
     call!(list, 41, &[1, output_address + u64::from(TAIL)]);
     call!(list, 14, &[1, 1, 1]);
-    call!(list, 31, &[0, gpu + u64::from(STRIP_TABLE) * step]);
-    call!(list, 41, &[1, output_address + u64::from(STRIPS)]);
-    call!(list, 14, &[1, 1, 1]);
-    // After the Load dispatch has already materialized these views,
-    // update one pixel through each RTV. SampleLevel wraps (1.25, 0.5)
-    // to the changed pixel, testing both addressing and cache freshness.
-    for (image, x, y, marked) in [
-        (strips[0], edge / 4, 0, 81.),
-        (strips[1], 0, edge / 2, 137.),
-    ] {
-        h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
-        h.host.words(528, &[u32::MAX, 0xc0, 4]);
-        call!(list, 26, &[1, 512]);
-        call!(dev, 20, &[image, 0, rtv]);
-        h.host.words(608, &[(marked / 255f32).to_bits()]);
-        h.host.words(624, &[x, y, x + 1, y + 1]);
-        call!(list, 48, &[rtv, 608, 1, 624]);
-        h.host.words(528, &[u32::MAX, 4, 0xc0]);
-        call!(list, 26, &[1, 512]);
+    for (i, (table, short)) in STRIP_TABLES.into_iter().enumerate() {
+        let offset = output_address + u64::from(STRIPS) + 64 * i as u64;
+        call!(list, 25, &[pso]);
+        call!(list, 31, &[0, gpu + u64::from(table) * step]);
+        call!(list, 41, &[1, offset]);
+        call!(list, 14, &[1, 1, 1]);
+        // After the Load dispatch has already materialized these views,
+        // update one pixel through each RTV. SampleLevel wraps (1.25, 0.5)
+        // to the changed pixel, testing both addressing and cache freshness.
+        for (image, x, y, marked) in [
+            (strips[i][0], edge / 4, short / 2, 81.),
+            (strips[i][1], short / 4, edge / 2, 137.),
+        ] {
+            h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
+            h.host.words(528, &[u32::MAX, 0xc0, 4]);
+            call!(list, 26, &[1, 512]);
+            call!(dev, 20, &[image, 0, rtv]);
+            h.host.words(608, &[(marked / 255f32).to_bits()]);
+            h.host.words(624, &[x, y, x + 1, y + 1]);
+            call!(list, 48, &[rtv, 608, 1, 624]);
+            h.host.words(528, &[u32::MAX, 4, 0xc0]);
+            call!(list, 26, &[1, 512]);
+        }
+        call!(list, 25, &[open_sample]);
+        call!(list, 31, &[2, sampler_gpu]);
+        call!(list, 41, &[1, offset + 32]);
+        call!(list, 14, &[1, 1, 1]);
     }
-    call!(list, 25, &[open_sample]);
-    call!(list, 31, &[2, sampler_gpu]);
-    call!(list, 41, &[1, output_address + u64::from(STRIPS + 32)]);
-    call!(list, 14, &[1, 1, 1]);
     for (sample, signature, offset) in [(bounded_sample, bounded, 32), (open_sample, root, 64)] {
         call!(list, 25, &[sample]);
         call!(list, 29, &[signature]);
@@ -552,6 +565,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                     h.host.words(768, &[layer, 565]);
                     call!(dev, 18, &[image, 744, start + step * u64::from(10 + layer)]);
                 }
+                // A second independent chain pushes the number of distinct
+                // physical images past the native array limit before slot 127.
+                let extra = native_layers.saturating_sub(680) + 1;
+                h.host.words(432, &[2, 0, 1, 0x10000 | extra]);
+                h.host.words(464, &[0]);
+                let independent = create!(Resource12, 27, 384, 0, 416, 0xc0, 0);
+                h.host.words(768, &[0, extra]);
+                call!(dev, 18, &[independent, 744, start + step * 126]);
                 // A truncated base would read an untouched layer in the first wide view.
                 h.host.words(768, &[128, 2]);
                 call!(dev, 18, &[image, 744, start + step * 127]);
@@ -582,12 +603,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // through the swizzled and sRGB selectors in the first table.
     call!(dev, 18, &[late[0], 560, end - step * 128]);
     call!(dev, 18, &[0, 560, end - step * 119]);
-    for (slot, texture) in [(0, strips[0]), (9, strips[1]), (127, late[0]), (128, 0)] {
-        call!(
-            dev,
-            18,
-            &[texture, 560, cpu + step * u64::from(STRIP_TABLE + slot)]
-        );
+    for (pair, (table, _)) in strips.into_iter().zip(STRIP_TABLES) {
+        for (slot, texture) in [(0, pair[0]), (9, pair[1]), (127, late[0]), (128, 0)] {
+            call!(
+                dev,
+                18,
+                &[texture, 560, cpu + step * u64::from(table + slot)]
+            );
+        }
     }
     // R8's missing alpha maps to green, even on a clamped-out sample.
     h.host.words(560, &[61, 4, 0x1698]);
@@ -805,10 +828,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
     }
-    {
+    for (i, (_, short)) in STRIP_TABLES.into_iter().enumerate() {
         let result = h.bytes();
-        let loads = &result[STRIPS as usize..STRIPS as usize + 24];
-        let samples = &result[STRIPS as usize + 32..BYTES as usize];
+        let offset = STRIPS as usize + i * 64;
+        let loads = &result[offset..offset + 24];
+        let samples = &result[offset + 32..offset + 64];
         for (op, bytes, reds) in [
             ("load", loads, &[17., 129., 0., 0., 0., 33.][..]),
             (
@@ -821,7 +845,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 let bits = u32::from_le_bytes(word.try_into().unwrap());
                 if !matches(bits, *red / 255.) {
                     return Err(js(format!(
-                        "Mixed {edge}-texel strip {op} lane {lane} returned {bits:#x}, expected {red}/255"
+                        "Mixed {edge}x{short} strip {op} lane {lane} returned {bits:#x}, expected {red}/255"
                     )));
                 }
             }

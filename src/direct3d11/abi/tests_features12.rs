@@ -5,6 +5,8 @@ struct ExplicitProfile {
     width: u32,
     logic: bool,
     folded: bool,
+    waves: Option<[u32; 2]>,
+    ordered: bool,
 }
 impl Renderer for ExplicitProfile {
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
@@ -45,6 +47,29 @@ impl Renderer for ExplicitProfile {
     }
     fn timestamp_frequency(&self) -> Option<u64> {
         Some(1000000)
+    }
+    fn subgroup_range(&self) -> Option<[u32; 2]> {
+        self.waves
+    }
+    fn supports_pixel_waves(&self) -> bool {
+        self.waves.is_some()
+    }
+    fn supports_software_pixel_waves(&self) -> bool {
+        true
+    }
+    fn tiled_resources_tier(&self) -> u32 {
+        2
+    }
+    fn supports_min_max_filtering(&self) -> bool {
+        true
+    }
+    fn d3d11_3_raster_capabilities(&self) -> crate::graphics::modern::RasterCapabilities {
+        crate::graphics::modern::RasterCapabilities {
+            typed_uav_load_additional_formats: true,
+            conservative_rasterization_tier: 1,
+            rasterizer_ordered_views: self.ordered,
+            ..Default::default()
+        }
     }
     fn sampled_atlas_extent(&self) -> u32 {
         self.width
@@ -108,6 +133,8 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
             width: 8192,
             logic: true,
             folded: true,
+            waves: None,
+            ordered: false,
         };
         let iid = h.store(96, &Interface::Device12_8.iid());
         let out = h.base + 64;
@@ -119,12 +146,21 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                     .value
             }};
         }
-        for (edge, logic, folded, level) in [
-            (8192, true, true, 0),
-            (16384, false, true, 0xb000),
-            (16384, true, false, 0xb100),
-            (16384, true, true, 0xb100),
+        let valid = Some([32, 64]);
+        for (edge, logic, folded, waves, ordered, level) in [
+            (8192, true, true, valid, true, 0),
+            (16384, false, true, valid, true, 0xb000),
+            (16384, true, false, valid, true, 0xb100),
+            (16384, true, true, None, true, 0xb100),
+            (16384, true, true, Some([0, 32]), true, 0xb100),
+            (16384, true, true, Some([4, 256]), true, 0xb100),
+            (16384, true, true, Some([64, 32]), true, 0xb100),
+            (16384, true, true, Some([16, 48]), true, 0xb100),
+            (16384, true, true, valid, false, 0xc000),
+            (16384, true, true, valid, true, 0xc100),
         ] {
+            renderer.waves = waves;
+            renderer.ordered = ordered;
             renderer.width = edge;
             renderer.folded = folded;
             renderer.logic = logic;
@@ -166,6 +202,27 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                 ready(p.invoke(&mut h, &mut renderer, device, 13, &[0, options, 60])).unwrap();
                 assert_eq!(memory::at_u32(&h.memory, 400), if folded { 2 } else { 1 });
                 renderer.folded = folded;
+                renderer.waves = None;
+                let query = h.store(448, &[0xcd; 24]);
+                ready(p.invoke(&mut h, &mut renderer, device, 13, &[8, query, 24])).unwrap();
+                let expected = if waves == valid {
+                    [1, 4, 64, 0, 1, 0]
+                } else {
+                    [0, 0, 0, 0, 1, 0]
+                };
+                assert_eq!(
+                    [0, 4, 8, 12, 16, 20].map(|i| memory::at_u32(&h.memory, 448 + i)),
+                    expected
+                );
+                for requested in [0x51u32, 0x60, 0x69] {
+                    h.store(448, &requested.to_le_bytes());
+                    ready(p.invoke(&mut h, &mut renderer, device, 13, &[7, query, 4])).unwrap();
+                    assert_eq!(
+                        memory::at_u32(&h.memory, 448),
+                        requested.min(if waves == valid { 0x60 } else { 0x51 })
+                    );
+                }
+                renderer.waves = waves;
                 // The registered generation retains its original grant.
                 renderer.logic = !logic;
                 assert_eq!(
@@ -538,6 +595,8 @@ fn old_runtime_limits_device_queries_until_its_last_child_is_released() {
             width: 16384,
             logic: true,
             folded: true,
+            waves: Some([32, 64]),
+            ordered: true,
         };
         let out = h.base + 8;
         let class = h.store(
@@ -656,6 +715,11 @@ fn old_runtime_limits_device_queries_until_its_last_child_is_released() {
             let query = h.store(192, &[0xcc; 16]);
             call!(replacement, 103, &[53, query, 16, version]).unwrap();
             assert_eq!(memory::at_u32(&h.memory, 196), 10);
+            h.store(192, &0x69u32.to_le_bytes());
+            call!(replacement, 103, &[7, query, 4, version]).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 192), 0x60);
+            call!(replacement, 103, &[0, query, 60, version]).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 208), 2);
         }
     }
 }

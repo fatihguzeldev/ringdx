@@ -143,6 +143,17 @@ pub(super) fn check(
             }
             write(data, 0, model.min(input));
         }
+        8 => {
+            data.fill(0);
+            if let Some([min, max]) = device.qualification().wave_lanes {
+                write(data, 0, 1);
+                write(data, 1, min);
+                write(data, 2, max);
+            }
+            // WebGPU supplies no physical SIMD population. Do not report
+            // the per-workgroup limit as a device-wide lane count.
+            write(data, 4, 1);
+        }
         12 => {
             if !(1..=3).contains(&input) {
                 return Err(Error::INVALID_ARGUMENT);

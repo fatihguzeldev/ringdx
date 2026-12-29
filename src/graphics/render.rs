@@ -1176,6 +1176,11 @@ pub trait Renderer {
     fn supports_min_max_filtering(&self) -> bool {
         false
     }
+    /// Inclusive lane counts for native subgroup operations on this device.
+    /// Omit the range if the backend cannot establish both bounds.
+    fn subgroup_range(&self) -> Option<[u32; 2]> {
+        None
+    }
     /// Native fragment subgroups.
     fn supports_pixel_waves(&self) -> bool {
         false

@@ -87,7 +87,30 @@ fn expected_explicit_level(
     if !renderer.supports_d3d11_1_unordered_access() || !renderer.supports_output_logic() {
         return Ok(0xb000);
     }
-    // This fixture covers SM 5.1 and Binding Tier 1. Require an explicit
-    // update to the acceptance suite before accepting a new top level.
-    Ok(0xb100)
+    let raster = renderer.d3d11_3_raster_capabilities();
+    let subgroups = renderer.subgroup_range().is_some_and(|[lo, hi]| {
+        lo >= 4 && lo <= hi && hi <= 128 && lo.count_ones() == 1 && hi.count_ones() == 1
+    });
+    if !subgroups
+        || !renderer.supports_pixel_waves()
+        || !renderer.supports_software_pixel_waves()
+        || !renderer.supports_folded_atlas_planes()
+        || renderer.sampled_atlas_extent() < 16_384
+        || renderer.tiled_resources_tier() < 2
+        || !renderer.supports_min_max_filtering()
+        || !raster.typed_uav_load_additional_formats
+    {
+        return Ok(0xb100);
+    }
+    for format in [2, 3, 4, 10, 12, 14, 28, 30, 32, 54, 57, 59, 61, 62, 64] {
+        let [_, support2] = device.format_support(format).map_err(js)?;
+        if support2 & 0xc0 != 0xc0 || format == 28 && support2 & 0x200 == 0 {
+            return Ok(0xb100);
+        }
+    }
+    if raster.rasterizer_ordered_views && raster.conservative_rasterization_tier >= 1 {
+        Ok(0xc100)
+    } else {
+        Ok(0xc000)
+    }
 }

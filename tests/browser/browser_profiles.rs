@@ -208,7 +208,7 @@ impl Probe {
                     host.words(256 + p, &[320, 0]);
                     host.words(320, &[0xc200, 0xb000, 0xc000, 0xb100, 0xc100]);
                     host.words(448, &[0x60]);
-                    for query in [[2, 256, (3 * p) as u64], [0, 352, 60]] {
+                    for query in [[2, 256, (3 * p) as u64], [0, 352, 60], [8, 464, 24]] {
                         process.invoke(&mut host, renderer, native, 13, &query).await.map_err(js)?;
                     }
                     let model = process.invoke(&mut host, renderer, native, 13, &[7, 448, 4]).await;
@@ -217,7 +217,14 @@ impl Probe {
                         0 => model == Err(Error::UNSUPPORTED),
                         v => model == Ok(0) && word(448) == v.min(0x60),
                     };
+                    let wave_words = [464, 468, 472].map(word);
+                    let waves = match q.wave_lanes {
+                        Some([min,max]) => [1,min,max],
+                        None => [0;3],
+                    };
                     if word(256 + 2 * p) != level
+                        || wave_words != waves
+                        || word(480) != 1
                         || word(364) != q.tiled_resources_tier
                         || word(368) != q.resource_binding_tier
                         || word(408) != q.resource_heap_tier
@@ -272,6 +279,8 @@ impl Probe {
             ("resourceBindingTier", q.resource_binding_tier),
             ("tiledResourcesTier", q.tiled_resources_tier),
             ("shaderModel", q.shader_model),
+            ("waveMin", q.wave_lanes.unwrap_or_default()[0]),
+            ("waveMax", q.wave_lanes.unwrap_or_default()[1]),
             ("conservativeRasterizationTier", q.conservative_rasterization_tier),
         ] {
             js_sys::Reflect::set(&report, &key.into(), &value.into())?;

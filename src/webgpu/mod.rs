@@ -139,6 +139,7 @@ pub struct Renderer {
     features: wgpu::Features,
     atomic_storage_binding_size: u64,
     adapter_description: String,
+    subgroup_range: Option<[u32; 2]>,
     fallback_adapter: bool,
     read_write_storage_textures: bool,
     device: wgpu::Device,
@@ -336,6 +337,10 @@ impl Renderer {
             features,
             atomic_storage_binding_size,
             adapter_description: adapter_info.name,
+            subgroup_range: features.contains(wgpu::Features::SUBGROUP).then_some([
+                adapter_info.subgroup_min_size,
+                adapter_info.subgroup_max_size,
+            ]),
             fallback_adapter,
             read_write_storage_textures: instance
                 .wgsl_language_features()
@@ -1146,6 +1151,9 @@ impl Render for Renderer {
         self.tiled_resources_tier() >= 2
     }
 
+    fn subgroup_range(&self) -> Option<[u32; 2]> {
+        self.subgroup_range
+    }
     fn supports_pixel_waves(&self) -> bool {
         self.features.contains(wgpu::Features::SUBGROUP)
     }

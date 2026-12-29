@@ -45,7 +45,8 @@ async function run() {
     granted = device;
     requested = {features: Array.from(args[0]?.requiredFeatures ?? []), limits: {...args[0]?.requiredLimits}};
     const { vendor, architecture, device: adapterDevice, description } = this.info;
-    selectedAdapter = { vendor, architecture, device: adapterDevice, description };
+    const { subgroupMinSize, subgroupMaxSize } = this.info;
+    selectedAdapter = { vendor, architecture, device: adapterDevice, description, subgroupMinSize, subgroupMaxSize };
     features = Array.from(device.features);
     for (const key in device.limits) {
       if (typeof device.limits[key] === "number") limits[key] = device.limits[key];
@@ -80,6 +81,16 @@ async function run() {
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
     const d3d12 = await check("D3D12 guest feature levels", () => candidate.verify_d3d12_profile());
+    if (d3d12.featureLevel >= 0xc000) {
+      const { subgroupMinSize: lo, subgroupMaxSize: hi } = selectedAdapter;
+      if (!features.includes("subgroups") || !requested.features.includes("subgroups")
+          || !(lo >= 4 && hi >= lo && hi <= 128) || d3d12.waveMin !== 4 || d3d12.waveMax !== Math.max(32, hi)
+          || d3d12.resourceBindingTier !== 2 || d3d12.shaderModel !== 0x60
+          || d3d12.tiledResourcesTier < 2 || !d3d12.additionalTypedLoads || !d3d12.minMaxFilter
+          || limits.maxTextureDimension2D < 16384 || requested.limits.maxTextureDimension2D < 16384) {
+        throw Error(`D3D12 12.x profile exceeds the granted configuration: ${JSON.stringify(d3d12)}`);
+      }
+    }
     await check("D3D12 indirect execution", () => candidate.verify_d3d12(observer.phase));
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));

@@ -46,6 +46,7 @@ pub struct Qualification {
     pub resource_heap_tier: u32,
     pub tiled_resources_tier: u32,
     pub shader_model: u32,
+    pub wave_lanes: Option<[u32; 2]>,
 }
 
 impl Qualification {
@@ -201,6 +202,22 @@ impl Capabilities {
             && limits.texture_array_layers >= 2048
             && limits.texture_2d >= 16_384
             && limits.buffer_bytes >= 128 << 20;
+        // Native pre-raster/fragment waves, 32-lane compute exchanges and
+        // four-lane software pixel groups share one externally visible range.
+        let wave_lanes = renderer
+            .subgroup_range()
+            .filter(|&[lo, hi]| {
+                binding
+                    && stages
+                    && caps.pixel_waves
+                    && caps.software_pixel_waves
+                    && lo >= 4
+                    && hi <= 128
+                    && lo <= hi
+                    && lo.is_power_of_two()
+                    && hi.is_power_of_two()
+            })
+            .map(|[_, hi]| [4, hi.max(32)]);
         caps.qualification = Qualification {
             dimensions: limits.texture_2d >= 16384
                 && limits.texture_3d >= 2048
@@ -242,7 +259,14 @@ impl Capabilities {
                 modern && depth_views && limits.buffer_bytes >= 128 << 20,
             ),
             resource_binding_tier: u32::from(binding) + u32::from(tier_two),
-            shader_model: if binding && stages { 0x51 } else { 0 },
+            shader_model: if wave_lanes.is_some() {
+                0x60
+            } else if binding && stages {
+                0x51
+            } else {
+                0
+            },
+            wave_lanes,
             uav_all_stages,
             tiled_resources_tier: if volumes {
                 3

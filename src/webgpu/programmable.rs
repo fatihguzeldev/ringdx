@@ -584,6 +584,8 @@ impl Renderer {
                         };
                         let view_desc = wgpu::TextureViewDescriptor {
                             format: Some(color_format),
+                            // sRGB views cannot inherit STORAGE_BINDING from the linear texture.
+                            usage: Some(wgpu::TextureUsages::RENDER_ATTACHMENT),
                             ..Default::default()
                         };
                         let view = if let Some(texture) = texture {

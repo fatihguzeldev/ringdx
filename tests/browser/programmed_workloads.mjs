@@ -1,4 +1,4 @@
-import init, { setup_programmed } from "./generated/browser_fixture.js";
+import init, { setup, setup_programmed } from "./generated/browser_fixture.js";
 import { pairedFrames, pairedGpu } from "./paired.mjs";
 import { gpuTimers } from "./gpu-time.mjs";
 
@@ -238,6 +238,8 @@ async function run() {
       counterNames,
     };
     const { rows, stats } = await pairedFrames(pair);
+    stats.pipelineCacheDelta = stats.cachedPipelinesAfter - stats.cachedPipelinesBefore;
+    if (stats.pipelineCacheDelta) throw Error(name + " grew its pipeline cache after warmup");
     const gpu = timers
       ? await pairedGpu(pair, timers)
       : [[], []];
@@ -261,6 +263,22 @@ async function run() {
         }
       }
     }
+    if (mode === 0) {
+      const original = GPUBuffer.prototype.mapAsync;
+      let maps = 0;
+      GPUBuffer.prototype.mapAsync = function (...args) {
+        maps++;
+        return original.apply(this, args);
+      };
+      try {
+        const [draws, readbacks] = await bridge.verify_process8(() => maps);
+        stats.process8 = { producer: "CPU", draws, readbacks, validationMaps: maps };
+      } finally {
+        GPUBuffer.prototype.mapAsync = original;
+      }
+    }
+    if (mode === 1)
+      stats.profileColorsBGRA = Array.from(await bridge.verify_precision9());
     scenarios.push({
       name,
       baseline: rows[0],
@@ -273,6 +291,12 @@ async function run() {
     bridge.free();
     raw.free();
   }
+  const interop = await setup(document.createElement("canvas"));
+  try {
+    await interop.verify_d3d9_shared_texture();
+  } finally {
+    interop.free();
+  }
   device.destroy();
   return {
     browser: navigator.userAgent,
@@ -280,6 +304,7 @@ async function run() {
       vendor: adapter.info.vendor,
       architecture: adapter.info.architecture,
     },
+    sharedTextureAfterFlush: true,
     features: [...adapter.features],
     timingFields,
     scenarios,

@@ -1447,7 +1447,7 @@ async function verifyRuntime(candidate, adapter, setup, timeGpu) {
           expected[i],
       );
   }
-  return { drawUploads, keyedFlipBlitGpuMs };
+  return { drawUploads, keyedFlipBlitGpuMs, webCodecs };
 }
 
 async function run() {
@@ -1490,7 +1490,7 @@ async function run() {
   }
   if (!grant) throw Error("Missing device grant for the reference");
   const d3d11Limits = candidate.modern_d3d11_limits();
-  const { drawUploads, keyedFlipBlitGpuMs } = pairedOnly
+  const { drawUploads, keyedFlipBlitGpuMs, webCodecs } = pairedOnly
     ? {}
     : await verifyRuntime(candidate, adapter, setup, timeGpu);
   const baseline = await reference(

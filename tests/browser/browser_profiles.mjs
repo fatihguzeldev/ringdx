@@ -65,6 +65,10 @@ async function run() {
   const observer = observeGpu();
   try {
     await check("GPU observation controls", () => observer.controls(granted));
+    const { verifyWebCodecs } = await import("./webcodecs.mjs");
+    const webCodecs = await check("WebCodecs VP8 round trip", () => verifyWebCodecs(candidate));
+    if (webCodecs.status === "unavailable") checks.at(-1).status = "unavailable";
+    await check("DirectDraw keys, aliases and flips", () => candidate.verify_flips());
     const raw = await check("D3D profile admission and guest identity", () => candidate.verify_browser_profiles());
     const profiles = {};
     for (let i = 0; i < raw.length; i += 5) {
@@ -151,7 +155,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      requested, observations, features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
+      requested, observations, webCodecs, features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
     observer.restore();

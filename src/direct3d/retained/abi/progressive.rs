@@ -52,7 +52,7 @@ impl Source {
         deferred: bool,
     ) -> Result<()> {
         if !deferred {
-            let generation = mesh.begin_stream(|| {})?;
+            let generation = mesh.begin_guest_load(|| {})?;
             let result = (|| {
                 self.bytes = xfile::read(self.reader.as_mut()).map_err(|_| Error::BAD_PM_DATA)?;
                 mesh.check_generation(generation)?;
@@ -66,7 +66,7 @@ impl Source {
         }
         let stage = Rc::new(RefCell::new(Some(Stage::Reading(self))));
         let lease = stage.clone();
-        let generation = mesh.begin_stream(move || {
+        let generation = mesh.begin_guest_load(move || {
             lease.borrow_mut().take();
         })?;
         let request = ProgressiveLoad {
@@ -133,6 +133,12 @@ impl Process {
         slot: usize,
         args: &[u64],
     ) -> Result<u64> {
+        if matches!(slot, 24 | 25) {
+            let status = mesh.load_status();
+            if status.error == Some(Error::LOAD_ABORTED) && status.flags & 4 == 0 {
+                return Err(Error::NOT_ENOUGH_DATA);
+            }
+        }
         match (slot, args) {
             (11, &[src, object, flags, callback, ctx]) => {
                 let flags = flags as u32;
@@ -169,8 +175,8 @@ impl Process {
                 let value = if slot == 15 { faces } else { vertices };
                 return write(h, out, &(value as u32).to_le_bytes());
             }
-            (17, &[count]) => mesh.set_face_detail(count as u32 as usize)?,
-            (18, &[count]) => mesh.set_vertex_detail(count as u32 as usize)?,
+            (17, &[count]) => mesh.request(Requested::Faces(count as u32 as usize))?,
+            (18, &[count]) => mesh.request(Requested::Vertices(count as u32 as usize))?,
             (19 | 20, &[lo, hi]) => {
                 if lo == 0 || hi == 0 {
                     return Err(POINTER);
@@ -187,7 +193,7 @@ impl Process {
                 ])?;
             }
             (21, &[out]) => return write(h, out, &mesh.detail()?.to_le_bytes()),
-            (22, &[value]) => mesh.set_detail(float(value))?,
+            (22, &[value]) => mesh.request(Requested::Fraction(float(value)))?,
             (23, &[handle, flags, reserved]) => {
                 if reserved != 0
                     || flags == 0

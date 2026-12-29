@@ -80,6 +80,9 @@ fn guest_progressive_mesh_sources_detail_event_and_texture_ownership() -> Result
         h.memory[112..116].fill(0xaa);
         assert!(call!(pm, 19, &[112, 4095]).is_err());
         assert_eq!(word(&h, 112), 0xaaaaaaaa);
+        call!(pm, 21, &[112])?;
+        assert_eq!(word(&h, 112), 1f32.to_bits());
+        call!(pm, 22, &[0])?;
         call!(pm, 27, &[136])?;
         let dup = get!(pm, 25,);
         let snapshot = get!(pm, 24,);
@@ -97,7 +100,8 @@ fn guest_progressive_mesh_sources_detail_event_and_texture_ownership() -> Result
         call!(pm, 21, &[112])?;
         assert_eq!(word(&h, 112), 0.5f32.to_bits());
         call!(pm, 18, &[3])?;
-        assert_eq!(call!(pm, 18, &[6]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(pm, 18, &[6]), Err(Error::REQUEST_TOO_LARGE));
+        assert_eq!(call!(pm, 18, &[2]), Err(Error::REQUEST_TOO_SMALL));
 
         h.file = Some(wrap(&payload(""), false));
         call!(pm, 23, &[event + 1, 3, 0])?;
@@ -110,27 +114,46 @@ fn guest_progressive_mesh_sources_detail_event_and_texture_ownership() -> Result
         call!(pm, 12, &[128])?;
         assert_eq!(word(&h, 152), Error::LOAD_ABORTED.0);
         let retained = get!(pm, 24,);
+        let interrupted = get!(pm, 25,);
+        call!(interrupted, 19, &[112, 116])?;
+        assert_eq!((word(&h, 112), word(&h, 116)), (1, 1));
         call!(pm, 23, &[event + 2, 3, 0])?;
         call!(pm, 11, &[592, 0, 0x401, 0, 0])?;
         assert_eq!(resume(&p, &mut h), Err(Error::LOAD_ABORTED));
-        while !h.progressive_jobs.is_empty() {
-            resume(&p, &mut h)?;
-        }
+        call!(pm, 13, &[1f32.to_bits() as u64])?;
+        resume(&p, &mut h)?;
+        resume(&p, &mut h)?;
+        call!(pm, 12, &[128])?;
+        assert_eq!(word(&h, 156), 5);
+        assert_eq!(call!(pm, 18, &[4]), Err(Error::PENDING));
+        call!(pm, 12, &[128])?;
+        assert_eq!(word(&h, 156), 21);
+        resume(&p, &mut h)?;
+        call!(pm, 16, &[112])?;
+        assert_eq!(word(&h, 112), 4);
         assert_eq!(
             *h.signals.borrow(),
-            [event, event, event + 1, event + 2, event + 2]
+            [event, event, event + 1, event + 1, event + 2, event + 2]
         );
         call!(pm, 12, &[128])?;
         assert_eq!(word(&h, 156), 29);
         h.memory[300..311].copy_from_slice(b"triangle.x\0");
+        call!(pm, 23, &[event + 3, 2, 0])?;
         h.file = Some(payload(""));
         h.file.as_mut().unwrap().pop();
         assert_eq!(call!(pm, 11, &[300, 0, 0, 0, 0]), Err(Error::BAD_PM_DATA));
         call!(pm, 12, &[128])?;
         assert_eq!(word(&h, 152), Error::BAD_PM_DATA.0);
         assert_eq!(word(&h, 156), 2);
+        assert_eq!(h.signals.borrow().last(), Some(&(event + 3)));
+        call!(pm, 23, &[event + 4, 1, 0])?;
         call!(pm, 11, &[576, 0, 0x404, 0, 0])?;
-        for ptr in [retained, snapshot, dup, pm, f, v1] {
+        call!(pm, 14, &[0])?;
+        assert_eq!(h.signals.borrow().last(), Some(&(event + 4)));
+        assert_eq!(call!(pm, 24, &[64]), Err(Error::NOT_ENOUGH_DATA));
+        assert_eq!(resume(&p, &mut h), Err(Error::LOAD_ABORTED));
+        call!(pm, 11, &[576, 0, 0x404, 0, 0])?;
+        for ptr in [interrupted, retained, snapshot, dup, pm, f, v1] {
             call!(ptr, 2, &[])?;
         }
         assert_eq!(resume(&p, &mut h), Err(Error::LOAD_ABORTED));

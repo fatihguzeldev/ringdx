@@ -436,7 +436,12 @@ impl Frame {
                 let mut shadow = None;
                 let mesh = match v {
                     Visual::Mesh(m) => m,
-                    Visual::Progressive(p) => p.active_mesh()?,
+                    Visual::Progressive(p) => {
+                        if p.load_status().flags & 16 == 0 {
+                            continue;
+                        }
+                        p.active_mesh()?
+                    }
                     Visual::Shadow(s) => {
                         let mut data = s.data().clone();
                         if let Some(anchor) = data.local_anchor {

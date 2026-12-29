@@ -2,6 +2,8 @@ use super::*;
 #[cfg(test)]
 pub(super) mod fixture;
 mod native;
+mod requests;
+pub(super) use requests::Requested;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
@@ -60,6 +62,7 @@ struct Registration {
 struct Pending {
     generation: LoadGeneration,
     header: Option<ProgressiveHeader>,
+    requested: Option<Requested>,
     events: Vec<Registration>,
     cancel: Option<Box<dyn FnOnce()>>,
 }
@@ -73,6 +76,7 @@ impl Drop for Pending {
 #[derive(Default)]
 pub struct ProgressiveData {
     pending: Option<Pending>,
+    interrupted: Option<LoadGeneration>,
     armed: Vec<Registration>,
     quality: Option<u32>,
     status: LoadStatus,
@@ -201,6 +205,7 @@ impl ProgressiveMesh {
             pending: Some(Pending {
                 generation,
                 header: None,
+                requested: None,
                 events,
                 cancel: Some(Box::new(cancel)),
             }),
@@ -253,12 +258,36 @@ impl ProgressiveMesh {
             return;
         }
         let mut state = self.edit();
-        let pending = state.pending.take();
+        let mut pending = state.pending.take().unwrap();
+        state.interrupted = Some(generation);
         state.status.error = Some(error);
         state.status.flags |= 2;
+        // An interrupted base is a complete, renderable mesh with no splits.
+        let outstanding = if let Some(base) = &state.active {
+            state.source = Some(Rc::new(DetailSource {
+                splits: vec![],
+                faces: vec![base.face_count()],
+                base_vertices: base.vertex_count(),
+            }));
+            state.min_render = 0.;
+            state.status.flags |= 16;
+            2
+        } else {
+            3
+        };
         self.touch();
+        let events = std::mem::take(&mut pending.events);
         drop(state);
         drop(pending);
+        // Cancellation and each signal may start a newer generation.
+        for event in events {
+            if self.data().interrupted != Some(generation) {
+                break;
+            }
+            if event.flags & outstanding != 0 {
+                (event.signal)(event.event);
+            }
+        }
     }
     pub(super) fn subscribe(
         &self,
@@ -376,7 +405,10 @@ impl ProgressiveMesh {
         m.edit().quality = self.data().quality;
         m.take_changes();
         let mut d = self.edit();
-        d.status.flags |= 4 | 16;
+        d.status.flags |= 4;
+        if d.min_render == 0. {
+            d.status.flags |= 16;
+        }
         d.status.vertices = m.vertex_count() as u32;
         d.status.faces = m.face_count() as u32;
         d.status.loaded_bytes = h.base_bytes;
@@ -414,7 +446,18 @@ impl ProgressiveMesh {
         if staging.face_count() != h.faces as usize {
             return Err(Error::BAD_PM_DATA);
         }
+        let requested = self.data().pending.as_ref().unwrap().requested;
+        let level = requested.map_or(0, |r| r.level(base.vertex_count(), &faces));
+        if level != 0 {
+            for split in splits[level..].iter().rev() {
+                split.revert(&staging)?;
+            }
+        }
         let mut d = self.edit();
+        if level != 0 {
+            d.active = Some(staging);
+            d.detail = level;
+        }
         d.source = Some(Rc::new(DetailSource {
             splits,
             faces,
@@ -423,7 +466,7 @@ impl ProgressiveMesh {
         d.status.loaded_bytes = h.total_bytes;
         d.status.vertices = h.vertices;
         d.status.faces = h.faces;
-        d.status.flags |= 8;
+        d.status.flags |= 8 | 16;
         let cancel = d.pending.as_mut().unwrap().cancel.take();
         self.touch();
         drop(d);
@@ -439,28 +482,20 @@ impl ProgressiveMesh {
         if flags != 0 {
             return Err(Error::BAD_VALUE);
         }
-        let mut d = self.edit();
+        let d = self.data();
         if d.status.flags & 8 != 0 {
             return Err(Error::BAD_OBJECT);
         }
-        let request = d.pending.take().ok_or(Error::NOT_DONE_YET)?;
-        d.status.error = Some(Error::LOAD_ABORTED);
-        d.status.flags |= 2;
-        self.touch();
+        let generation = d.pending.as_ref().ok_or(Error::NOT_DONE_YET)?.generation;
         drop(d);
-        drop(request);
+        self.fail_load(generation, Error::LOAD_ABORTED);
         Ok(())
     }
     pub(super) fn active_mesh(&self) -> Result<Mesh> {
         let d = self.data();
-        let m = d
-            .active
+        d.active
             .clone()
-            .ok_or(d.status.error.unwrap_or(Error::NOT_DONE_YET))?;
-        if d.min_render > 0. && d.status.flags & 8 == 0 {
-            return Err(Error::NOT_DONE_YET);
-        }
-        Ok(m)
+            .ok_or(d.status.error.unwrap_or(Error::NOT_DONE_YET))
     }
     fn source(&self) -> Result<Rc<DetailSource>> {
         let d = self.data();
@@ -477,6 +512,7 @@ impl ProgressiveMesh {
             Class::ProgressiveMesh,
             ProgressiveData {
                 pending: None,
+                interrupted: None,
                 armed: vec![],
                 quality: self.data().quality,
                 status: self.load_status(),
@@ -488,10 +524,22 @@ impl ProgressiveMesh {
         )
     }
     pub fn vertex_range(&self) -> Result<RangeInclusive<usize>> {
+        let d = self.data();
+        if d.source.is_none()
+            && let Some(h) = d.pending.as_ref().and_then(|p| p.header)
+        {
+            return Ok(self.active_mesh()?.vertex_count()..=h.vertices as usize);
+        }
         let s = self.source()?;
         Ok(s.base_vertices..=s.base_vertices + s.splits.len())
     }
     pub fn face_range(&self) -> Result<RangeInclusive<usize>> {
+        let d = self.data();
+        if d.source.is_none()
+            && let Some(h) = d.pending.as_ref().and_then(|p| p.header)
+        {
+            return Ok(self.active_mesh()?.face_count()..=h.faces as usize);
+        }
         let s = self.source()?;
         Ok(s.faces[0]..=*s.faces.last().unwrap())
     }
@@ -506,6 +554,9 @@ impl ProgressiveMesh {
         Ok(self.active_mesh()?.take_changes())
     }
     pub fn detail(&self) -> Result<f32> {
+        if self.data().active.is_some() && self.data().source.is_none() {
+            return Ok(0.);
+        }
         let s = self.source()?;
         Ok(if s.splits.is_empty() {
             1.
@@ -532,7 +583,15 @@ impl ProgressiveMesh {
         if !(0. ..=1.).contains(&value) {
             return Err(Error::BAD_VALUE);
         }
-        self.edit().min_render = value;
+        let mut d = self.edit();
+        d.min_render = value;
+        if d.active.is_some() && d.pending.is_some() && d.source.is_none() {
+            if value == 0. {
+                d.status.flags |= 16;
+            } else {
+                d.status.flags &= !16;
+            }
+        }
         self.touch();
         Ok(())
     }

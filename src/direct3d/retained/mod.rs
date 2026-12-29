@@ -45,6 +45,10 @@ impl Error {
     pub const BAD_FILE: Self = Self::rm(788);
     pub const BAD_DEVICE: Self = Self::rm(789);
     pub const BAD_VALUE: Self = Self::rm(790);
+    pub const PENDING: Self = Self::rm(796);
+    pub const NOT_ENOUGH_DATA: Self = Self::rm(797);
+    pub const REQUEST_TOO_LARGE: Self = Self::rm(798);
+    pub const REQUEST_TOO_SMALL: Self = Self::rm(799);
     pub const LOAD_ABORTED: Self = Self::rm(801);
     pub const NO_INTERNET: Self = Self::rm(802);
     pub const BOX_NOT_SET: Self = Self::rm(804);

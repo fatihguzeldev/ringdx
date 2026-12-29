@@ -126,7 +126,9 @@ fn native_events_can_abort_at_the_base_and_restart_without_stale_delivery() -> R
             seen.borrow_mut()
                 .push((event.0, target.load_status().flags));
             assert_eq!(target.counts().unwrap(), (3, 1));
-            target.abort(0).unwrap();
+            if target.load_status().error.is_none() {
+                target.abort(0).unwrap();
+            }
         })
     });
     assert_eq!(result, Err(Error::LOAD_ABORTED));
@@ -150,7 +152,7 @@ fn native_events_can_abort_at_the_base_and_restart_without_stale_delivery() -> R
         })
     })?;
     assert_eq!(host.called, ["fan.ppm", "fan.ppm"]);
-    assert_eq!(*events.borrow(), [(1, 21), (2, 21), (2, 29)]);
+    assert_eq!(*events.borrow(), [(1, 21), (1, 23), (2, 21), (2, 29)]);
     pm.set_detail(1.)?;
     assert_eq!(pm.counts()?, (5, 4));
     Ok(())

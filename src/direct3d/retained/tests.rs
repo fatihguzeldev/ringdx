@@ -468,7 +468,10 @@ fn progressive_events_abort_reload_and_reversible_ranges() -> Result<()> {
     assert_eq!(p.counts()?, (3, 1));
     p.complete(second, vec![pm_split()])?;
     assert_eq!(p.load_status().flags, 29);
-    assert_eq!(*events.borrow(), [EventHandle(1), EventHandle(2)]);
+    assert_eq!(
+        *events.borrow(),
+        [EventHandle(1), EventHandle(1), EventHandle(2)]
+    );
     assert_eq!(p.vertex_range()?, 3..=4);
     assert_eq!(p.face_range()?, 1..=2);
     let frozen = p.create_mesh()?;
@@ -488,6 +491,37 @@ fn progressive_events_abort_reload_and_reversible_ranges() -> Result<()> {
     assert_eq!(root.ray_pick([0.; 3], [0., 0., 1.], 0)?.len(), 1);
     Ok(())
 }
+#[test]
+fn a_progressive_visual_waits_for_renderable_detail_and_skips_aborted_input() -> Result<()> {
+    let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[1])?;
+    let p = f.create_progressive_mesh()?;
+    let root = f.create_frame(None)?;
+    root.add_visual(Visual::Progressive(p.clone()))?;
+    let first = p.begin_load(pm_header(), || {})?;
+    let next = p.clone();
+    p.register_events(first, EventHandle(1), 2, 0, move |_| {
+        assert_eq!(next.load_status().error, Some(Error::LOAD_ABORTED));
+        next.begin_load(pm_header(), || {}).unwrap();
+    })?;
+    p.register_events(first, EventHandle(2), 2, 0, move |_| {
+        panic!("terminal notification from an obsolete generation")
+    })?;
+    p.abort(0)?;
+    assert_eq!(p.load_status().flags, 1);
+    p.abort(0)?;
+    assert!(root.scene(1)?.geometry.is_empty());
+    p.set_min_render_detail(1.)?;
+    let generation = p.begin_load(pm_header(), || {})?;
+    p.commit_base(generation, &triangle(&f)?)?;
+    assert_eq!(p.vertex_range()?, 3..=4);
+    assert_eq!(p.face_range()?, 1..=2);
+    assert!(root.scene(1)?.geometry.is_empty());
+    p.abort(0)?;
+    assert_eq!(root.scene(1)?.geometry.len(), 1);
+    assert_eq!(p.vertex_range()?, 3..=3);
+    Ok(())
+}
+
 #[test]
 fn stale_progressive_notifications_stop_at_reentry() -> Result<()> {
     let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[1])?;

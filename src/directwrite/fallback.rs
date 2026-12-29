@@ -163,7 +163,7 @@ impl FontFallbackBuilder {
 }
 
 impl FontFace {
-    fn covers(&self, text: &[u16]) -> bool {
+    fn covers(&self, text: &[u16], locale: &str) -> bool {
         let mut previous = None;
         let cmap = self.shaper().charmap();
         for ch in scalars(text) {
@@ -178,6 +178,26 @@ impl FontFace {
                 return false;
             }
             previous = Some(ch);
+        }
+        // An emoji ZWJ sequence can have complete scalar coverage even in
+        // a face without the substitution for the requested pictograph.
+        if text.contains(&0x200d) {
+            use icu_properties::{CodePointSetData, props::ExtendedPictographic};
+            let pictographs = CodePointSetData::new::<ExtendedPictographic>();
+            if scalars(text)
+                .filter(|&c| pictographs.contains(c))
+                .nth(1)
+                .is_some()
+            {
+                let mut buffer = harfrust::Buffer::new();
+                buffer.push_utf16(text, 0);
+                buffer.set_language(harfrust::Language::new(locale.as_bytes()));
+                buffer.guess_segment_properties();
+                buffer.set_flags(harfrust::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
+                let font = harfrust::ShaperFont::new(self.shaper());
+                return harfrust::shape(&font, &mut buffer, harfrust::ShapeOptions::new()).is_ok()
+                    && matches!(buffer.glyph_infos(), [glyph] if glyph.glyph_id != 0);
+            }
         }
         true
     }
@@ -213,7 +233,7 @@ impl FontFallback {
             let cluster = &text[length..end];
             let next = primary
                 .as_ref()
-                .filter(|face| face.covers(cluster))
+                .filter(|face| face.covers(cluster, locale))
                 .map(|f| (f.clone(), 1., base))
                 .or_else(|| self.candidate(family, attrs, locale, cluster))
                 .or_else(|| {
@@ -222,7 +242,7 @@ impl FontFallback {
                         .then(|| {
                             system
                                 .fallback(locale)
-                                .find(|f| f.covers(cluster))
+                                .find(|f| f.covers(cluster, locale))
                                 .map(|f| (f.clone(), 1., system))
                         })
                         .flatten()
@@ -274,7 +294,7 @@ impl FontFallback {
             for &idx in &mapping.families {
                 let family: &FontFamily = &families[idx];
                 let face = &family.first_match(attrs).face;
-                if face.covers(cluster) {
+                if face.covers(cluster, locale) {
                     return Some((face.clone(), record.scale, &record.collection));
                 }
             }
@@ -290,7 +310,7 @@ impl TextFormat {
         font: Option<&super::layout::FontSelection>,
         cluster: &[u16],
     ) -> (Option<FontFace>, f32) {
-        if style.face.covers(cluster) {
+        if style.face.covers(cluster, &style.locale) {
             return (Some(style.face.clone()), 1.);
         }
         if let Some(explicit) = &self.fallback {
@@ -312,7 +332,7 @@ impl TextFormat {
                 .and_then(|f| f.0.snapshot.as_ref())
                 .unwrap_or_else(|| font.map_or(&self.collection, |f| &f.collection))
                 .fallback(&style.locale)
-                .find(|f| f.covers(cluster))
+                .find(|f| f.covers(cluster, &style.locale))
                 .cloned(),
             1.,
         )
@@ -323,7 +343,10 @@ impl TextFormat {
         font: &super::layout::FontSelection,
         cluster: &[u16],
     ) -> (FontFace, f32) {
-        if let Some(face) = font.preferred().filter(|face| face.covers(cluster)) {
+        if let Some(face) = font
+            .preferred()
+            .filter(|face| face.covers(cluster, &style.locale))
+        {
             return (face.clone(), style.em_size);
         }
         let (face, scale) = self.map_cluster(style, Some(font), cluster);
@@ -375,4 +398,62 @@ fn fallback_index_bounds_overlap_expansion_and_both_mapping_paths() {
     builder.mappings.resize(65536, builder.mappings[0].clone());
     assert_eq!(builder.checked_append(&single), Err(Error::OUT_OF_MEMORY));
     assert_eq!(builder.add_mapping(mapping()), Err(Error::OUT_OF_MEMORY));
+}
+
+#[test]
+fn joined_emoji_requires_substitution_before_a_family_claims_the_cluster() {
+    use super::{Font, FontFile};
+    let data = include_bytes!("../../tests/support/fonts/probe.ttf");
+    let complete = FontFile::new(data.as_slice(), 0).face(0).unwrap();
+    let mut parts = data.to_vec();
+    // Drop the substitution table, retaining every scalar and variation mapping.
+    let tag = parts[12..]
+        .chunks_exact_mut(16)
+        .find(|r| &r[..4] == b"GSUB")
+        .unwrap();
+    tag[..4].copy_from_slice(b"GTAB");
+    let parts = FontFace::from_bytes(parts, 0).unwrap();
+    for ch in ['👩', '💻', '❤'] {
+        assert_ne!(parts.glyph_index(ch), 0);
+        assert_eq!(parts.glyph_index(ch), complete.glyph_index(ch));
+    }
+    let fonts = FontCollection::new(vec![
+        Font::new("Parts", parts.clone()).unwrap(),
+        Font::new("Joined", complete.clone()).unwrap(),
+    ])
+    .unwrap();
+    let mut builder = FontFallbackBuilder::default();
+    builder
+        .add_mapping(FontMapping {
+            collection: fonts.clone(),
+            families: vec!["Parts".into(), "Joined".into()],
+            ranges: vec![0..=0x10ffff],
+            locale: None,
+            base_family: None,
+            scale: 1.25,
+        })
+        .unwrap();
+    let fallback = builder.build();
+    let mut format = TextFormat::new(parts.clone(), 16., "en-US").unwrap();
+    format.fallback = Some(fallback.clone());
+    for (s, length, face, scale) in [
+        ("👩‍💻A", 5, &complete, 1.25),
+        ("👩💻", 4, &parts, 1.),
+        ("❤\u{fe0f}", 2, &parts, 1.),
+    ] {
+        let text = s.encode_utf16().collect::<Vec<_>>();
+        let mapped = format.map_characters(&text);
+        assert_eq!((mapped.length, mapped.scale), (length, scale), "{s}");
+        assert!(mapped.face.unwrap().same_object(face));
+        let (len, hit, factor) =
+            fallback.map_prefix(&fonts, "Parts", Default::default(), "en-US", &text);
+        assert_eq!((len, factor), (length, scale));
+        assert!(hit.unwrap().1.same_object(face));
+    }
+    for s in ["❤\u{fe0e}", "💻‍👩"] {
+        let text = s.encode_utf16().collect::<Vec<_>>();
+        let missing = format.map_characters(&text);
+        assert!(missing.face.is_none());
+        assert_eq!((missing.length, missing.scale), (text.len(), 1.));
+    }
 }

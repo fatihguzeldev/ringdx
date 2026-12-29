@@ -608,3 +608,92 @@ fn upright_shaping_separates_vertical_advances_from_horizontal_plans() {
     assert_eq!(analyzer.0.borrow().records.len(), 2);
     assert!(upright.run.analyze([0.; 2], Default::default()).is_ok());
 }
+
+#[test]
+fn language_specific_glyphs_and_axes_partition_design_plans_before_grid_fitting() {
+    // Glyph order, advances and clusters are from the fixture's cmap, GSUB and hmtx,
+    // cross-checked with HarfBuzz on the same bytes.
+    let face = FontFace::from_bytes(
+        include_bytes!("../../tests/support/fonts/probe.ttf").as_slice(),
+        0,
+    )
+    .unwrap();
+    let analyzer = TextAnalyzer::default();
+    let defaults = Typography::default();
+    let shape = |face: &FontFace, s: &str, locale, script, measuring_mode| {
+        analyzer
+            .shape(
+                face,
+                &s.encode_utf16().collect::<Vec<_>>(),
+                RunOptions {
+                    locale,
+                    script,
+                    measuring_mode,
+                    em_size: 16.,
+                    typography: &defaults,
+                    bidi_level: 0,
+                },
+            )
+            .unwrap()
+    };
+    let en = shape(&face, "i", "en", Script::Latin, MeasuringMode::Natural);
+    let tr = shape(&face, "i", "tr", Script::Latin, MeasuringMode::Natural);
+    assert_eq!((en.run.glyphs[0].id, tr.run.glyphs[0].id), (4, 22));
+    assert!((en.run.glyphs[0].advance - 8.08).abs() <= 1. / 64.);
+    assert!((tr.run.glyphs[0].advance - 8.368).abs() <= 1. / 64.);
+    let gdi = shape(
+        &face,
+        "i",
+        "tr",
+        Script::Latin,
+        MeasuringMode::GdiClassic {
+            pixels_per_dip: 1.,
+            transform: [1., 0., 0., 1.],
+        },
+    );
+    assert_eq!(gdi.run.glyphs[0].advance, 8.);
+    assert!(Rc::ptr_eq(&tr.cluster_map, &gdi.cluster_map));
+    assert_eq!(analyzer.0.borrow().records.len(), 2);
+
+    let regular = FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+    let bold = regular.with_axes(&[(*b"wght", 800.)]).unwrap();
+    let mut advances = [0.; 2];
+    for (index, current) in [&regular, &bold].into_iter().enumerate() {
+        let a = shape(current, "A", "en", Script::Latin, MeasuringMode::Natural);
+        let b = shape(current, "A", "en", Script::Latin, MeasuringMode::Natural);
+        assert!(Rc::ptr_eq(&a.cluster_map, &b.cluster_map));
+        assert_eq!(a.run.glyphs[0].id, current.glyph_index('A'));
+        assert_ne!(a.run.glyphs[0].id, 0);
+        advances[index] = a.run.glyphs[0].advance;
+    }
+    assert_ne!(advances[0], advances[1]);
+    assert_eq!(analyzer.0.borrow().records.len(), 4);
+
+    let indic = shape(
+        &face,
+        "कि",
+        "hi",
+        Script::Devanagari,
+        MeasuringMode::Natural,
+    );
+    assert_eq!(&*indic.cluster_map, &[0, 0]);
+    assert_eq!(indic.run.glyphs.len(), 2);
+    for (g, (id, advance)) in indic.run.glyphs.iter().zip([(6, 8.112), (5, 8.096)]) {
+        assert_eq!(g.id, id);
+        assert!((g.advance - advance).abs() <= 1. / 64.);
+    }
+    let emoji = shape(&face, "👩‍💻❤️", "en", Script::Common, MeasuringMode::Natural);
+    assert_eq!(&*emoji.cluster_map, &[0, 0, 0, 0, 0, 1, 1]);
+    assert_eq!(emoji.run.glyphs.len(), 2);
+    for (g, (id, advance)) in emoji.run.glyphs.iter().zip([(23, 8.384), (24, 8.4)]) {
+        assert_eq!(g.id, id);
+        assert!((g.advance - advance).abs() <= 1. / 64.);
+    }
+    let text = "ภาษาไทยภาษาไทย".encode_utf16().collect::<Vec<_>>();
+    let breaks = analyze_text(&text, false)
+        .into_iter()
+        .filter(|c| c.break_after)
+        .map(|c| c.range.end)
+        .collect::<Vec<_>>();
+    assert_eq!(breaks, [4, 7, 11, 14]);
+}

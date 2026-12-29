@@ -263,7 +263,7 @@ struct Cached {
     key: Key,
     id: PreparedGeometryId,
     vertices: Vec<DrawVertex>,
-    indices: Vec<u32>,
+    indices: crate::direct3d::draw::Indices,
 }
 impl Viewport {
     pub fn device(&self) -> Device {

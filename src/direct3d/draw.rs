@@ -806,6 +806,11 @@ pub(super) enum Indices {
     Owned(Vec<u32>),
     Fan(Rc<Vec<u32>>),
 }
+impl Default for Indices {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
 impl std::ops::Deref for Indices {
     type Target = Vec<u32>;
     fn deref(&self) -> &Self::Target {
@@ -817,7 +822,7 @@ impl std::ops::Deref for Indices {
 }
 impl Indices {
     pub(super) fn clear(&mut self) {
-        *self = Self::Owned(Vec::new());
+        *self = Self::default();
     }
 }
 

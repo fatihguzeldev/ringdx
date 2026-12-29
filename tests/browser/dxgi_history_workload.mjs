@@ -46,6 +46,48 @@ async function recordHistory(probe, canvas, kind, warm, samples) {
   }
 }
 
+async function recordOffers(probe, count, samples) {
+  // Measure the logical GPU payload of actual allocations. The sole copy
+  // destination stays resident while each offered set is discarded.
+  const create = GPUDevice.prototype.createTexture;
+  let live = 0, peak = 0, allocations = 0, releasedSets = 0, copyBytes = 0;
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    const texture = create.call(this, descriptor);
+    if (!["bgra8unorm", "rgba8unorm"].includes(texture.format) ||
+        texture.mipLevelCount !== 1 || texture.sampleCount !== 1)
+      throw Error(`unexpected texture in offer workload: ${texture.format}`);
+    const bytes = texture.width * texture.height * texture.depthOrArrayLayers * 4;
+    if (allocations === 0) copyBytes = bytes;
+    if (bytes !== copyBytes) throw Error("unexpected offer backing size");
+    allocations++;
+    live += bytes;
+    peak = Math.max(peak, live);
+    return texture;
+  };
+  try {
+    const rows = await probe.measure_offers(count, samples, () => performance.now(), freed => {
+      // Rust checks the corresponding drop in renderer-resident image count.
+      live -= freed;
+      releasedSets++;
+      if (live !== copyBytes || !copyBytes)
+        throw Error(`offer batch retained ${live} bytes after freeing ${freed}`);
+    });
+    if (releasedSets !== samples + 1 || peak !== (count + 1) * copyBytes)
+      throw Error(`unexpected offer peak ${peak} across ${releasedSets} sets`);
+    return {
+      name: `offer-${count}`,
+      timingFields: ["offerMs", "discardMs", "reclaimMs", "discardedBytes", "reloadBytes"],
+      ringdx: Array.from({ length: samples }, (_, i) => Array.from(rows.slice(5 * i, 5 * i + 5))),
+      stats: {
+        resources: count, liveTextureBytes: peak - copyBytes, peakIncludingCopyTargetBytes: peak,
+        textureAllocations: allocations, discardedSets: releasedSets, internalReadbacks: 0,
+      },
+    };
+  } finally {
+    GPUDevice.prototype.createTexture = create;
+  }
+}
+
 async function recordWaitable(probe, refreshHz, latency, warm, samples) {
   const canvas = document.createElement("canvas");
   canvas.width = 640;
@@ -182,6 +224,9 @@ try {
     let operations = 0, warmPipelines = 0;
     const current = GPUCanvasContext.prototype.getCurrentTexture;
     const pipeline = GPUDevice.prototype.createRenderPipeline;
+    const bindPipeline = GPURenderPassEncoder.prototype.setPipeline;
+    const distinct = new Set();
+    let bindings = 0;
     GPUCanvasContext.prototype.getCurrentTexture = function () {
       if (this.canvas === canvas) operations++;
       return current.call(this);
@@ -190,10 +235,19 @@ try {
       if (operations >= 2) warmPipelines++;
       return pipeline.call(this, descriptor);
     };
+    // The only draw in this workload is the transformed present. Compare
+    // the actual pipeline object even on each version's first submission.
+    GPURenderPassEncoder.prototype.setPipeline = function (selected) {
+      bindings++;
+      distinct.add(selected);
+      return bindPipeline.call(this, selected);
+    };
     try {
       const rows = await probe.measure_resize_versions(canvas, float, samples, () => performance.now());
       if (operations !== (samples + 1) * 2 || warmPipelines)
         throw Error(`resize comparison used ${operations} canvas operations and ${warmPipelines} warm pipelines`);
+      if (bindings !== operations || distinct.size !== 1)
+        throw Error(`resize bound ${distinct.size} distinct pipelines in ${bindings} draws for ${operations} presents`);
       for (const version of [0, 1]) {
         const values = [];
         for (let i = 0; i < rows.length; i += 4)
@@ -202,22 +256,20 @@ try {
         scenarios.push({
           name: `resize-1.${6 + version}-${float ? "float" : "sdr"}`,
           timingFields: ["resizeMs", "firstPresentMs", "throughHandoffMs"],
-          ringdx: values, stats: { warmPipelines, canvasOperationsPerFrame: 1 },
+          ringdx: values, stats: {
+            warmPipelines, canvasOperationsPerFrame: 1,
+            distinctPipelinesAcrossVersions: distinct.size, pipelineBindingsPerFrame: bindings / operations,
+          },
         });
       }
     } finally {
       GPUCanvasContext.prototype.getCurrentTexture = current;
       GPUDevice.prototype.createRenderPipeline = pipeline;
+      GPURenderPassEncoder.prototype.setPipeline = bindPipeline;
     }
   }
   for (const count of [1, 64, 1024]) {
-    const rows = await probe.measure_offers(count, samples, () => performance.now());
-    scenarios.push({
-      name: `offer-${count}`,
-      timingFields: ["offerMs", "discardMs", "reclaimMs", "discardedBytes", "reloadBytes"],
-      ringdx: Array.from({ length: samples }, (_, i) => Array.from(rows.slice(5 * i, 5 * i + 5))),
-      stats: { resources: count, liveTextureBytes: 256 * count, internalReadbacks: 0 },
-    });
+    scenarios.push(await recordOffers(probe, count, samples));
   }
   for (const [width, height] of [[640, 480], [1280, 720], [1920, 1080], [3840, 2160]]) {
     for (const [kind, name] of ["full", "dirty", "dirty-and-scroll", "transformed"].entries()) {

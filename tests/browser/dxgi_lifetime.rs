@@ -111,6 +111,7 @@ impl Probe {
         count: u32,
         samples: u32,
         clock: &js_sys::Function,
+        release: &js_sys::Function,
     ) -> Result<Vec<f64>, JsValue> {
         use ringdx::{
             direct3d11::{
@@ -168,7 +169,8 @@ impl Probe {
                 ctx.copy_texture_2d(r, &consumer, t).map_err(js)?;
             }
             r.wait().await.map_err(js)?;
-            let upload = r.statistics().texture_bytes_uploaded - baseline;
+            let uploaded = r.statistics();
+            let upload = uploaded.texture_bytes_uploaded - baseline;
             let begin = now()?;
             registry
                 .offer_resources(&device, r, &batch, OfferPriority::Low)
@@ -180,6 +182,14 @@ impl Probe {
                 .discard_offered_resources(r, u64::MAX)
                 .map_err(js)?;
             let discarded = now()?;
+            let remaining = r.statistics().resident_images;
+            if uploaded.resident_images.checked_sub(remaining) != Some(count as usize) {
+                return Err(js("offer did not release exactly the backing set"));
+            }
+            // Account for released resident textures before reclaim can allocate
+            // replacements. Keep the host observation outside both timers.
+            release.call1(&JsValue::NULL, &JsValue::from_f64(freed as f64))?;
+            let reclaiming = now()?;
             let results = registry
                 .reclaim_resources(&device, r, &batch)
                 .await
@@ -197,7 +207,7 @@ impl Probe {
                 rows.extend([
                     offered - begin,
                     discarded - retired,
-                    reclaimed - discarded,
+                    reclaimed - reclaiming,
                     freed as f64,
                     upload as f64,
                 ]);

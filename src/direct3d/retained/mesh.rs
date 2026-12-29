@@ -3,7 +3,11 @@ use crate::direct3d::{Light as LightValue, Material as MaterialValue};
 use std::ops::Range;
 
 pub type Material = Object<MaterialValue>;
-pub type Light = Object<LightValue>;
+pub type Light = Object<LightData>;
+pub struct LightData {
+    value: LightValue,
+    pub(super) ambient_only: bool,
+}
 pub type Mesh = Object<MeshData>;
 pub type Face = Object<FaceData>;
 pub type Wrap = Object<Mapping>;
@@ -220,7 +224,13 @@ impl Factory {
     }
     pub fn create_light(&self, value: LightValue) -> Result<Light> {
         value.validate().map_err(|_| Error::BAD_VALUE)?;
-        self.object(Class::Light, value)
+        self.object(
+            Class::Light,
+            LightData {
+                value,
+                ambient_only: false,
+            },
+        )
     }
     pub fn create_wrap(&self, mut m: Mapping) -> Result<Wrap> {
         let n = cross(m.right, m.up);
@@ -286,11 +296,17 @@ impl Material {
 }
 impl Light {
     pub fn light(&self) -> LightValue {
-        *self.data()
+        self.data().value
     }
     pub fn set_light(&self, value: LightValue) -> Result<()> {
+        self.set_source(value, false)
+    }
+    pub(super) fn set_source(&self, value: LightValue, ambient_only: bool) -> Result<()> {
         value.validate().map_err(|_| Error::BAD_VALUE)?;
-        *self.edit() = value;
+        *self.edit() = LightData {
+            value,
+            ambient_only,
+        };
         self.touch();
         Ok(())
     }

@@ -8,6 +8,7 @@ pub use callbacks::{Destruction, Movement};
 mod drawing;
 mod frames;
 mod geometry;
+mod illumination;
 mod load;
 mod picks;
 mod progressive;
@@ -426,6 +427,9 @@ impl Process {
             Class::AnimationSet => self.animation_set(h, &lease.typed()?, slot, args),
             Class::MeshBuilder => self.builder(h, &lease.typed()?, slot, args),
             Class::Face => self.face(h, &lease.typed()?, slot, args),
+            Class::Light => illumination::light(&lease.typed()?, slot, args),
+            Class::Shadow => self.shadow(h, &lease.typed()?, slot, args),
+            Class::ClippedVisual => self.clipped(h, &lease.typed()?, slot, args),
             Class::Material => self.material(h, &lease.typed()?, slot, args),
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
             Class::ProgressiveMesh => self.progressive(h, &lease.typed()?, slot, args),
@@ -456,6 +460,20 @@ impl Process {
             (6, &[out]) => return self.give(h, out, &f.create_mesh_builder()?),
             (8, &[out]) => return self.give(h, out, &f.create_animation(None)?),
             (9, &[out]) => return self.give(h, out, &f.create_animation_set()?),
+            (11 | 12, _) => return self.new_light(h, f, a),
+            (19, &[mesh, light, x, y, z, a, b, c, out]) => {
+                let anchor = [x, y, z].map(float);
+                let eq = illumination::equation(anchor, [a, b, c].map(float))?;
+                let obj = f.create_shadow(&self.get(h, mesh)?, &self.get(h, light)?, eq)?;
+                obj.edit().local_anchor = Some(anchor);
+                if f.version() != Version::V3 {
+                    return self.publish(h, out, (&obj).into(), Class::Visual.iids()[0]);
+                }
+                return self.give(h, out, &obj);
+            }
+            (38, &[mesh, out]) => {
+                return self.give(h, out, &f.create_clipped_visual(&self.get(h, mesh)?)?);
+            }
             (13, &[power, out]) => {
                 return self.give(
                     h,

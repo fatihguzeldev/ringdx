@@ -19,10 +19,11 @@ pub enum Visual {
 }
 #[derive(Clone)]
 pub struct ShadowData {
-    mesh: Mesh,
-    light: Light,
-    plane: [f32; 4],
-    color: [f32; 4],
+    pub(super) mesh: Mesh,
+    pub(super) light: Light,
+    pub(super) plane: [f32; 4],
+    pub(super) color: [f32; 4],
+    pub(super) local_anchor: Option<Vec3>,
 }
 pub struct ClipData {
     mesh: Mesh,
@@ -45,9 +46,9 @@ pub(super) struct Node {
     override_material: bool,
     fog: Option<Fog>,
 }
-fn plane([x, y, z, d]: [f32; 4]) -> Result<[f32; 4]> {
+pub(super) fn plane([x, y, z, d]: [f32; 4]) -> Result<[f32; 4]> {
     let len = dot([x, y, z], [x, y, z]).sqrt();
-    if len == 0. || !len.is_finite() || !d.is_finite() {
+    if len == 0. || !len.is_finite() || !(d / len).is_finite() {
         return Err(Error::BAD_VALUE);
     }
     Ok([x, y, z, d].map(|v| v / len))
@@ -69,6 +70,7 @@ impl Factory {
                 light: light.clone(),
                 plane: plane(p)?,
                 color: [0., 0., 0., 0.5],
+                local_anchor: None,
             },
         )
     }
@@ -106,6 +108,7 @@ impl Shadow {
             mesh: mesh.clone(),
             light: light.clone(),
             plane: plane(p)?,
+            local_anchor: None,
             color,
         });
         self.touch();
@@ -115,11 +118,19 @@ impl Shadow {
 }
 impl ClippedVisual {
     pub fn add_plane(&self, p: [f32; 4]) -> Result<u32> {
+        self.add_plane_with(p, |_| Ok(()))
+    }
+    pub(super) fn add_plane_with(
+        &self,
+        p: [f32; 4],
+        publish: impl FnOnce(u32) -> Result<()>,
+    ) -> Result<u32> {
         if self.data().planes.len() >= 6 {
             return Err(Error::BAD_VALUE);
         }
         let id = token()?;
         let p = plane(p)?;
+        publish(id)?;
         self.edit().planes.insert(id, p);
         self.touch();
         Ok(id)
@@ -427,8 +438,14 @@ impl Frame {
                     Visual::Mesh(m) => m,
                     Visual::Progressive(p) => p.active_mesh()?,
                     Visual::Shadow(s) => {
-                        shadow = Some(s.data().clone());
-                        s.data().mesh.clone()
+                        let mut data = s.data().clone();
+                        if let Some(anchor) = data.local_anchor {
+                            let [x, y, z, _] = data.plane;
+                            data.plane[3] = -dot([x, y, z], point(anchor, world.matrix));
+                        }
+                        let mesh = data.mesh.clone();
+                        shadow = Some(data);
+                        mesh
                     }
                     Visual::Clipped(c) => {
                         planes = c.data().planes.values().copied().collect();

@@ -326,7 +326,57 @@ pub fn draw_scene(
         call!(builder, 54, &[face])?;
         assert_eq!(call!(builder, 45, &[])?, 0);
         assert_eq!(call!(old, 26, &[])?, 3);
-        call!(model, 18, &[mesh])?;
+        let one = u64::from(1f32.to_bits());
+        let light = get!(factory, 12, 3, one, one, one);
+        assert_eq!(call!(light, 26, &[])?, 0xffffffff);
+        call!(root, 12, &[light])?;
+        let list = get!(root, 21,);
+        assert_eq!(get!(list, 4, 0), light);
+        let mat = get!(face, 25,);
+        call!(mat, 18, &[one, 0, 0])?;
+        call!(mat, 17, &[128, 132, 136])?;
+        assert_eq!(
+            &h.memory[128..140],
+            [1f32, 0., 0.].map(f32::to_le_bytes).as_flattened()
+        );
+        let shadow = get!(factory, 19, mesh, light, 0, 0, one, 0, 0, one);
+        assert_eq!(get!(shadow, 14,), light);
+        assert!(call!(shadow, 17, &[0, 0, 0, 0, 0, 0, 0]).is_err());
+        call!(shadow, 16, &[128, 132, 136, 140, 144, 148])?;
+        assert_eq!(
+            &h.memory[128..152],
+            [0f32, 0., 1., 0., 0., 1.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        call!(model, 18, &[shadow])?;
+        let pick = get!(view, 28, 16, 16);
+        assert_eq!(call!(pick, 3, &[])?, 1);
+        call!(pick, 4, &[0, 160, 168, 176])?;
+        assert_eq!(&h.memory[192..196], &1f32.to_le_bytes());
+        let (visual, path) = (h.pointer(160), h.pointer(168));
+        call!(model, 40, &[shadow])?;
+        let clipped = get!(factory, 38, mesh);
+        h.memory[224..248].copy_from_slice(
+            [-2f32, 0., 0., 1., 0., 0.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        assert!(call!(clipped, 12, &[model, 224, 236, 0, 4095]).is_err());
+        call!(clipped, 14, &[248, 0, 0])?;
+        assert_eq!(&h.memory[248..252], &[0; 4]);
+        call!(clipped, 12, &[model, 224, 236, 0, 256])?;
+        let id = u32::from_le_bytes(h.memory[256..260].try_into().unwrap()) as u64;
+        call!(model, 60, &[root, one, 0, 0])?;
+        call!(clipped, 15, &[id, model, 264, 276, 0])?;
+        assert_eq!(&h.memory[264..268], &(-3f32).to_le_bytes());
+        call!(model, 60, &[root, 0, 0, 0])?;
+        call!(model, 18, &[clipped])?;
+        for o in [
+            clipped, visual, path, pick, shadow, mat, list, light, light, light,
+        ] {
+            call!(o, 2, &[])?;
+        }
         for o in [mesh, faces, face, old, builder] {
             call!(o, 2, &[])?;
         }

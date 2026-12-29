@@ -117,6 +117,10 @@ impl Process {
                 let children = f.children().iter().map(Lease::from).collect::<Vec<_>>();
                 return self.give(h, out, &factory.object(Class::FrameArray, children)?);
             }
+            (21, &[out]) => {
+                let lights = f.lights().iter().map(Lease::from).collect::<Vec<_>>();
+                return self.give(h, out, &factory.object(Class::LightArray, lights)?);
+            }
             (23 | 26, &[out]) => {
                 let node = if slot == 23 {
                     f.parent()

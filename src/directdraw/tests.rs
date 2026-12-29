@@ -731,3 +731,70 @@ fn native_source_keys_keep_cpu_sprites_aliases_and_unused_bits_on_the_exact_path
         }
     }
 }
+
+#[test]
+fn cooperative_level_separates_ownership_from_a_lost_primary_and_partial_restore() {
+    let dd = factory();
+    let first = dd
+        .create_surface(SurfaceDesc::offscreen(2, 2, Rgb565))
+        .unwrap();
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 2, Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    dd.set_display_mode(800, 600, 16, 60).unwrap();
+    assert_eq!(dd.test_cooperative_level(), Err(Error::WrongMode));
+    assert_eq!(
+        dd.query_interface(Version::V4).restore_all_surfaces(),
+        Err(Error::WrongMode)
+    );
+    assert!(!first.is_lost());
+    assert!(front.is_lost() && back.is_lost());
+    assert_eq!(back.restore(), Err(Error::ImplicitlyCreated));
+    dd.set_active(false);
+    assert_eq!(dd.test_cooperative_level(), Err(Error::NoExclusiveMode));
+    assert_eq!(front.restore(), Err(Error::NoExclusiveMode));
+    dd.set_active(true);
+    assert_eq!(dd.test_cooperative_level(), Err(Error::WrongMode));
+    dd.restore_display_mode().unwrap();
+    dd.test_cooperative_level().unwrap();
+    dd.restore_all_surfaces().unwrap();
+    assert!(!first.is_lost() && !front.is_lost() && !back.is_lost());
+}
+
+#[test]
+fn mode_deadline_records_current_vote_precedence_for_each_refresh() {
+    let low = DisplayMode::new(640, 480, 16, 60);
+    let high = DisplayMode::new(640, 480, 16, 75);
+    let next = DisplayMode::new(800, 600, 16, 60);
+    let dd = DirectDraw::with_modes(Version::V7, low, vec![low, high, next], 1 << 20).unwrap();
+    for refresh in [75, 60] {
+        for elapsed in [14999, 15000, 15001] {
+            for vote in [ModeVote::Poll, ModeVote::Failed, ModeVote::Passed] {
+                assert_eq!(
+                    dd.start_mode_test(&[(640, 480), (800, 600)], 100),
+                    Ok(ModeTestResult::NewMode(high))
+                );
+                let start = if refresh == 60 {
+                    assert_eq!(
+                        dd.evaluate_mode(ModeVote::Failed, 110),
+                        Ok(ModeTestResult::NewMode(low))
+                    );
+                    110
+                } else {
+                    100
+                };
+                // This characterizes the current profile. Native ordering of
+                // an explicit pass racing expiry remains unverified.
+                let expected = if vote == ModeVote::Poll && elapsed < 15000 {
+                    ModeTestResult::Waiting(1)
+                } else if vote == ModeVote::Passed || refresh == 60 {
+                    ModeTestResult::NewMode(next)
+                } else {
+                    ModeTestResult::NewMode(low)
+                };
+                assert_eq!(dd.evaluate_mode(vote, start + elapsed), Ok(expected));
+            }
+        }
+    }
+}

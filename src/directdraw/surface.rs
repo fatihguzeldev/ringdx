@@ -173,6 +173,17 @@ pub(super) struct Record {
     unique: Cell<u32>,
     private: RefCell<HashMap<[u8; 16], PrivateEntry>>,
 }
+impl Record {
+    pub(super) fn wrong_mode(&self) -> bool {
+        if self.desc.get().role != Role::Primary || self.storage.borrow().image.borrow().is_some() {
+            return false;
+        }
+        let expected = self.creation_mode;
+        let current = self.creator.display_mode();
+        (expected.width, expected.height, expected.bits)
+            != (current.width, current.height, current.bits)
+    }
+}
 // All duplicated surfaces follow one allocation across loss and restoration.
 struct Storage {
     blit: RefCell<Option<crate::graphics::BlitCompletion>>,
@@ -265,7 +276,7 @@ impl Surface {
         desc: SurfaceDesc,
         image: Option<Image>,
     ) -> Result<Self, Error> {
-        dd.test_cooperative_level()?;
+        dd.check_ownership()?;
         desc.validate()?;
         if desc.cube_faces.is_some() {
             if dd.version() < Version::V4 || image.is_some() {
@@ -666,15 +677,9 @@ impl Surface {
         self.restore_group()
     }
     pub(super) fn restore_group(&self) -> Result<(), Error> {
-        self.inner.creator.test_cooperative_level()?;
-        if self.is_lost() && self.descriptor().role == Role::Primary {
-            let expected = self.inner.creation_mode;
-            let current = self.inner.creator.display_mode();
-            if (expected.width, expected.height, expected.bits)
-                != (current.width, current.height, current.bits)
-            {
-                return Err(Error::WrongMode);
-            }
+        self.inner.creator.check_ownership()?;
+        if self.inner.wrong_mode() {
+            return Err(Error::WrongMode);
         }
         let mut replacements = Vec::new();
         let mut prepare = |s: &Self| -> Result<(), Error> {

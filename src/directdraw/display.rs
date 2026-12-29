@@ -180,6 +180,22 @@ impl DirectDraw {
         }
     }
     pub fn test_cooperative_level(&self) -> Result<(), Error> {
+        self.check_ownership()?;
+        if self
+            .inner
+            .surfaces
+            .borrow()
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .any(|s| s.wrong_mode())
+        {
+            return Err(Error::WrongMode);
+        }
+        Ok(())
+    }
+    // Changing or restoring the mode is precisely how a caller can recover
+    // from an incompatible primary. Only activation and ownership gate it.
+    pub(super) fn check_ownership(&self) -> Result<(), Error> {
         let owner = self.inner.adapter.exclusive_owner.get();
         match self.cooperative_level() {
             None => Err(Error::NoCooperativeLevel),
@@ -208,7 +224,7 @@ impl DirectDraw {
         bits: u32,
         refresh: u32,
     ) -> Result<(), Error> {
-        self.test_cooperative_level()?;
+        self.check_ownership()?;
         if !matches!(
             self.cooperative_level(),
             Some(CooperativeLevel::Exclusive { .. })
@@ -249,7 +265,7 @@ impl DirectDraw {
         self.inner.adapter.apply_mode(mode)
     }
     pub fn restore_display_mode(&self) -> Result<(), Error> {
-        self.test_cooperative_level()?;
+        self.check_ownership()?;
         if self.inner.adapter.exclusive_owner.get() != Some(self.id()) {
             return Err(Error::NoExclusiveMode);
         }

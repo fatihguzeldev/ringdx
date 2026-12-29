@@ -362,3 +362,141 @@ impl VolumeWorkload {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl VolumeWorkload {
+    pub async fn verify_fog_and_stage_switches(&mut self) -> Result<(), JsValue> {
+        let dd = self.target.creator();
+        let target = || {
+            dd.create_surface(dd::SurfaceDesc::render_target(3, 1, PixelFormat::Argb8888))
+                .map_err(js)
+        };
+        let fog = target()?;
+        let mut v2 = d3d::Device::new(d3d::Version::V2, fog.clone()).map_err(js)?;
+        v2.set_render_state(28, 1).map_err(js)?;
+        v2.set_render_state(34, 0xff0000ff).map_err(js)?;
+        v2.begin_scene().map_err(js)?;
+        let mut vertices = Vec::new();
+        for (x, f) in [(0f32, 0), (1., 85), (2., 255)] {
+            vertices.extend(
+                [
+                    x.to_bits(),
+                    0,
+                    0.5f32.to_bits(),
+                    1f32.to_bits(),
+                    0xffff0000,
+                    f << 24,
+                    0,
+                    0,
+                ]
+                .map(u32::to_le_bytes)
+                .concat(),
+            );
+        }
+        v2.draw_legacy(
+            &mut self.renderer,
+            d3d::Primitive::Points,
+            d3d::VertexType::Transformed,
+            &vertices,
+            3,
+            None,
+        )
+        .map_err(js)?;
+        v2.end_scene().map_err(js)?;
+        let fog = fog.render_image().map_err(js)?;
+        self.renderer.readback(&fog).await.map_err(js)?;
+        let actual = fog.try_read(|b| b.to_vec()).map_err(js)?;
+        // Red weighted by specular alpha, blue weighted by its complement.
+        if actual != [255, 0, 0, 255, 170, 0, 85, 255, 0, 0, 255, 255] {
+            return Err(js(format!("D3D2 fog {actual:?}")));
+        }
+
+        let a = target()?;
+        let b = target()?;
+        let mut d = d3d::Device::new(d3d::Version::V3, a.clone()).map_err(js)?;
+        let texture = |pixel: [u8; 4]| -> Result<_, JsValue> {
+            let t = dd
+                .create_surface(dd::SurfaceDesc {
+                    managed: true,
+                    ..dd::SurfaceDesc::texture(1, 1, PixelFormat::Argb8888)
+                })
+                .map_err(js)?;
+            t.texture_image()
+                .map_err(js)?
+                .try_write(|b| b.copy_from_slice(&pixel))
+                .map_err(js)?;
+            Ok(t)
+        };
+        let first = texture([16, 32, 64, 255])?;
+        let second = texture([8, 16, 32, 255])?;
+        d.set_texture(0, Some(&first)).map_err(js)?;
+        d.set_texture(1, Some(&second)).map_err(js)?;
+        for (stage, key, value) in [
+            (0, 1, 2),
+            (0, 2, 2),
+            (0, 12, 4),
+            (0, 15, 0xff112233),
+            (1, 2, 2),
+            (1, 3, 1),
+            (1, 4, 2),
+            (1, 5, 1),
+        ] {
+            d.set_stage_state(stage, key, value).map_err(js)?;
+        }
+        let draw = |d: &mut d3d::Device, gpu: &mut Renderer| -> Result<(), JsValue> {
+            for (x, op, u) in [(0f32, 1, 0.5f32), (1., 7, 0.5), (2., 7, -1.)] {
+                d.set_stage_state(1, 1, op).map_err(js)?;
+                if d.validate_device().map_err(js)? != 1 {
+                    return Err(js("stage pass count"));
+                }
+                let p = [
+                    x.to_bits(),
+                    0,
+                    0.5f32.to_bits(),
+                    1f32.to_bits(),
+                    0xffffffff,
+                    0,
+                    u.to_bits(),
+                    0,
+                ]
+                .map(u32::to_le_bytes)
+                .concat();
+                d.draw_primitive(gpu, d3d::Primitive::Points, d3d::FVF_TLVERTEX, &p, 1, None)
+                    .map_err(js)?;
+            }
+            Ok(())
+        };
+        d.begin_scene().map_err(js)?;
+        let before = self.renderer.statistics().readbacks;
+        draw(&mut d, &mut self.renderer)?;
+        d.evict_managed_textures(&mut self.renderer).map_err(js)?;
+        if self
+            .renderer
+            .image_resident(&first.texture_image().map_err(js)?)
+        {
+            return Err(js("managed texture survived explicit eviction"));
+        }
+        // The old target has queued writes. Change both target and source bytes.
+        d.set_render_target(b.clone()).map_err(js)?;
+        first
+            .texture_image()
+            .map_err(js)?
+            .try_write(|bytes| bytes[0] = 48)
+            .map_err(js)?;
+        draw(&mut d, &mut self.renderer)?;
+        d.end_scene().map_err(js)?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("stage switch read back target"));
+        }
+        for (surface, blue) in [(a, 16), (b, 48)] {
+            let image = surface.render_image().map_err(js)?;
+            self.renderer.readback(&image).await.map_err(js)?;
+            let actual = image.try_read(|b| b.to_vec()).map_err(js)?;
+            // Stage zero alone, ADD with implicit second UVs, then ADD after border sampling.
+            if actual != [blue, 32, 64, 255, blue + 8, 48, 96, 255, 59, 50, 49, 255] {
+                return Err(js(format!("two-stage texture switch {actual:?}")));
+            }
+        }
+        Ok(())
+    }
+}

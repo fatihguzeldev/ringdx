@@ -444,6 +444,7 @@ async function run() {
     "geometryBytesReused",
   ];
   await candidate.verify_static_order();
+  await candidate.verify_fog_and_stage_switches();
   const profiles = { heavy: heavyCases, mutation: mutationCases };
   const tests = profiles[params.get("profile")] || cases;
   for (const [name, mode, calls, edit] of tests) {
@@ -505,7 +506,10 @@ async function run() {
       submit: (p) => p.submit(),
       counterNames: counterKeys,
     };
+    const pipelines = candidate.cached_pipelines();
     const { rows, stats } = await pairedFrames(pair);
+    stats.pipelineCacheDelta = candidate.cached_pipelines() - pipelines;
+    if (stats.pipelineCacheDelta !== 0) throw Error(name + " rebuilt a warm pipeline");
     // Each single-triangle draw streams three 18-float vertices and three u32 indices.
     const reuseBytes = (calls - (mutation?.changedDraws ?? 0)) * samples * 3 * (72 + 4);
     if (

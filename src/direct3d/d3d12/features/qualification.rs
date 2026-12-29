@@ -308,10 +308,37 @@ mod tests {
         q.rasterizer_ordered_views = true;
         q.conservative_rasterization_tier = 3;
         assert_eq!(q.feature_level(), Some(0xc100));
-        q.missing_multisample_format = Some(28);
-        assert_eq!(q.feature_level(), None);
-        q.missing_multisample_format = None;
-        q.resource_binding_tier = 0;
-        assert_eq!(q.feature_level(), None);
+        macro_rules! drop_grant {
+            ($field:ident, $value:expr, $level:expr) => {
+                assert_eq!(
+                    Qualification {
+                        $field: $value,
+                        ..q
+                    }
+                    .feature_level(),
+                    $level,
+                    stringify!($field)
+                );
+            };
+        }
+        drop_grant!(dimensions, false, None);
+        drop_grant!(stages, false, None);
+        drop_grant!(queries, false, None);
+        drop_grant!(predication, false, None);
+        drop_grant!(formats, false, None);
+        drop_grant!(forced_sampling, false, None);
+        drop_grant!(missing_multisample_format, Some(28), None);
+        drop_grant!(resource_heap_tier, 0, None);
+        drop_grant!(resource_binding_tier, 0, None);
+        drop_grant!(shader_model, 0x50, None);
+        drop_grant!(output_logic, false, Some(0xb000));
+        drop_grant!(uav_all_stages, false, Some(0xb000));
+        drop_grant!(shader_model, 0x51, Some(0xb100));
+        drop_grant!(resource_binding_tier, 1, Some(0xb100));
+        drop_grant!(tiled_resources_tier, 1, Some(0xb100));
+        drop_grant!(min_max_filter, false, Some(0xb100));
+        drop_grant!(additional_typed_loads, false, Some(0xb100));
+        drop_grant!(rasterizer_ordered_views, false, Some(0xc000));
+        drop_grant!(conservative_rasterization_tier, 0, Some(0xc000));
     }
 }

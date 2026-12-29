@@ -1,3 +1,4 @@
+include!("d3d12_profile.rs");
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_browser_profiles(&mut self) -> Result<Vec<u32>, JsValue> {
@@ -135,7 +136,10 @@ impl Probe {
             .create(1, factory.enum_adapter(0).map_err(js)?, renderer)
             .map_err(js)?;
         let q = device.qualification();
-        let level = q.feature_level().unwrap_or(0);
+        let level = expected_explicit_level(renderer, &device)?;
+        if device.feature_level().unwrap_or(0) != level {
+            return Err(js(format!("Explicit profile mismatch: expected {level:#x}, reported {q:?}")));
+        }
         for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
             for minimum in [0xb000, 0xb100, 0xc000, 0xc100, 0xc200] {
                 let mut host = FeatureLevelGuest {
@@ -171,6 +175,26 @@ impl Probe {
                         process.bind_d3d12_device(&mut host, renderer, 0, 24).map_err(js)?;
                     }
                     let native = host.pointer(24).map_err(js)?;
+                    if level != 0 {
+                        host.memory[704..720].copy_from_slice(&Interface::Device12_16.iid());
+                        process.invoke(&mut host, renderer, native, 0, &[704, 720]).await.map_err(js)?;
+                        let newer = host.pointer(720).map_err(js)?;
+                        for version in [618, 620] {
+                            host.words(736, &[0xcccccccc; 4]);
+                            process.invoke(&mut host, renderer, newer, 103, &[53, 736, 16, version]).await.map_err(js)?;
+                            if host.memory[736..752] != *bytemuck::cast_slice::<u32,u8>(&[0,10,0,0]) {
+                                return Err(js(format!("ExecuteIndirect tier mismatch for SDK {version} ({width:?})")));
+                            }
+                        }
+                        host.memory[768..784].copy_from_slice(&Interface::CommandSignature12.iid());
+                        for (stride, count, tag) in [(16,1,0),(32,1,0),(32,2,3)] {
+                            host.words(800,&[stride,count,832,0,0,0]);
+                            host.words(832,&[tag,0,0,0,0,0,0,0]);
+                            process.invoke(&mut host, renderer, native,41,&[800,0,768,864]).await.map_err(js)?;
+                            let signature = host.pointer(864).map_err(js)?;
+                            process.invoke(&mut host, renderer, signature,2,&[]).await.map_err(js)?;
+                        }
+                    }
                     let p = host.pointer_bytes();
                     host.words(256, &[5]);
                     host.words(256 + p, &[320, 0]);
@@ -255,6 +279,7 @@ impl Probe {
             ("uavAllStages", q.uav_all_stages),
             ("additionalTypedLoads", q.additional_typed_loads),
             ("minMaxFilter", q.min_max_filter),
+            ("samplePositions", renderer.supports_color_sample_positions()),
             ("orderedViews", q.rasterizer_ordered_views),
         ] {
             js_sys::Reflect::set(&report, &key.into(), &ok.into())?;

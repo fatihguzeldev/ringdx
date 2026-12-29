@@ -2,7 +2,11 @@
 impl Probe {
     /// A headless D3D9 present after one D3D12 point-sized quad. Read only
     /// the presented pixels, after all transfer and serial assertions.
-    pub async fn verify_d3d9on12(&mut self, clock: &js_sys::Function) -> Result<Vec<f64>, JsValue> {
+    pub async fn verify_d3d9on12(
+        &mut self,
+        clock: &js_sys::Function,
+        phase: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
         use ringdx::{
             direct3d::{
                 d3d12::{Devices, HeapType, QueueType, ResourceState as S, Transition},
@@ -58,7 +62,7 @@ impl Probe {
                 }],
             )
             .map_err(js)?;
-        verify_returned_geometry(renderer, &factory).await?;
+        verify_returned_geometry(renderer, &factory, phase).await?;
         let mut samples = Vec::new();
         for size in [64, 2048] {
             let mut device = factory
@@ -191,6 +195,7 @@ impl Probe {
 async fn verify_returned_geometry(
     renderer: &mut Renderer,
     factory: &d3d::programmed::Factory,
+    phase: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use d3d::{
         d3d12::{HeapType, QueueType, ResourceState as S, Transition},
@@ -245,6 +250,7 @@ async fn verify_returned_geometry(
                     lock.unlock().map_err(js)?;
                     continue;
                 }
+                phase.call1(&JsValue::NULL, &"handoff".into())?;
                 // Force stale CPU snapshots to differ from the result.
                 let mut lock = buffer.lock(0, 0, LockFlags(0)).map_err(js)?;
                 lock.bytes_mut().map_err(js)?.fill(0);
@@ -278,6 +284,10 @@ async fn verify_returned_geometry(
                 done.wait(1).map_err(js)?.wait().await.map_err(js)?;
                 device.prepare_9on12(renderer).map_err(js)?;
             }
+            phase.call1(
+                &JsValue::NULL,
+                &JsValue::from_str(if producer { "returned" } else { "cpu" }),
+            )?;
             device
                 .clear(renderer, &[], Some([0., 0., 1., 1.]), None, None)
                 .map_err(js)?;
@@ -300,7 +310,9 @@ async fn verify_returned_geometry(
             if renderer.statistics().readbacks != reads {
                 return Err(js("D3D9On12 geometry downloaded during draw"));
             }
+            phase.call1(&JsValue::NULL, &"pixels".into())?;
             renderer.synchronize_image(back.image()).await.map_err(js)?;
+            phase.call1(&JsValue::NULL, &JsValue::NULL)?;
             let actual = back.image().try_read(|p| p.to_vec()).map_err(js)?;
             if !actual.chunks_exact(4).all(|p| p == color.to_le_bytes())
                 || producer && actual != expected
@@ -312,7 +324,9 @@ async fn verify_returned_geometry(
             expected = actual;
         }
         // Readback is permitted only now, on explicit application demand.
+        phase.call1(&JsValue::NULL, &"lock".into())?;
         vb.synchronize_9on12(renderer).await.map_err(js)?;
+        phase.call1(&JsValue::NULL, &JsValue::NULL)?;
         if vb.snapshot().map_err(js)?.as_ref() != vertices {
             return Err(js("D3D9On12 explicit geometry readback"));
         }

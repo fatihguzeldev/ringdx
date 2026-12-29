@@ -3,6 +3,7 @@
 async fn verify_indirect_inputs(
     renderer: &mut Renderer,
     device: &d3d12::Device,
+    phase: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d::d3d12::IndirectInput::{Index, Vertex},
@@ -143,15 +144,18 @@ async fn verify_indirect_inputs(
                 Transition::Full,
             );
             list.close().map_err(js)?;
+            phase.call1(&JsValue::NULL, &"indirect".into())?;
             let before = renderer.statistics().readbacks;
             queue
                 .execute_command_lists(&[&list, &draw])
                 .map_err(stage("input submission"))?;
             device.submit(renderer).map_err(stage("input execution"))?;
+            phase.call1(&JsValue::NULL, &"pixels".into())?;
             let pixels = output
                 .read_pixels(renderer)
                 .await
                 .map_err(stage("input output"))?;
+            phase.call1(&JsValue::NULL, &JsValue::NULL)?;
             if renderer.statistics().readbacks != before + 1 {
                 return Err(js("hidden indirect input read"));
             }

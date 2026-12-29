@@ -193,8 +193,8 @@ mod browser {
     }
     #[wasm_bindgen]
     impl Probe {
-        pub async fn verify_d3d12(&mut self) -> Result<(), JsValue> {
-            d3d12::run(&mut self.renderer).await
+        pub async fn verify_d3d12(&mut self, phase: &js_sys::Function) -> Result<(), JsValue> {
+            d3d12::run(&mut self.renderer, phase).await
         }
 
         pub fn modern_d3d11_limits(&self) -> Vec<u32> {

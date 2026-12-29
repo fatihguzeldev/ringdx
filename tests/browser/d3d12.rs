@@ -33,7 +33,7 @@ fn stage<E: std::fmt::Debug>(name: &'static str) -> impl FnOnce(E) -> JsValue {
     move |error| JsValue::from_str(&format!("D3D12 {name} failed with {error:?}"))
 }
 
-pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
+pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<(), JsValue> {
     let adapter = Factory::new(vec![AdapterDesc::new(17)])
         .map_err(js)?
         .enum_adapter(0)
@@ -41,7 +41,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
-    verify_indirect_inputs(renderer, &device).await?;
+    verify_indirect_inputs(renderer, &device, phase).await?;
     nonuniform(renderer, &device)
         .await
         .map_err(stage("nonuniform"))?;
@@ -104,7 +104,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         )));
     }
     let before = renderer.statistics().readbacks;
-    let width = device.texture_limit().min(16_384);
+    let width = if device.feature_level().is_some() { 16_384 } else { device.texture_limit().min(16_384) };
     let sampled = sample_edge(renderer, &device, width, false)
         .await
         .map_err(stage("wide texture"))?;

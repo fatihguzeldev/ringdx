@@ -1,0 +1,94 @@
+// Observe the browser boundary independently of the renderer's own statistics.
+// A completion notification alone is not a data-dependent continuation.
+export function observeGpu() {
+  const records = [];
+  const proto = GPUBuffer.prototype, queue = GPUQueue.prototype;
+  const { mapAsync, getMappedRange } = proto;
+  const { onSubmittedWorkDone, submit } = queue;
+  let active;
+  const completed = new WeakSet();
+  function phase(name) {
+    if (!name) {
+      active = undefined;
+      return;
+    }
+    active = { name, mapReads: 0, readBytes: 0, ranges: 0, completions: 0, submissions: 0, continuations: 0 };
+    records.push(active);
+    return active;
+  }
+  proto.mapAsync = function (mode, offset = 0, size = this.size - offset) {
+    if (active && (mode & GPUMapMode.READ)) {
+      active.mapReads++;
+      active.readBytes += size;
+    }
+    return mapAsync.apply(this, arguments);
+  };
+  proto.getMappedRange = function () {
+    if (active && (this.usage & GPUBufferUsage.MAP_READ)) active.ranges++;
+    return getMappedRange.apply(this, arguments);
+  };
+  queue.onSubmittedWorkDone = function () {
+    const observed = active;
+    const done = onSubmittedWorkDone.call(this);
+    if (observed) {
+      observed.completions++;
+      done.then(() => completed.add(observed), () => {});
+    }
+    return done;
+  };
+  queue.submit = function () {
+    if (active) {
+      if (active.ranges || completed.has(active)) active.continuations++;
+      active.submissions++;
+    }
+    return submit.apply(this, arguments);
+  };
+  const clean = r => !r.mapReads && !r.ranges && !r.continuations;
+  return {
+    phase,
+    async controls(device) {
+      const counter = device.createBuffer({size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+      try {
+        device.queue.writeBuffer(counter, 0, new Uint32Array([7]));
+        const read = phase("control-count");
+        await counter.mapAsync(GPUMapMode.READ);
+        const value = new Uint32Array(counter.getMappedRange())[0];
+        counter.unmap();
+        if (value !== 7 || clean(read) || read.readBytes !== 4 || read.continuations) {
+          throw Error("GPU counter control was not isolated");
+        }
+        const progress = phase("control-host");
+        await device.queue.onSubmittedWorkDone();
+        // A host decision based on progress but without any mapped words.
+        if (progress.completions) {
+          device.queue.submit([]);
+        }
+        if (clean(progress) || progress.mapReads || progress.submissions !== 1) {
+          throw Error("Host continuation control was not isolated");
+        }
+      } finally {
+        phase(null);
+        counter.destroy();
+      }
+    },
+    finish() {
+      for (const [name, count] of [["indirect", 8], ["returned", 2], ["cpu", 2], ["handoff", 4]]) {
+        const rows = records.filter(r => r.name === name);
+        if (rows.length !== count || rows.some(r => !clean(r))) {
+          throw Error("Unexpected GPU observation " + JSON.stringify({name, rows}));
+        }
+      }
+      for (const [name, count] of [["pixels", 12], ["lock", 2]]) {
+        const rows = records.filter(r => r.name === name);
+        if (rows.length !== count || rows.some(r => r.mapReads !== 1 || !r.readBytes)) {
+          throw Error("Missing explicit observation " + JSON.stringify({name, rows}));
+        }
+      }
+      return records;
+    },
+    restore() {
+      Object.assign(proto, { mapAsync, getMappedRange });
+      Object.assign(queue, { onSubmittedWorkDone, submit });
+    },
+  };
+}

@@ -1,3 +1,4 @@
+import { observeGpu } from "./gpu_observer.mjs";
 import { verifySharedQueues } from "./fences.mjs";
 import init, { setup } from "./generated/browser_fixture.js";
 import { verifyD3d10DrawAuto } from "./d3d10_draw_auto.mjs";
@@ -38,9 +39,11 @@ async function run() {
 
   const requestDevice = GPUAdapter.prototype.requestDevice;
   const limits = {};
-  let features, selectedAdapter;
+  let features, selectedAdapter, granted, requested;
   GPUAdapter.prototype.requestDevice = async function (...args) {
     const device = await requestDevice.apply(this, args);
+    granted = device;
+    requested = {features: Array.from(args[0]?.requiredFeatures ?? []), limits: {...args[0]?.requiredLimits}};
     const { vendor, architecture, device: adapterDevice, description } = this.info;
     selectedAdapter = { vendor, architecture, device: adapterDevice, description };
     features = Array.from(device.features);
@@ -59,7 +62,9 @@ async function run() {
     GPUAdapter.prototype.requestDevice = requestDevice;
   }
 
+  const observer = observeGpu();
   try {
+    await check("GPU observation controls", () => observer.controls(granted));
     const raw = await check("D3D profile admission and guest identity", () => candidate.verify_browser_profiles());
     const profiles = {};
     for (let i = 0; i < raw.length; i += 5) {
@@ -69,12 +74,12 @@ async function run() {
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
     const d3d12 = await check("D3D12 guest feature levels", () => candidate.verify_d3d12_profile());
-    await check("D3D12 indirect execution", () => candidate.verify_d3d12());
+    await check("D3D12 indirect execution", () => candidate.verify_d3d12(observer.phase));
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
     await check("Direct2D clipped effects and cache invalidation", () => candidate.verify_effects());
     const d3d9on12Samples = await check("D3D9On12 surface handoff", async () => {
-      const raw = await candidate.verify_d3d9on12(() => performance.now());
+      const raw = await candidate.verify_d3d9on12(() => performance.now(), observer.phase);
       const samples = [];
       for (let i = 0; i < raw.length; i += 6) {
         const [size, checkoutUsP95, returnUsP95, fenceWaitMs, frameMs, textureUploadBytes] = raw.slice(i, i + 6);
@@ -82,6 +87,7 @@ async function run() {
       }
       return samples;
     });
+    const observations = await check("GPU read and continuation budgets", () => observer.finish());
     const on12Samples = await check("D3D11On12 wrapped resources", () =>
       [1000, 10000].map(iterations => {
         const [totalMs, p95Us, firstOverlayMs, warmOverlayMs] =
@@ -89,7 +95,10 @@ async function run() {
         return { iterations, totalMs, p95Us, firstOverlayMs, warmOverlayMs };
       }));
     for (const [level, revision1] of [[0xa000, false], [0xa100, true]]) {
-      if (!profiles[level].supported) continue;
+      if (!profiles[level].supported) {
+        checks.push({ name: `D3D10.${Number(revision1)} guest ABI`, status: "unavailable" });
+        continue;
+      }
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 4;
       await check(`D3D10.${Number(revision1)} guest ABI`, () => candidate.verify_d3d10_guest_profile(canvas, revision1));
@@ -128,13 +137,24 @@ async function run() {
     if (profiles[level].tiledTier >= 3) {
       await check("Tiled volume UAV aliases", () => candidate.verify_tiled_texture_uav_aliases());
     }
+    for (const [name, available] of [
+      ["D3D11.0 guest execution", profiles[0xb000].supported],
+      ["D3D11.1 guest execution", profiles[0xb100].supported],
+      ["D3D11.3 default texture Map", profiles[level].defaultTextureMap],
+      ["Tiled attachments and sampling", profiles[level].tiledTier >= 2],
+      ["Tiled volume UAV aliases", profiles[level].tiledTier >= 3],
+      ["D3D12 ordered views", d3d12.orderedViews],
+      ["D3D12 sample positions", d3d12.samplePositions],
+      ["D3D12 16384 texture", d3d12.textureWidth >= 16384],
+    ]) if (!available) checks.push({name, status: "unavailable"});
     if (errors.length) throw Error("WebGPU or JavaScript reported errors");
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
+      requested, observations, features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
+    observer.restore();
     candidate.free();
   }
 }

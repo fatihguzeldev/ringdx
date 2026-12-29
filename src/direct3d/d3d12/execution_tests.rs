@@ -19,6 +19,7 @@ struct Gpu {
     clears: Vec<[f32; 4]>,
     resolves: usize,
     fail_after: Option<usize>,
+    fail_dispatch: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
     shader_inputs: Vec<[usize; 3]>,
     draws: Vec<(bool, i32, u32, u32)>,
@@ -118,6 +119,9 @@ impl Renderer for Gpu {
         &mut self,
         dispatch: &crate::graphics::modern::Dispatch<'_>,
     ) -> std::result::Result<(), RenderError> {
+        if self.fail_dispatch == Some(self.dispatches.len()) {
+            return Err(RenderError::OutOfMemory);
+        }
         self.shader_inputs.push([
             dispatch.shader_resources.iter().flatten().count(),
             dispatch.textures.iter().flatten().count(),
@@ -1537,4 +1541,60 @@ fn counted_storage_roots_retain_one_gpu_projection_until_completion_and_refresh_
     assert!(gpu.copies.iter().all(|copy| copy.0 != old && copy.2 != old));
     assert!(gpu.copies.iter().any(|copy| copy.2 == next.memory().id()));
     assert!(args.memory().cpu_contents().is_none());
+}
+
+#[test]
+fn volatile_alias_replay_retires_the_previous_generation_before_last_consumer_loss() {
+    let (mut gpu, device, allocator) = setup();
+    let heap = device.create_buffer_heap(HeapType::Default, 65536).unwrap();
+    let view = || {
+        device
+            .create_placed_buffer(&heap, 0, 64, S::COMMON)
+            .unwrap()
+    };
+    let a = view();
+    let b = view();
+    assert_eq!(a.memory().id(), b.memory().id());
+    let pipeline = device
+        .create_compute_pipeline(&dxbc::compute_fill_shader())
+        .unwrap();
+    let table = pipeline.create_table().unwrap();
+    table.write_uav(0, Some((&a, 0..16))).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.dispatch([1, 1, 1]);
+    list.uav_barrier(None);
+    list.close().unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    let mut switch = device.create_command_list(0, &allocator).unwrap();
+    switch.aliasing_barrier(&a, &b);
+    switch.close().unwrap();
+    table.write_uav(0, Some((&b, 16..32))).unwrap();
+    queue.execute_command_lists(&[&switch, &list]).unwrap();
+    table.write_uav(0, None).unwrap();
+    device.submit(&mut gpu).unwrap();
+    let id = a.memory().id();
+    assert_eq!(gpu.dispatches, [(id, 0, 16), (id, 16, 16)]);
+    drop(switch);
+    drop(a);
+    table.write_uav(0, Some((&b, 32..48))).unwrap();
+    let completion = device.create_fence(0, 0).unwrap();
+    // Fail after the first dispatch of the final group. The completion
+    // behind this group must not be observed as a successful submission.
+    queue.execute_command_lists(&[&list, &list]).unwrap();
+    queue.signal(&completion, 5).unwrap();
+    table.write_uav(0, None).unwrap();
+    drop(b);
+    drop(heap);
+    gpu.fail_dispatch = Some(3);
+    assert_eq!(device.submit(&mut gpu), Err(Error::DEVICE_REMOVED));
+    assert_eq!(gpu.dispatches, [(id, 0, 16), (id, 16, 16), (id, 32, 16)]);
+    assert_eq!(completion.completed_value(), u64::MAX);
+    assert_eq!(
+        queue.execute_command_lists(&[&list]),
+        Err(Error::DEVICE_REMOVED)
+    );
 }

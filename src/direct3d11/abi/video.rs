@@ -172,9 +172,22 @@ impl Process {
                     }
                     11 => return Ok(0),
                     12 | 15 => return Err(Error::INVALID_ARGUMENT),
-                    13 | 14 => {
+                    13 => {
                         memory::read::<16>(h, a[0])?;
-                        return memory::bytes(h, a[if slot == 13 { 2 } else { 1 }], &[0; 4]);
+                        return memory::bytes(h, a[2], &[0; 4]);
+                    }
+                    14 => {
+                        memory::read::<28>(h, a[0])?;
+                        return memory::bytes(h, a[1], &[0; 4]);
+                    }
+                    21 => {
+                        memory::read::<16>(h, a[0])?;
+                        memory::read::<8>(h, a[3])?;
+                        if a[5] != 0 {
+                            memory::read::<16>(h, a[5])?;
+                        }
+                        // D3D11_VIDEO_DECODER_CAPS_UNSUPPORTED
+                        return memory::bytes(h, a[6], &0x10u32.to_le_bytes());
                     }
                     _ => return Err(Error::UNSUPPORTED),
                 };

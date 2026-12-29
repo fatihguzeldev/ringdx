@@ -457,3 +457,109 @@ fn on12_video_uses_one_intermediate_and_rotates_indexed_present_targets() {
         ready(chain.present(&mut window, 0, 0)).unwrap();
     }
 }
+
+// A complete VP8 access unit is not a DXVA picture with explicit DPB
+// entries, segmentation, entropy tables, and slices.
+const VP8: [u8; 16] = [
+    0xea, 0x99, 0xb8, 0x90, 0x62, 0x3a, 0x05, 0x47, 0x88, 0xb3, 0x8d, 0xf0, 0x4b, 0x27, 0x44, 0xe7,
+];
+
+#[test]
+fn webcodecs_does_not_admit_explicit_decoder_or_encoder_controls() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let w = memory::pointer_bytes(&h);
+        let mut renderer = VideoBackend::default();
+        let f = factory();
+        let device = Device::new(f.enum_adapter(0).unwrap(), &renderer);
+        let mut p = Process::new(f);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($obj:expr,$slot:expr,$args:expr) => {
+                ready(p.invoke(&mut h, &mut renderer, $obj, $slot, $args))
+            };
+        }
+        p.output(&mut h, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let iid = h.store(32, &Interface::VideoDevice2.iid());
+        call!(d, 0, &[iid, out]).unwrap();
+        let v = memory::pointer(&h, out).unwrap();
+        let profile = h.store(160, &VP8);
+        h.store(176, [32u32, 32, 103].map(u32::to_le_bytes).as_flattened());
+        let rate = h.store(192, [30u32, 1].map(u32::to_le_bytes).as_flattened());
+        assert_eq!(call!(v, 11, &[]), Ok(0));
+        assert_eq!(call!(v, 12, &[0, out]), Err(Error::INVALID_ARGUMENT));
+        call!(v, 13, &[profile, 103, out]).unwrap();
+        assert_eq!(memory::at_u32(&h.memory, 64), 0);
+        h.store(64, &[0xff; 4]);
+        call!(v, 14, &[profile, out]).unwrap();
+        assert_eq!(memory::at_u32(&h.memory, 64), 0);
+        for crypto in [0, profile] {
+            call!(v, 21, &[profile, 32, 32, rate, 250_000, crypto, out]).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 64), 0x10);
+        }
+        p.bind_d3d12_device(&mut h, &renderer, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let iid = h.store(32, &Interface::VideoDevice12.iid());
+        call!(d, 0, &[iid, out]).unwrap();
+        let v = memory::pointer(&h, out).unwrap();
+        for (feature, bytes, offset) in [
+            (0, 64, 52),
+            (3, 88, 64),
+            (10, 8, 4),
+            (11, 32, 28),
+            (18, 44, 32),
+            (20, 32, 8),
+            (28, 32, 28),
+            (29, 8, 4),
+            (30, 8, 4),
+            (33, 12, 8),
+            (35, 12, 8),
+            (38, 16, 12),
+        ] {
+            let mut data = vec![0; bytes];
+            if matches!(feature, 0 | 3 | 11 | 18 | 28) {
+                data[4..20].copy_from_slice(&VP8);
+            }
+            if feature == 0 {
+                data[28..52].copy_from_slice(
+                    [32u32, 32, 103, 30, 1, 250_000]
+                        .map(u32::to_le_bytes)
+                        .as_flattened(),
+                );
+            }
+            if matches!(feature, 33 | 35 | 38) {
+                data[4] = 2; // AV1
+            }
+            if feature == 38 {
+                data[8] = 3;
+            } // VBR
+            data[offset..].fill(0xa5);
+            let ptr = h.store(128, &data);
+            assert_eq!(
+                call!(v, 3, &[feature, ptr, bytes as u64 - 1]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(&h.memory[128..128 + bytes], data.as_slice());
+            call!(v, 3, &[feature, ptr, bytes as u64]).unwrap();
+            data[offset..].fill(0);
+            assert_eq!(
+                &h.memory[128..128 + bytes],
+                data.as_slice(),
+                "feature {feature}"
+            );
+        }
+        for (feature, count) in [(1, 4), (2, 28)] {
+            let size = count + 4 + w;
+            let ptr = h.store(128, &vec![0; size]);
+            call!(v, 3, &[feature, ptr, size as u64]).unwrap();
+            h.store(128 + count, &1u32.to_le_bytes());
+            assert_eq!(
+                call!(v, 3, &[feature, ptr, size as u64]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+        assert!(renderer.0.is_empty());
+    }
+}

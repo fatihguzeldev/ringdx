@@ -19,11 +19,23 @@ fn rate(i: &[u32], o: &[u32]) -> bool {
         && u64::from(i[0]) * u64::from(o[1]) == u64::from(i[1]) * u64::from(o[0])
 }
 fn feature(host: &mut impl Host, limit: u32, kind: u32, address: u64, size: u32) -> Result<u64> {
-    let expected = match kind {
-        5 => 608,
-        6 | 10 => 8,
-        7 => 44,
-        19 => 16,
+    // CheckFeatureSupport uses the guest's ABI, including the output
+    // list pointers. Only the documented output fields may be cleared.
+    let pointer = memory::pointer_bytes(host) as u32;
+    let (expected, output) = match kind {
+        0 => (64, 52),           // decode support, configuration flags and tier
+        1 => (8 + pointer, 8),   // profiles
+        2 => (32 + pointer, 32), // output formats
+        3 => (88, 64),           // decode conversion and scale range
+        5 => (608, 56),
+        6 | 10 | 29 | 30 => (8, 4),
+        7 => (44, 36),
+        11 | 28 => (32, 28), // format count, protected decode
+        18 => (44, 32),      // histogram components, bins and precision
+        19 => (16, 4),
+        20 => (32, 8),      // motion estimation
+        33 | 35 => (12, 8), // encoder codec, resolution ratio count
+        38 => (16, 12),     // encoder rate control
         _ => return Err(Error::UNSUPPORTED),
     };
     if size != expected {
@@ -33,10 +45,24 @@ fn feature(host: &mut impl Host, limit: u32, kind: u32, address: u64, size: u32)
     if memory::at_u32(&data, 0) != 0 {
         return Err(Error::INVALID_ARGUMENT);
     }
+    if matches!(kind, 1 | 2) {
+        // The corresponding count is zero. Never follow an output
+        // pointer for an empty list, or overwrite the caller's pointer.
+        return if memory::at_u32(&data, output - 4) == 0 {
+            Ok(0)
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        };
+    }
+    if matches!(kind, 33 | 35 | 38) && memory::at_u32(&data, 4) > 2
+        || kind == 38 && memory::at_u32(&data, 8) > 4
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    data[output..].fill(0);
     match kind {
         5 => {
             let f = words::<14>(&data);
-            data[56..].fill(0);
             if (1..=limit).contains(&f[1])
                 && (1..=limit).contains(&f[2])
                 && rgb(f[3], f[4])
@@ -54,16 +80,17 @@ fn feature(host: &mut impl Host, limit: u32, kind: u32, address: u64, size: u32)
                 );
             }
         }
-        6 | 10 => data[4..].copy_from_slice(&u32::from(kind == 6).to_le_bytes()),
+        6 => data[4..].copy_from_slice(&1u32.to_le_bytes()),
         7 => {
             let f = words::<9>(&data);
             if f[1] > 1 || f[2] | f[8] != 0 || f[3] & !0x20 != 0 || !rate(&f[4..6], &f[6..8]) {
                 return Err(Error::UNSUPPORTED);
             }
-            data[36..].fill(0);
         }
         19 => data[4..].copy_from_slice([0u32, 1, 0].map(u32::to_le_bytes).as_flattened()),
-        _ => unreachable!(),
+        // The whole-unit worker cannot grant DXVA references, encoder
+        // picture control, motion estimation or protected resources.
+        _ => {}
     }
     memory::bytes(host, address, &data)
 }

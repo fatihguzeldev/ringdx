@@ -509,13 +509,21 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
         let mut parked =
             std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
         assert!(parked.as_mut().poll(&mut context).is_pending());
-        // Move the session to a fresh host slot, keeping its logical caller.
-        // Allocate before releasing the old memory to force a different base.
-        let mut worker = Box::new(host);
-        let mut memory = vec![0; 4096];
-        memory[..worker.memory.len()].copy_from_slice(&worker.memory);
-        worker.memory = memory;
-        let mut host = *worker;
+        // The logical guest stays parked. Hand its backing to a different
+        // worker and force growth there while the old allocation is live.
+        let caller = std::thread::current().id();
+        let memory = std::mem::take(&mut host.memory);
+        host.memory = std::thread::spawn(move || {
+            assert_ne!(std::thread::current().id(), caller);
+            let mut grown = vec![0; 4096];
+            grown[..memory.len()].copy_from_slice(&memory);
+            assert_ne!(grown.as_ptr(), memory.as_ptr());
+            grown[1024..1028].copy_from_slice(b"grow");
+            grown
+        })
+        .join()
+        .unwrap();
+        assert!(parked.as_mut().poll(&mut context).is_pending());
         ready(process.invoke(&mut host, &mut backend, duplication, 7, &[description])).unwrap();
         assert_eq!(
             u32::from_le_bytes(host.memory[128..132].try_into().unwrap()),
@@ -534,6 +542,7 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
             panic!("capture event did not resume the guest")
         };
         let completed = reply.finish(&mut process, &mut host).unwrap();
+        assert_eq!(&host.memory[1024..1028], b"grow");
         assert_eq!(completed.value, ReturnValue::HResult(0));
         assert_eq!(
             completed.x86_stack_argument_bytes,

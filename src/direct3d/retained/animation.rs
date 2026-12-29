@@ -158,6 +158,25 @@ impl Factory {
     }
 }
 impl Animation {
+    pub fn options(&self) -> u32 {
+        self.data().options
+    }
+    pub fn delete_time(&self, time: f32) -> Result<()> {
+        let bits = time_bits(time)?;
+        let mut d = self.edit();
+        let mut found = false;
+        for i in 0..d.tracks.len() {
+            if let Some(key) = d.tracks[i].remove(&bits) {
+                d.ids.remove(&key.id);
+                found = true;
+            }
+        }
+        if !found {
+            return Err(Error::NO_SUCH_KEY);
+        }
+        self.touch();
+        Ok(())
+    }
     pub fn frame(&self) -> Option<Frame> {
         self.data().frame.clone()
     }

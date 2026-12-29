@@ -122,3 +122,98 @@ fn guest_x_sources_render_two_storage_generations_through_immediate2() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn animated_guest_keeps_client_cookie_and_callback_order_through_reentry() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let p = abi::Process::default();
+        let mut r = Recorder::default();
+        macro_rules! call {
+            ($this:expr,$slot:expr,$args:expr) => {
+                p.invoke(&mut h, &mut r, $this, $slot, $args)
+            };
+        }
+        macro_rules! get {($this:expr,$slot:expr,$($args:expr),*)=>{{
+            call!($this,$slot,&[$($args,)*64])?;
+            h.pointer(64)
+        }}}
+        p.direct3drm_create(&mut h, 64)?;
+        let old = h.pointer(64);
+        h.memory[80..96].copy_from_slice(&[
+            0x83, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b,
+            0xc3,
+        ]);
+        let factory = get!(old, 0, 80);
+        let root = get!(factory, 4, 0);
+        let frame = get!(factory, 4, root);
+        let anim = get!(factory, 8,);
+        let set = get!(factory, 9,);
+        h.memory[80..96].copy_from_slice(&[
+            0x7c, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b,
+            0xc3,
+        ]);
+        let object = get!(frame, 0, 80);
+        call!(factory, 36, &[80, 96])?;
+        let client = u32::from_le_bytes(h.memory[96..100].try_into().unwrap()) as u64;
+        let cookie = match width {
+            PointerWidth::Bits32 => 0xcafe0001,
+            PointerWidth::Bits64 => 0xfedcba98cafe0001,
+        };
+        call!(object, 9, &[client, cookie, 0])?;
+        call!(object, 6, &[client, 112])?;
+        assert_eq!(h.pointer(112), cookie);
+        call!(factory, 37, &[client])?;
+        assert_eq!(
+            call!(object, 6, &[client, 112]),
+            Err(Error::CLIENT_NOT_REGISTERED)
+        );
+        assert_eq!(h.pointer(112), cookie);
+        let one = 1f32.to_bits() as u64;
+        let two = 2f32.to_bits() as u64;
+        call!(anim, 16, &[frame])?;
+        call!(set, 11, &[anim])?;
+        for (time, x) in [(0, 0), (two, one), (two, two)] {
+            call!(anim, 13, &[time, x, 0, 0])?;
+        }
+        call!(anim, 23, &[0, two, 128, 0])?;
+        assert_eq!(h.memory[128], 2);
+        call!(anim, 23, &[0, two, 128, 144])?;
+        assert_eq!(h.memory[180], 3);
+        assert_eq!(&h.memory[192..196], &2f32.to_le_bytes());
+        let moves = Rc::new(Cell::new(0));
+        let counter = moves.clone();
+        h.movement = Some(Rc::new(move |node, dt| {
+            assert_eq!(dt, 1.);
+            assert_eq!(node.transform([0.; 3]), [1., 0., 0.]);
+            node.parent().unwrap().remove_child(node)?;
+            node.set_app_data(123);
+            counter.set(counter.get() + 1);
+            Ok(())
+        }));
+        let gone = Rc::new(Cell::new(None));
+        let count = gone.clone();
+        h.destroyed = Some(Box::new(move |id, data| count.set(Some((id, data)))));
+        let id = h.interface(frame)?.object;
+        call!(frame, 13, &[640, 672, 1])?;
+        call!(object, 3, &[656, 688])?;
+        call!(factory, 34, &[one])?;
+        assert_eq!(moves.get(), 1);
+        assert_eq!(get!(frame, 23,), 0);
+        call!(frame, 39, &[640, 672])?;
+        call!(factory, 34, &[one])?;
+        assert_eq!(moves.get(), 1);
+        for o in [frame, object, anim, root] {
+            call!(o, 2, &[])?;
+        }
+        assert!(gone.get().is_none());
+        call!(set, 2, &[])?;
+        assert_eq!(gone.get(), Some((id, 123)));
+        for o in [factory, old] {
+            call!(o, 2, &[])?;
+        }
+        assert!(h.views.iter().all(Option::is_none));
+    }
+    Ok(())
+}

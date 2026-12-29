@@ -12,12 +12,20 @@ pub struct Guest {
     pub file: Option<Vec<u8>>,
     width: PointerWidth,
     views: Vec<Option<Interface>>,
+    #[cfg(test)]
+    movement: Option<abi::Movement>,
+    #[cfg(test)]
+    destroyed: Option<abi::Destruction>,
 }
 
 impl Guest {
     pub fn new(width: PointerWidth) -> Self {
         Self {
             memory: vec![0; 4096],
+            #[cfg(test)]
+            movement: None,
+            #[cfg(test)]
+            destroyed: None,
             width,
             views: vec![],
             surface: None,
@@ -144,6 +152,20 @@ impl Host for Guest {
             }
         }
         Ok(())
+    }
+    #[cfg(test)]
+    fn movement(&mut self, entry: u64, cookie: u64, version: Version) -> Result<abi::Movement> {
+        if entry != 640 || cookie != 672 || version != Version::V3 {
+            return Err(Error::BAD_VALUE);
+        }
+        self.movement.clone().ok_or(Error::NOT_FOUND)
+    }
+    #[cfg(test)]
+    fn destruction(&mut self, entry: u64, cookie: u64) -> Result<abi::Destruction> {
+        if entry != 656 || cookie != 688 {
+            return Err(Error::BAD_VALUE);
+        }
+        self.destroyed.take().ok_or(Error::NOT_FOUND)
     }
     fn retire(&mut self, id: ObjectId) {
         for v in &mut self.views {

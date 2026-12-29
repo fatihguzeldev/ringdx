@@ -243,6 +243,25 @@ struct Meta {
     destroy: RefCell<Vec<(u32, Destroy)>>,
 }
 impl Meta {
+    fn on_destroy(&self, f: impl FnOnce(ObjectId, u32) + 'static) -> Result<u32> {
+        let id = token()?;
+        let mut callbacks = self.destroy.borrow_mut();
+        callbacks.try_reserve(1)?;
+        callbacks.push((id, Box::new(f)));
+        Ok(id)
+    }
+    fn remove_destroy_callback(&self, id: u32) -> Result<()> {
+        let mut callbacks = self.destroy.borrow_mut();
+        let index = callbacks
+            .iter()
+            .position(|(key, _)| *key == id)
+            .ok_or(Error::NOT_FOUND)?;
+        let old = callbacks.remove(index);
+        drop(callbacks);
+        drop(old);
+        Ok(())
+    }
+
     fn touch(&self) {
         self.age.set(self.age.get().wrapping_add(1))
     }
@@ -334,22 +353,10 @@ impl<T> Object<T> {
         Ok(())
     }
     pub fn on_destroy(&self, f: impl FnOnce(ObjectId, u32) + 'static) -> Result<u32> {
-        let id = token()?;
-        let mut callbacks = self.0.meta.destroy.borrow_mut();
-        callbacks.try_reserve(1)?;
-        callbacks.push((id, Box::new(f)));
-        Ok(id)
+        self.0.meta.on_destroy(f)
     }
     pub fn remove_destroy_callback(&self, id: u32) -> Result<()> {
-        let mut callbacks = self.0.meta.destroy.borrow_mut();
-        let index = callbacks
-            .iter()
-            .position(|(key, _)| *key == id)
-            .ok_or(Error::NOT_FOUND)?;
-        let old = callbacks.remove(index);
-        drop(callbacks);
-        drop(old);
-        Ok(())
+        self.0.meta.remove_destroy_callback(id)
     }
     fn factory(&self) -> Factory {
         Factory {

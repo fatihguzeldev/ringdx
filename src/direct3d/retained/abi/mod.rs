@@ -3,6 +3,8 @@
 //! errors to HRESULTs. Scene ownership stays in the retained session.
 use super::*;
 use crate::graphics::{PointerWidth, Renderer};
+mod callbacks;
+pub use callbacks::{Destruction, Movement};
 mod drawing;
 mod frames;
 mod load;
@@ -42,6 +44,14 @@ pub enum Write<'a> {
 }
 
 pub trait Host: xfile::Files {
+    /// The host captures the originating guest thread, callback and cookie.
+    /// A bound callback may reenter after the originating invocation returns.
+    fn movement(&mut self, _entry: u64, _cookie: u64, _version: Version) -> Result<Movement> {
+        Err(NOT_IMPL)
+    }
+    fn destruction(&mut self, _entry: u64, _cookie: u64) -> Result<Destruction> {
+        Err(NOT_IMPL)
+    }
     /// Validate the DirectDraw identity and return the same logical surface.
     fn surface(&self, _driver: u64, _draw: u64, _surface: u64) -> Result<Surface> {
         Err(Error::BAD_DEVICE)
@@ -208,6 +218,7 @@ fn is_array(c: Class) -> bool {
 }
 #[derive(Default)]
 pub struct Process {
+    callbacks: RefCell<Vec<callbacks::Registration>>,
     live: RefCell<BTreeMap<ObjectId, (Lease, u32)>>,
 }
 impl Process {
@@ -346,6 +357,8 @@ impl Process {
             return self.object(h, &lease, view, slot, args);
         }
         match view.class {
+            Class::Animation => self.animation(h, &lease.typed()?, slot, args),
+            Class::AnimationSet => self.animation_set(h, &lease.typed()?, slot, args),
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
             Class::Device => self.device(h, &lease.typed()?, slot, args),
             Class::Viewport => self.viewport(h, renderer, &lease.typed()?, slot, args),
@@ -466,6 +479,18 @@ impl Process {
                     _ => return Err(NOT_IMPL),
                 };
                 return self.publish(h, out, clone, iid);
+            }
+            (false, 4, &[cb, cookie]) | (true, 3, &[cb, cookie]) => {
+                if cb == 0 {
+                    return Err(Error::BAD_VALUE);
+                }
+                let target = h.destruction(cb, cookie)?;
+                let id = m.on_destroy(target)?;
+                self.register(m, callbacks::Event::Destroy, cb, cookie, id)
+            }
+            (_, 5, &[cb, cookie]) => {
+                let id = self.unregister(m, callbacks::Event::Destroy, cb, cookie)?;
+                m.remove_destroy_callback(id)?
             }
             (false, 6, &[v]) => {
                 m.app.set(v as u32);

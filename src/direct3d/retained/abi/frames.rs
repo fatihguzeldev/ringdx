@@ -67,6 +67,24 @@ impl Process {
         match (slot, a) {
             (11, &[p]) => f.add_child(&self.get(h, p)?)?,
             (12, &[p]) => f.add_light(&self.get(h, p)?)?,
+            (13 | 69, &[cb, cookie, ..]) => {
+                let flags = a.get(2).copied().unwrap_or(0);
+                if cb == 0 || flags > 1 {
+                    return Err(Error::BAD_VALUE);
+                }
+                let version = if f.version() == Version::V3 {
+                    Version::V3
+                } else {
+                    Version::V1
+                };
+                let target = h.movement(cb, cookie, version)?;
+                let id = f.on_move(flags == 1, move |frame, dt| target(frame, dt))?;
+                self.register(&f.0.meta, callbacks::Event::Move, cb, cookie, id)
+            }
+            (40, &[cb, cookie]) => {
+                let id = self.unregister(&f.0.meta, callbacks::Event::Move, cb, cookie)?;
+                f.remove_move(id)?
+            }
             (14, &[op, p]) => {
                 let values = floats::<16>(h, p)?;
                 f.set_transform(

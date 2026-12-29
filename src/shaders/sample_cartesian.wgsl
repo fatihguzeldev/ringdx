@@ -26,11 +26,9 @@ fn read_KIND(t:texture_DIM<f32>,s:sampler,raw:VECDf,dx:VECDf,dy:VECDf,bias:f32,h
     let sign_vec=select(VECDf(1),sign(raw),mirror);
     let b=bias+bitcast<f32>(c.args.x);
     let flags=c.address.w;
-    if !any(axes==VECDu(4)) && (flags&16u)==0u {
-        if has_level {return textureSampleLevel(t,s,uv,b);}
-        let scale=exp2(clamp(b,-32.,32.));
-        return textureSampleGrad(t,s,uv,dx*sign_vec*scale,dy*sign_vec*scale);
-    }
+    let native_filter=!any(axes==VECDu(4)) && (flags&16u)==0u;
+    if native_filter && has_level {return textureSampleLevel(t,s,uv,b);}
+    NATIVE_GRADIENT
     let size=VECDf(textureDimensions(t,0));
     let sx=length(dx*size); let sy=length(dy*size);
     let major=max(sx,sy); let minor=min(sx,sy);
@@ -38,6 +36,7 @@ fn read_KIND(t:texture_DIM<f32>,s:sampler,raw:VECDf,dx:VECDf,dy:VECDf,bias:f32,h
     let anisotropy=select(max(1u,c.args.w),1u,has_level);
     let taps=u32(clamp(ceil(major/max(minor,1e-15)),1.,f32(anisotropy)));
     let lod=select(log2(max(major/f32(taps),1e-15))+b,b,has_level);
+    if native_filter && taps==1u {return textureSampleLevel(t,s,uv,lod);}
     let last=textureNumLevels(t)-1u; let first=min(c.args.y,last);
     let selected=clamp(lod,f32(first),select(f32(first),f32(last),(flags&8u)!=0u));
     let trilinear=(flags&4u)!=0u;

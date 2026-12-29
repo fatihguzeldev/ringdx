@@ -73,7 +73,15 @@ pub(super) fn declare(out: &mut String, slots: &[TextureSlot]) {
             continue;
         }
         let volume = dim == SamplerDimension::Volume;
+        // Metal backends that lower 3D gradients as gradient2d cannot compile
+        // this overload. Use the same footprint as border sampling for volumes.
+        let gradient = if volume {
+            ""
+        } else {
+            "if native_filter {let scale=exp2(clamp(b,-32.,32.));return textureSampleGrad(t,s,uv,dx*sign_vec*scale,dy*sign_vec*scale);}"
+        };
         let body=include_str!("sample_cartesian.wgsl")
+            .replace("NATIVE_GRADIENT",gradient)
             .replace("KIND",dimension(dim)).replace("DIM",if volume {"3d"} else {"2d"})
             .replace("VECD",if volume {"vec3"} else {"vec2"})
             .replace("AXES", if volume {"xyz"} else {"xy"})

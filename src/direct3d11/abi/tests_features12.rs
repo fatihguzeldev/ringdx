@@ -1,5 +1,193 @@
 use super::*;
 
+// An independent renderer contract for the two publishable profiles. The
+// only differences are the grant for logical ops and the negotiated width.
+struct ExplicitProfile {
+    width: u32,
+    logic: bool,
+}
+impl Renderer for ExplicitProfile {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn device_limits(&self) -> crate::graphics::DeviceLimits {
+        crate::graphics::DeviceLimits {
+            texture_2d: self.width,
+            texture_3d: 2048,
+            texture_array_layers: 2048,
+            buffer_bytes: 128 << 20,
+            streams: 32,
+            stride: 2048,
+            render_targets: 8,
+            multisample_four: true,
+        }
+    }
+    fn modern_texture_support(
+        &self,
+        _: crate::graphics::PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        crate::graphics::modern::TextureSupport {
+            texture_2d: true,
+            texture_cube: true,
+            shader_sample: true,
+            mip: true,
+            typed_uav_load: true,
+            typed_uav_store: true,
+            sample_count_four: true,
+            sample_count_eight: true,
+            multisample_load: true,
+            multisample_resolve: true,
+            ..Default::default()
+        }
+    }
+    fn timestamp_frequency(&self) -> Option<u64> {
+        Some(1000000)
+    }
+    fn supports_output_logic(&self) -> bool {
+        self.logic
+    }
+    fn supports_modern_draw(&self) -> bool {
+        true
+    }
+    fn supports_d3d11_compute_limits(&self) -> bool {
+        true
+    }
+    fn supports_d3d11_resource_limits(&self) -> bool {
+        true
+    }
+    fn supports_shader_buffer_views(&self) -> bool {
+        true
+    }
+    fn supports_stream_output(&self) -> bool {
+        true
+    }
+    fn supports_depth_shader_views(&self) -> bool {
+        true
+    }
+    fn supports_texture_gather(&self) -> bool {
+        true
+    }
+    fn supports_texture_comparison(&self) -> bool {
+        true
+    }
+    fn supports_occlusion_predicates(&self) -> bool {
+        true
+    }
+    fn supports_queue_completion(&self) -> bool {
+        true
+    }
+    fn supports_counted_occlusion(&self) -> bool {
+        true
+    }
+    fn supports_pipeline_statistics(&self) -> bool {
+        true
+    }
+    fn supports_forced_sampling(&self) -> bool {
+        true
+    }
+    fn supports_d3d11_1_unordered_access(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn feature_probes_follow_live_profiles_removal_and_recreation() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut renderer = ExplicitProfile {
+            width: 8192,
+            logic: true,
+        };
+        let iid = h.store(96, &Interface::Device12_8.iid());
+        let out = h.base + 64;
+        macro_rules! request {
+            ($minimum:expr,$out:expr) => {{
+                let frame = frame(&mut h, 800, &[0, $minimum, iid, $out], None);
+                ready(p.invoke_export(&mut h, &mut renderer, Export::D3D12CreateDevice, frame))
+                    .unwrap()
+                    .value
+            }};
+        }
+        for (edge, logic, level) in [
+            (8192, true, 0),
+            (16384, false, 0xb000),
+            (16384, true, 0xb100),
+        ] {
+            renderer.width = edge;
+            renderer.logic = logic;
+            for minimum in [0xb000, 0xb100, 0xc000, 0xc100, 0xc200] {
+                h.store(64, &[0; 8]);
+                let probe = request!(minimum, 0);
+                assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+                let created = request!(minimum, out);
+                let device = memory::pointer(&h, out).unwrap();
+                if minimum > level {
+                    assert_eq!(probe, ReturnValue::HResult(Error::UNSUPPORTED.0));
+                    assert_eq!(created, probe);
+                    assert_eq!(device, 0);
+                    continue;
+                }
+                assert_eq!(probe, ReturnValue::HResult(1));
+                assert_eq!(created, ReturnValue::HResult(0));
+                assert_ne!(device, 0);
+                let n = memory::pointer_bytes(&h);
+                let input = h.store(256, &5u32.to_le_bytes());
+                let levels = h.store(
+                    320,
+                    [0xc200u32, 0xb100, 0xc100, 0xb000, 0xc000]
+                        .map(u32::to_le_bytes)
+                        .as_flattened(),
+                );
+                h.store(256 + n, &levels.to_le_bytes()[..n]);
+                ready(p.invoke(
+                    &mut h,
+                    &mut renderer,
+                    device,
+                    13,
+                    &[2, input, (3 * n) as u64],
+                ))
+                .unwrap();
+                assert_eq!(memory::at_u32(&h.memory, 256 + 2 * n), level as u32);
+                // The registered generation retains its original grant.
+                renderer.logic = !logic;
+                assert_eq!(
+                    request!(0xb100, 0),
+                    ReturnValue::HResult(if logic { 1 } else { Error::UNSUPPORTED.0 })
+                );
+                renderer.logic = logic;
+                ready(p.invoke(&mut h, &mut renderer, device, 58, &[])).unwrap();
+                h.store(64, &[0; 8]);
+                for output in [0, out] {
+                    assert_eq!(
+                        request!(minimum, output),
+                        ReturnValue::HResult(Error::DEVICE_REMOVED.0)
+                    );
+                }
+                assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut renderer, device, 2, &[])),
+                    Ok(0)
+                );
+                assert_eq!(request!(minimum, 0), ReturnValue::HResult(1));
+                assert_eq!(request!(minimum, out), ReturnValue::HResult(0));
+                let replacement = memory::pointer(&h, out).unwrap();
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut renderer, replacement, 37, &[])),
+                    Ok(0)
+                );
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut renderer, replacement, 2, &[])),
+                    Ok(0)
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn agility_620_distinguishes_tier_probes_from_unavailable_driver_exchanges() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {

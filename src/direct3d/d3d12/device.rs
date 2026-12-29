@@ -108,6 +108,69 @@ impl Devices {
         self.bind(process, adapter, renderer, Some(minimum))
     }
 
+    // A capability probe must see the same accepted profile or removal
+    // generation as creation, without installing a registry entry.
+    pub(crate) fn probe_qualified(
+        &self,
+        process: u64,
+        adapter: &dxgi::Adapter,
+        renderer: &impl Renderer,
+        minimum: u32,
+    ) -> Result<()> {
+        if process == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let level = Device::qualified_feature_level(renderer);
+        let backend = renderer.device_loss();
+        adapter.check_live()?;
+        if backend
+            .as_ref()
+            .is_some_and(crate::graphics::DeviceLoss::is_lost)
+        {
+            return Err(Error::DEVICE_REMOVED);
+        }
+        let existing = self.current(process, adapter, backend.as_ref())?;
+        let level = existing.as_ref().map_or(level, Device::feature_level);
+        if level.is_some_and(|max| minimum <= max) {
+            Ok(())
+        } else {
+            Err(Error::UNSUPPORTED)
+        }
+    }
+
+    fn current(
+        &self,
+        process: u64,
+        candidate: &dxgi::Adapter,
+        backend: Option<&crate::graphics::DeviceLoss>,
+    ) -> Result<Option<Device>> {
+        let existing = {
+            let entries = self.0.borrow();
+            entries
+                .get(&(process, candidate.desc().luid))
+                .and_then(|entry| {
+                    entry
+                        .state
+                        .upgrade()
+                        .map(|state| Device(state, entry.queues.clone()))
+                })
+        };
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        existing.check_live()?;
+        existing.dxgi_device().check_backend(backend)?;
+        // Live registries own separate removal generations and budget ledgers.
+        // A fixed factory has only the process-local LUID as its adapter key.
+        let original = existing.dxgi_device().adapter();
+        if (original.parent().registry().is_some() || candidate.parent().registry().is_some())
+            && !original.same_identity(candidate)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(Some(existing))
+    }
+
     fn bind(
         &self,
         process: u64,
@@ -130,26 +193,11 @@ impl Devices {
         let caps = Capabilities::query(renderer);
         let device = dxgi::Device::new(adapter, renderer);
         device.check_live()?;
-        let mut entries = self.0.borrow_mut();
-        if let Some(entry) = entries.get(&key)
-            && let Some(state) = entry.state.upgrade()
-        {
-            let existing = Device(state, entry.queues.clone());
-            drop(entries);
-            existing.check_live()?;
-            existing.dxgi_device().check_backend(device.backend())?;
-            // Live registries own separate removal generations and budget ledgers.
-            // A fixed factory has only the process-local LUID as its adapter key.
-            let original = existing.dxgi_device().adapter();
-            let candidate = device.adapter();
-            if (original.parent().registry().is_some() || candidate.parent().registry().is_some())
-                && !original.same_identity(candidate)
-            {
-                return Err(Error::INVALID_CALL);
-            }
+        if let Some(existing) = self.current(process, device.adapter(), device.backend())? {
             check(existing.qualification())?;
             return Ok(existing);
         }
+        let mut entries = self.0.borrow_mut();
         check(&caps.qualification)?;
         device.set_process(process);
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;

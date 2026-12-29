@@ -210,13 +210,10 @@ impl Process {
             memory::validate_output(host, output, memory::pointer_bytes(host))?;
         }
         if output == 0 {
-            return if api::Device::qualified_feature_level(renderer)
-                .is_some_and(|level| level >= minimum)
-            {
-                Ok(1)
-            } else {
-                Err(Error::UNSUPPORTED)
-            };
+            self.explicit
+                .devices
+                .probe_qualified(self.process_id, &adapter, renderer, minimum)?;
+            return Ok(1);
         }
         let device =
             self.explicit

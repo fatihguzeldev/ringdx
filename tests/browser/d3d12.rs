@@ -209,6 +209,8 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         (false, RasterPath::WaveVertex),
         (false, RasterPath::WaveAtomic),
         (false, RasterPath::WaveVertexAtomic),
+        (false, RasterPath::WaveGeometryAtomic),
+        (false, RasterPath::WaveTessellationAtomic),
         (false, RasterPath::WaveGeometry),
         (false, RasterPath::WaveTessellation),
     ] {
@@ -224,6 +226,11 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
                 // The three active vertices publish sum(vertex + 1), then
                 // reduce the three old values returned by their atomics.
                 [6, 6, 6, 3, 3, 3, 0, 0]
+            } else if matches!(path, RasterPath::WaveGeometryAtomic) {
+                [3, 3, 2, 2, 0, 0, 0, 0]
+            } else if matches!(path, RasterPath::WaveTessellationAtomic) {
+                // A control point per patch and its first domain corner.
+                [2, 2, 2, 2, 0, 0, 0, 0]
             } else if matches!(path, RasterPath::WaveAtomic) {
                 // One sample touches each first-row pixel, and the pixel
                 // wave reads back the pre-add values before publishing VS blue.
@@ -249,6 +256,8 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
                     RasterPath::Dxil
                     | RasterPath::PlacedUav
                     | RasterPath::WaveAtomic
+                    | RasterPath::WaveGeometryAtomic
+                    | RasterPath::WaveTessellationAtomic
                     | RasterPath::WaveVertexAtomic => [128, 64, 255, 255],
                     RasterPath::Geometry | RasterPath::WaveGeometry => [128, 64, 64, 255],
                     RasterPath::Tessellation | RasterPath::WaveTessellation => [64, 64, 128, 255],
@@ -1339,6 +1348,8 @@ enum RasterPath {
     WaveVertex,
     WaveAtomic,
     WaveVertexAtomic,
+    WaveGeometryAtomic,
+    WaveTessellationAtomic,
     WaveGeometry,
     WaveTessellation,
 }
@@ -1347,7 +1358,11 @@ impl RasterPath {
     fn placed_uav(self) -> bool {
         matches!(
             self,
-            Self::PlacedUav | Self::WaveAtomic | Self::WaveVertexAtomic
+            Self::PlacedUav
+                | Self::WaveAtomic
+                | Self::WaveVertexAtomic
+                | Self::WaveGeometryAtomic
+                | Self::WaveTessellationAtomic
         )
     }
 
@@ -1357,6 +1372,8 @@ impl RasterPath {
             Self::WaveVertex
                 | Self::WaveAtomic
                 | Self::WaveVertexAtomic
+                | Self::WaveGeometryAtomic
+                | Self::WaveTessellationAtomic
                 | Self::WaveGeometry
                 | Self::WaveTessellation
         )
@@ -1426,7 +1443,7 @@ async fn raster(
         };
         if matches!(path, RasterPath::WaveVertexAtomic) {
             shaders.vertex = include_bytes!("../support/dxil/wave_vertex_atomic.vs.dxil");
-        } else if placed.is_some() {
+        } else if matches!(path, RasterPath::PlacedUav) {
             shaders.pixel = include_bytes!("../support/dxil/mesh_write.ps.dxil");
         }
         if matches!(path, RasterPath::WaveAtomic) {
@@ -1435,7 +1452,11 @@ async fn raster(
         if matches!(path, RasterPath::WaveVertex | RasterPath::WaveAtomic) {
             shaders.vertex = include_bytes!("../support/dxil/wave.vs.dxil");
         }
-        let topology = if matches!(path, RasterPath::WaveTessellation) {
+        let topology = if matches!(path, RasterPath::WaveTessellationAtomic) {
+            shaders.hull = include_bytes!("../support/dxil/wave_atomic.hs.dxil");
+            shaders.domain = include_bytes!("../support/dxil/wave_atomic.ds.dxil");
+            InputTopology::Patch(3)
+        } else if matches!(path, RasterPath::WaveTessellation) {
             shaders.hull = include_bytes!("../support/dxil/wave.hs.dxil");
             shaders.domain = include_bytes!("../support/dxil/wave.ds.dxil");
             InputTopology::Patch(3)
@@ -1446,6 +1467,8 @@ async fn raster(
         } else {
             if matches!(path, RasterPath::Geometry) {
                 shaders.geometry = include_bytes!("../support/dxil/triangle.gs.dxil");
+            } else if matches!(path, RasterPath::WaveGeometryAtomic) {
+                shaders.geometry = include_bytes!("../support/dxil/wave_atomic.gs.dxil");
             } else if matches!(path, RasterPath::WaveGeometry) {
                 shaders.geometry = include_bytes!("../support/dxil/wave.gs.dxil");
             }
@@ -1501,10 +1524,14 @@ async fn raster(
     list.set_vertex_buffer(&triangle, 0, stride);
     if let Some((output, _)) = &placed {
         let table = pipeline.create_table()?;
-        let stage = if matches!(path, RasterPath::WaveVertexAtomic) {
-            table.vertex()
-        } else {
-            table.pixel()
+        let stage = match path {
+            RasterPath::WaveVertexAtomic => table.vertex(),
+            RasterPath::WaveGeometryAtomic => table.geometry()?,
+            RasterPath::WaveTessellationAtomic => {
+                table.hull()?.write_uav(0, Some((output, 0..32)))?;
+                table.domain()?
+            }
+            _ => table.pixel(),
         };
         stage.write_uav(0, Some((output, 0..32)))?;
         list.set_graphics_table(&table);

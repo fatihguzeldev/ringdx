@@ -400,6 +400,41 @@ mod tests {
     }
 
     #[test]
+    fn expanded_wave_stages_use_atomic_storage_for_writable_buffers() {
+        use crate::shaders::dxbc::{
+            BindingModel::Linked, DomainShader, GeometryShader, HullShader, PackedUavs, UAV_SLOTS,
+            emit_expanded_uavs, registers,
+        };
+        let (gs, _) = registers(fixture!("wave_atomic.gs")).unwrap();
+        let (hs, _) = registers(fixture!("wave_atomic.hs")).unwrap();
+        let (ds, _) = registers(fixture!("wave_atomic.ds")).unwrap();
+        let geometry = GeometryShader::parse_with_bindings(&gs, Linked).unwrap();
+        let hull = HullShader::parse_with_bindings(&hs, Linked).unwrap();
+        let domain = DomainShader::parse_with_bindings(&ds, Linked).unwrap();
+        assert!(hull.uses_waves() && hull.has_unordered_access());
+        for (body, shader) in [
+            (geometry.source(), geometry.uav_shader().unwrap()),
+            (domain.source(), domain.uav_shader().unwrap()),
+        ] {
+            assert!(shader.uses_waves());
+            let mut source = body.to_owned();
+            emit_expanded_uavs(
+                &mut source,
+                &[shader],
+                &PackedUavs {
+                    banks: [0; UAV_SLOTS],
+                    count: 1,
+                    tiled: 0,
+                    tiled_banks: 0,
+                },
+            );
+            assert!(source.contains("atomicAdd("));
+            assert!(source.contains("dx_stage_bounds[128]"));
+            assert!(!source.contains("cs_bounds[0]"));
+        }
+    }
+
+    #[test]
     fn pre_raster_waves_use_capture_and_stage_subgroups() {
         use crate::shaders::{
             ShaderStage,

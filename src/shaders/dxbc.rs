@@ -236,8 +236,12 @@ pub(crate) const fn storage_texture_binding(base: u32, slot: u32) -> u32 {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use wgsl::emit_expanded_uavs;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wgsl::{emit_capture_buffer_srvs, pack_stage_buffer_srvs};
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const EXTENDED_STAGE_UAV_GROUP: u32 = 3;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
 pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 

@@ -80,7 +80,10 @@ fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: pt
     );
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage);
+    let reads = program
+        .storage
+        .partition_point(|buffer| buffer.access == super::super::StorageAccess::ReadOnly);
+    super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage[..reads]);
     emit_numeric_helpers(&mut result, &[shader]);
     let (wave_inputs, wave_init) = super::pixel_wave::compute_inputs(&mut result, &[shader]);
     writeln!(

@@ -30,6 +30,7 @@ fn validate(limits: &wgpu::Limits, storage_bindings: u32, srvs: bool) -> Result<
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(in crate::webgpu) struct Budget {
+    pub writes: Option<super::stage_writes::Layout>,
     pub spilled: u32,
     pub packed: bool,
     pub paged: bool,
@@ -39,12 +40,12 @@ pub(in crate::webgpu) fn budget(
     limits: &wgpu::Limits,
     declarations: &[ComputeConstantBuffer],
     first_binding: u32,
-    fixed_storage: u32,
+    (fixed_storage, writes): (u32, Option<super::stage_writes::Layout>),
     srvs: &[StorageUse],
     sampled: SampledResources<'_>,
     bound: &[Option<StorageView>],
 ) -> Result<Budget> {
-    let uniforms = 1 + u32::from(!srvs.is_empty());
+    let uniforms = 1 + u32::from(!srvs.is_empty()) + u32::from(writes.is_some());
     let spilled = uniforms::spill_bindings(
         limits,
         declarations.iter().map(|constant| {
@@ -56,7 +57,7 @@ pub(in crate::webgpu) fn budget(
         uniforms + u32::from(!sampled.textures.is_empty()),
     )?
     .bindings;
-    let fixed = fixed_storage + spilled.count_ones();
+    let fixed = fixed_storage + spilled.count_ones() + writes.map_or(0, |layout| layout.buffers());
     let individual_paging =
         capture_buffers::requires_individual_paging(srvs.iter().copied(), bound, limits);
     let packed = individual_paging
@@ -83,6 +84,7 @@ pub(in crate::webgpu) fn budget(
         atlas,
     )?;
     Ok(Budget {
+        writes,
         spilled,
         packed,
         paged,

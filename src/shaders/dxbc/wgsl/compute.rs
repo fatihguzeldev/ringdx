@@ -443,6 +443,39 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
         Some(packed),
         producer_counters,
     );
+    emit_producer_uavs(&mut result, producers, packed, "cs_bounds");
+    result.push_str(after);
+    result
+}
+
+/// Expanded geometry and tessellation use a fourth bind group for writes.
+/// The other groups hold stage scratch, shader resources and sampled views.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn emit_expanded_uavs(result: &mut String, producers: &[&Shader], packed: &PackedUavs) {
+    use crate::shaders::dxbc::EXTENDED_STAGE_UAV_GROUP as GROUP;
+    writeln!(result, "@group({GROUP}) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> dx_stage_bounds: array<{BITS}, {COMPUTE_BOUNDS_COUNT}>;").unwrap();
+    for bank in 0..packed.count {
+        writeln!(result, "@group({GROUP}) @binding({bank}) var<storage, read_write> ps_uav_bank{bank}: array<atomic<u32>>;").unwrap();
+    }
+    if producers.iter().any(|shader| uses_counters(shader)) {
+        writeln!(result, "@group({GROUP}) @binding({STORAGE_COUNTERS_BINDING}) var<storage, read_write> cs_counters: array<atomic<u32>, {UAV_SLOTS}>;").unwrap();
+        emit_counter_access(
+            result,
+            "cs_counters",
+            BUFFER_SRV_SLOTS as u32,
+            "dx_stage_bounds",
+        );
+    }
+    emit_producer_uavs(result, producers, packed, "dx_stage_bounds");
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn emit_producer_uavs(
+    result: &mut String,
+    producers: &[&Shader],
+    packed: &PackedUavs,
+    bounds_name: &str,
+) {
     let mut stage_uavs =
         std::collections::BTreeMap::<_, (_, bool, std::collections::BTreeSet<_>)>::new();
     for producer in producers {
@@ -459,24 +492,22 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
         }
     }
     for (label, (storage, data, operations)) in stage_uavs {
-        let bounds = format!("cs_bounds[{}]", storage.bounds_index());
+        let bounds = format!("{bounds_name}[{}]", storage.bounds_index());
         if data {
             let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
             let resolver = emit_packed_access(
-                &mut result,
+                result,
                 &label,
                 &buffer,
                 &bounds,
                 storage.kind,
                 packed.tiled_banks_for(storage.slot),
             );
-            atomic::emit_resolved(&mut result, &label, &buffer, resolver.as_ref(), operations);
+            atomic::emit_resolved(result, &label, &buffer, resolver.as_ref(), operations);
         } else {
-            emit_buffer_info(&mut result, &label, &bounds, storage.kind);
+            emit_buffer_info(result, &label, &bounds, storage.kind);
         }
     }
-    result.push_str(after);
-    result
 }
 
 fn emit_pixel_arena(
@@ -589,7 +620,7 @@ fn emit_pixel_arena(
                 BUFFER_SRV_SLOTS as u32,
             );
         } else {
-            emit_counter_access(result, "cs_arena", BUFFER_SRV_SLOTS as u32);
+            emit_counter_access(result, "cs_arena", BUFFER_SRV_SLOTS as u32, "cs_bounds");
         }
     }
 }
@@ -1239,18 +1270,18 @@ fn emit_counter_bindings(result: &mut String, group: u32, binding: u32, bounds_i
         "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, {UAV_SLOTS}>;"
     )
     .unwrap();
-    emit_counter_access(result, "cs_counters", bounds_index);
+    emit_counter_access(result, "cs_counters", bounds_index, "cs_bounds");
 }
 
-fn emit_counter_access(result: &mut String, data: &str, bounds_index: u32) {
+fn emit_counter_access(result: &mut String, data: &str, bounds_index: u32, bounds: &str) {
     writeln!(
         result,
         "fn cs_increment(slot: u32) -> u32 {{
-    if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
+    if {bounds}[{bounds_index}u + slot].y == 0u {{ return 0u; }}
     return atomicAdd(&{data}[slot], 1u);
 }}
 fn cs_decrement(slot: u32) -> u32 {{
-    if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
+    if {bounds}[{bounds_index}u + slot].y == 0u {{ return 0u; }}
     return atomicSub(&{data}[slot], 1u) - 1u;
 }}"
     )

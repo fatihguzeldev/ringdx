@@ -1,6 +1,6 @@
 use super::{
     Renderer, Result,
-    compute::{self, stage_buffers},
+    compute::{self, stage_buffers, stage_writes},
     geometry::{
         AssemblyInput, CapturedGeometry, INDEXED_ASSEMBLY_PAGE, Page, PrimitiveAssembly, bind,
         encode, grid, kernel,
@@ -226,6 +226,14 @@ impl Renderer {
         let bindings = [pass.hull_resources, pass.domain_resources];
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let storage_views = [pass.hull_buffers, pass.domain_buffers];
+        let writes = [
+            stage_writes::Plan::new(
+                &self.limits,
+                draw,
+                &plan.hull.uav_shaders().collect::<Vec<_>>(),
+            )?,
+            stage_writes::Plan::new(&self.limits, draw, plan.domain.uav_shader().as_slice())?,
+        ];
         let mut uniforms = Vec::with_capacity(2);
         let mut buffer_budgets = [stage_buffers::Budget::default(); 2];
         for (i, (bound, declarations, first, storage)) in constants.into_iter().enumerate() {
@@ -233,7 +241,7 @@ impl Renderer {
                 &self.limits,
                 declarations,
                 first,
-                storage,
+                (storage, writes[i].as_ref().map(|p| p.layout)),
                 storage_declarations[i],
                 reflections[i],
                 storage_views[i],
@@ -355,9 +363,15 @@ impl Renderer {
             || domain.sampled.is_some()
             || hull.storage.is_some()
             || domain.storage.is_some()
+            || writes.iter().any(Option::is_some)
         {
             self.flush()?;
         }
+        let [hs, ds] = writes;
+        let hs = hs.map(|p| p.bind(self, draw, &hull.pipeline)).transpose()?;
+        let ds = ds
+            .map(|p| p.bind(self, draw, &domain.pipeline))
+            .transpose()?;
         let hull_sampled = hull
             .sampled
             .as_ref()
@@ -444,6 +458,7 @@ impl Renderer {
                         [&uniforms[0], &uniforms[1]],
                         [hull_sampled.as_deref(), domain_sampled.as_deref()],
                         [hull_buffers.as_ref(), domain_buffers.as_ref()],
+                        [hs.as_ref(), ds.as_ref()],
                         factors,
                         (draw_count, assembly.as_ref(), rasterize),
                     )?;
@@ -468,6 +483,7 @@ impl Renderer {
         [hs_constants, ds_constants]: [&[Constant]; 2],
         [hull_sampled, domain_sampled]: [Option<&textures::Bindings>; 2],
         [hull_buffers, domain_buffers]: [Option<&wgpu::BindGroup>; 2],
+        [hs_writes, ds_writes]: [Option<&stage_writes::Bindings>; 2],
         [edges, inside]: [[u32; 4]; 2],
         (draw_count, assembly, rasterize): (
             Option<&wgpu::Buffer>,
@@ -567,6 +583,9 @@ impl Renderer {
         } else {
             self.tessellation_uniform(&hull_words)
         };
+        if let Some(writes) = hs_writes {
+            writes.copy(&mut encoder, true);
+        }
         let binding = hull.resources(
             &self.device,
             [
@@ -587,7 +606,13 @@ impl Renderer {
             if let Some(sampled) = hull_sampled {
                 pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
             }
+            if let Some(writes) = hs_writes {
+                writes.set(&mut pass);
+            }
             pass.dispatch_workgroups(count.div_ceil(THREADS), 1, 1);
+        }
+        if let Some(writes) = hs_writes {
+            writes.copy(&mut encoder, false);
         }
         let params = self.tessellation_uniform(&[
             [count, patch, control, registers],
@@ -603,6 +628,9 @@ impl Renderer {
             count,
             &hull_config,
         );
+        if let Some(writes) = ds_writes {
+            writes.copy(&mut encoder, true);
+        }
         let binding = domain.resources(
             &self.device,
             [
@@ -624,7 +652,13 @@ impl Renderer {
             if let Some(sampled) = domain_sampled {
                 pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
             }
+            if let Some(writes) = ds_writes {
+                writes.set(&mut pass);
+            }
             pass.dispatch_workgroups_indirect(&scratch.domain_args, 0);
+        }
+        if let Some(writes) = ds_writes {
+            writes.copy(&mut encoder, false);
         }
         let pipeline = &self.tessellation.finish.as_ref().unwrap().expand;
         dispatch_slots(
@@ -836,6 +870,7 @@ impl Compiled {
                     plan.hull.sampled_resources(),
                     plan.hull.storage_buffers(),
                     atlas[0],
+                    &plan.hull.uav_shaders().collect::<Vec<_>>(),
                 ),
                 16,
             ),
@@ -849,6 +884,7 @@ impl Compiled {
                     plan.domain.sampled_resources(),
                     plan.domain.storage_buffers(),
                     atlas[1],
+                    plan.domain.uav_shader().as_slice(),
                 ),
                 if plan.domain.uses_primitive_id() {
                     32
@@ -875,7 +911,12 @@ impl Stage {
         entry: &str,
         storage: &[bool],
         (constants, budget): (&[ComputeConstantBuffer], stage_buffers::Budget),
-        (resources, buffers, atlas): (SampledResources<'_>, &[StorageUse], textures::atlas::Mode),
+        (resources, buffers, atlas, producers): (
+            SampledResources<'_>,
+            &[StorageUse],
+            textures::atlas::Mode,
+            &[&crate::shaders::dxbc::Shader],
+        ),
         config_bytes: u64,
     ) -> Self {
         let mut entries: Vec<_> = storage
@@ -896,8 +937,16 @@ impl Stage {
         });
         let sampled = textures::stage_layout_atlas(device, resources, atlas);
         let storage = stage_buffers::layout(device, buffers, budget);
-        let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
-        let group_count = if sampled.is_some() {
+        let writes = budget.writes.map(|w| w.layout(device));
+        let groups = [
+            Some(&layout),
+            storage.as_ref(),
+            sampled.as_ref(),
+            writes.as_ref(),
+        ];
+        let group_count = if writes.is_some() {
+            4
+        } else if sampled.is_some() {
             3
         } else if storage.is_some() {
             2
@@ -919,7 +968,10 @@ impl Stage {
         } else {
             uniforms::storage_source(&source, budget.spilled).into()
         };
-        let source = atlas.source(source, textures::GROUP);
+        let mut source = atlas.source(source, textures::GROUP);
+        if let Some(writes) = budget.writes {
+            crate::shaders::dxbc::emit_expanded_uavs(source.to_mut(), producers, &writes.banks);
+        }
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {
             sampled,

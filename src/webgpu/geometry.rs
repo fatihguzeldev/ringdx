@@ -1,6 +1,6 @@
 use super::{
     Renderer, Result,
-    compute::{self, stage_buffers},
+    compute::{self, stage_buffers, stage_writes},
     modern::{CapturedPrimitiveIds, IndirectRaster, textures, uniforms},
 };
 use crate::{
@@ -58,6 +58,7 @@ struct GeometryPageSource<'a> {
     captured: Option<CapturedGeometry<'a>>,
     assembly: Option<&'a PrimitiveAssembly>,
     resources: [&'a Option<wgpu::BindGroup>; 2],
+    writes: Option<&'a stage_writes::Bindings>,
     program: &'a Compiled,
 }
 
@@ -206,11 +207,15 @@ impl Renderer {
         }
         let reflection = shader.sampled_resources();
         let declarations = shader.storage_buffers();
+        let writes = stage_writes::Plan::new(&self.limits, draw, shader.uav_shader().as_slice())?;
         let buffer_budget = stage_buffers::budget(
             &self.limits,
             shader.constant_buffers(),
             GEOMETRY_CONSTANT_BINDING_BASE,
-            4 + u32::from(shader.uses_primitive_id()),
+            (
+                4 + u32::from(shader.uses_primitive_id()),
+                writes.as_ref().map(|p| p.layout),
+            ),
             declarations,
             reflection,
             geometry.shader_resources,
@@ -239,9 +244,12 @@ impl Renderer {
                 .program(&self.device, shader, bias, buffer_budget, atlas)
                 .clone()
         };
-        if program.storage.is_some() || program.sampled.is_some() {
+        if program.storage.is_some() || program.sampled.is_some() || writes.is_some() {
             self.flush()?;
         }
+        let writes = writes
+            .map(|p| p.bind(self, draw, &program.pipeline))
+            .transpose()?;
         let buffers = program
             .storage
             .as_ref()
@@ -350,6 +358,7 @@ impl Renderer {
                         captured,
                         assembly: assembly.as_ref(),
                         resources: [&buffers, &sampled],
+                        writes: writes.as_ref(),
                         program: &program,
                     },
                 ),
@@ -378,6 +387,7 @@ impl Renderer {
                 captured,
                 assembly,
                 resources,
+                writes,
                 program,
             },
         ): (bool, GeometryPageSource<'_>),
@@ -436,11 +446,14 @@ impl Renderer {
             || self.geometry.empty.as_ref().unwrap().clone(),
             |source| source.counts.clone(),
         );
+        if let Some(writes) = writes {
+            writes.copy(&mut encoder, true);
+        }
         self.invoke_geometry(
             &mut encoder,
             (shader, program),
             geometry.geometry_constants,
-            resources,
+            (resources, writes),
             [
                 source_vertices,
                 &scratch.geometry_output,
@@ -457,6 +470,9 @@ impl Renderer {
                 captured.map_or(0, |source| source.patch_count),
             ],
         )?;
+        if let Some(writes) = writes {
+            writes.copy(&mut encoder, false);
+        }
         let expansion = [invocations, shader.max_vertices(), registers, factor];
         self.record_geometry_statistics(
             &mut encoder,
@@ -877,7 +893,10 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         (shader, program): (&GeometryShader, &Compiled),
         constants: &[Option<BufferMemory>],
-        [buffers, sampled]: [&Option<wgpu::BindGroup>; 2],
+        ([buffers, sampled], writes): (
+            [&Option<wgpu::BindGroup>; 2],
+            Option<&stage_writes::Bindings>,
+        ),
         [vertex, output, counts, draw_bounds, patches]: [&wgpu::Buffer; 5],
         [
             invocations,
@@ -962,6 +981,9 @@ impl Renderer {
             }
             if let Some(sampled) = sampled {
                 pass.set_bind_group(textures::GROUP, sampled, &[]);
+            }
+            if let Some(writes) = writes {
+                writes.set(&mut pass);
             }
             pass.dispatch_workgroups(count.div_ceil(THREADS), 1, 1);
         }
@@ -1069,8 +1091,16 @@ impl State {
             });
             let sampled = textures::stage_layout_atlas(device, shader.sampled_resources(), atlas);
             let storage = stage_buffers::layout(device, shader.storage_buffers(), budget);
-            let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
-            let group_count = if sampled.is_some() {
+            let writes = budget.writes.map(|w| w.layout(device));
+            let groups = [
+                Some(&layout),
+                storage.as_ref(),
+                sampled.as_ref(),
+                writes.as_ref(),
+            ];
+            let group_count = if writes.is_some() {
+                4
+            } else if sampled.is_some() {
                 3
             } else if storage.is_some() {
                 2
@@ -1093,7 +1123,14 @@ impl State {
                 uniforms::storage_source(&source, budget.spilled).into()
             };
             let source = bias.specialize(source, ResourceStage::Geometry);
-            let source = atlas.source(source, textures::GROUP);
+            let mut source = atlas.source(source, textures::GROUP);
+            if let Some(writes) = budget.writes {
+                crate::shaders::dxbc::emit_expanded_uavs(
+                    source.to_mut(),
+                    shader.uav_shader().as_slice(),
+                    &writes.banks,
+                );
+            }
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",

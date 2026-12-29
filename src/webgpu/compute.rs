@@ -28,6 +28,7 @@ use wgpu::util::DeviceExt;
 pub(super) mod capture_buffers;
 mod ranges;
 pub(super) mod stage_buffers;
+pub(super) mod stage_writes;
 mod statistics;
 pub(super) mod typed;
 pub(super) mod uav_arena;

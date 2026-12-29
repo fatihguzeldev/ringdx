@@ -320,6 +320,17 @@ pub(in crate::webgpu) fn fenced_preraster_texture_slots(draw: &Draw<'_>) -> u64 
 }
 
 fn writes_before_raster(draw: &Draw<'_>) -> bool {
+    // A wave spans several independent primitives. Keep these effects on
+    // the expanded stage dispatch and publish its UAVs before rasterizing.
+    if draw
+        .geometry
+        .is_some_and(|g| g.pipeline.stage.shader().is_some_and(|gs| gs.uses_waves()))
+        || draw
+            .tessellation
+            .is_some_and(|t| t.pipeline.hull.uses_waves() || t.pipeline.domain.uses_waves())
+    {
+        return false;
+    }
     vertex_uav_shader(draw).is_some()
         || geometry_uav_shader(draw).is_some()
         || draw.tessellation.is_some_and(|pass| {

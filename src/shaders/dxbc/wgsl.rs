@@ -15,6 +15,8 @@ mod compute;
 pub(crate) use compute::mesh::ResidentMesh;
 mod pixel_wave;
 #[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use compute::emit_expanded_uavs;
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use compute::specialize_software_uav_arena;
 mod feedback;
 mod flow;

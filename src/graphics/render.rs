@@ -200,6 +200,22 @@ impl SignedRect {
     }
 }
 
+/// Integer nearest-neighbor color blit. Keys and the ROP3 truth table
+/// operate on native words. A missing source contributes zero.
+pub struct NativeBlit<'a> {
+    pub source: Option<&'a Image>,
+    pub palette: Option<&'a Image>,
+    pub source_rect: Rect,
+    pub destination: &'a Image,
+    pub destination_rect: [i32; 4],
+    pub clips: &'a [Rect],
+    pub source_key: Option<(u32, u32)>,
+    pub destination_key: Option<(u32, u32)>,
+    pub mirror: [bool; 2],
+    pub table: u8,
+    pub pattern: u32,
+}
+
 /// Copy source texels outside the inclusive native key range, preserving their alpha.
 /// Destination coordinates are signed so clipping does not change stretch sampling.
 pub struct SourceKeyBlit<'a> {
@@ -1620,6 +1636,9 @@ pub trait Renderer {
         _indices: &Image,
         _palette: &Image,
     ) -> Result<Image, RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    fn blit_native(&mut self, _blit: NativeBlit<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
     fn blit_source_key(&mut self, _blit: SourceKeyBlit<'_>) -> Result<(), RenderError> {

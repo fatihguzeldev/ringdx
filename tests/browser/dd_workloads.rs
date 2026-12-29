@@ -306,3 +306,150 @@ impl DirectDrawWorkload {
         vec![s.texture_uploads, s.texture_bytes_uploaded, s.readbacks]
     }
 }
+
+async fn verify_native_blits(renderer: &mut Renderer) -> Result<(), JsValue> {
+    use PixelFormat::{Rgb555, Xrgb8888};
+    use dd::{Blit, RasterOp, Rect as R, SurfaceDesc};
+    let dd = dd::DirectDraw::new(dd::Version::V7);
+    dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })
+        .map_err(js)?;
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(8, 1, Xrgb8888, 1))
+        .map_err(js)?;
+    let back = front.back_buffer(0).map_err(js)?;
+    let src = dd
+        .create_surface(SurfaceDesc::offscreen(4, 1, Xrgb8888))
+        .map_err(js)?;
+    let seed = Image::new(4, 1, Xrgb8888).map_err(js)?;
+    let [red, green, blue, white] = [0x70ff0000u32, 0x7000ff00, 0x700000ff, 0x70ffffff];
+    seed.try_write(|bytes| {
+        bytes.copy_from_slice(&[red, green, blue, white].map(u32::to_le_bytes).concat())
+    })
+    .map_err(js)?;
+    let before = renderer.statistics().readbacks;
+    renderer
+        .copy_rect(
+            &seed,
+            Rect {
+                left: 0,
+                top: 0,
+                right: 4,
+                bottom: 1,
+            },
+            &src.backing_image().map_err(js)?,
+            0,
+            0,
+        )
+        .map_err(js)?;
+    src.set_color_key(true, Some((green, green))).map_err(js)?;
+    for keyed in [false, true] {
+        let clip = dd::Clipper::new();
+        clip.set_clip_list(Some(&[R::new(0, 0, 5, 1), R::new(6, 0, 8, 1)]))
+            .map_err(js)?;
+        back.set_clipper(Some(clip));
+        if back.blt_fast_with_renderer(renderer, [0, 0], &src, None, 0) != Err(dd::Error::CantClip)
+        {
+            return Err(js("BltFast accepted a clipped destination"));
+        }
+        back.blt_with_renderer(
+            renderer,
+            Some(R::new(-2, 0, 6, 1)),
+            Some(&src),
+            None,
+            Blit {
+                source_key: keyed,
+                mirror_x: true,
+                ..Default::default()
+            },
+        )
+        .map_err(js)?;
+        back.set_clipper(None);
+        back.blt_with_renderer(
+            renderer,
+            Some(R::new(1, 0, 6, 1)),
+            Some(&back),
+            Some(R::new(0, 0, 5, 1)),
+            Blit {
+                mirror_x: true,
+                ..Default::default()
+            },
+        )
+        .map_err(js)?;
+        back.set_color_key(false, Some((red, red))).map_err(js)?;
+        back.blt_with_renderer(
+            renderer,
+            Some(R::new(0, 0, 4, 1)),
+            Some(&src),
+            None,
+            Blit {
+                destination_key: true,
+                op: RasterOp::Rop3 {
+                    table: 0x66,
+                    pattern: 0,
+                },
+                ..Default::default()
+            },
+        )
+        .map_err(js)?;
+        back.blt_with_renderer(
+            renderer,
+            Some(R::new(7, 0, 8, 1)),
+            None,
+            None,
+            Blit {
+                op: RasterOp::Fill(0xaf123456),
+                ..Default::default()
+            },
+        )
+        .map_err(js)?;
+        front.flip(None).map_err(js)?;
+    }
+    let layer = dd
+        .create_surface(SurfaceDesc {
+            role: dd::Role::Overlay,
+            ..SurfaceDesc::offscreen(2, 1, Rgb555)
+        })
+        .map_err(js)?;
+    layer
+        .blt_with_renderer(renderer, None, Some(&src), None, Blit::default())
+        .map_err(js)?;
+    layer.set_color_key(true, Some((31, 31))).map_err(js)?;
+    front.set_color_key(false, Some((blue, blue))).map_err(js)?;
+    layer
+        .update_overlay(&front, R::new(0, 0, 2, 1), R::new(0, 0, 4, 1), true, true)
+        .map_err(js)?;
+    front.present(renderer).await.map_err(js)?;
+    layer.set_overlay_position(3, 0).map_err(js)?;
+    front.present(renderer).await.map_err(js)?;
+    layer.hide_overlay().map_err(js)?;
+    if renderer.statistics().readbacks != before {
+        return Err(js(
+            "native stretch, overlap, ROP or overlay forced a readback",
+        ));
+    }
+    for (surface, middle) in [(&front, 0), (&back, green)] {
+        let image = surface.backing_image().map_err(js)?;
+        renderer.readback(&image).await.map_err(js)?;
+        let expected = [blue, red ^ green, middle, middle, blue, blue, 0, 0xaf123456]
+            .map(u32::to_le_bytes)
+            .concat();
+        image
+            .try_read(|b| {
+                if b == expected {
+                    Ok(())
+                } else {
+                    Err(js(format!("native flip: {b:?}, expected {expected:?}")))
+                }
+            })
+            .map_err(js)??;
+    }
+    let image = layer.backing_image().map_err(js)?;
+    renderer.readback(&image).await.map_err(js)?;
+    if !image
+        .try_read(|bytes| bytes == [0, 124, 31, 0])
+        .map_err(js)?
+    {
+        return Err(js("native shrink to RGB555 selected the wrong texel"));
+    }
+    Ok(())
+}

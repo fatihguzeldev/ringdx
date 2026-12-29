@@ -157,9 +157,11 @@ fn native(c:vec4u, f:u32, index:u32)->u32 {
     if f==2u || f==3u {
         let green=select(31u,63u,f==3u);
         let q=(c.rgb*vec3u(31u,green,31u)+vec3u(127u))/255u;
-        return (q.r<<select(10u,11u,f==3u))|(q.g<<5u)|q.b;
+        let x = select(0u, (index & 128u) << 8u, f==2u);
+        return x|(q.r<<select(10u,11u,f==3u))|(q.g<<5u)|q.b;
     }
     let rgb=(c.r<<16u)|(c.g<<8u)|c.b;
+    if f==6u {return (index<<24u)|rgb;}
     return select(rgb,(c.a<<24u)|rgb,f==5u);
 }
 fn source_at(xy:vec2u)->vec2i {
@@ -171,20 +173,85 @@ fn source_at(xy:vec2u)->vec2i {
     if word>=params.keys.x && word<=params.keys.y { discard; }
     return pixel;
 }
+fn with_plane(f:u32)->bool {
+    return f==1u || f==2u || f==6u;
+}
+fn unpack_native(word:u32, f:u32)->vec4f {
+    if f==2u || f==3u {
+        let green=select(31u,63u,f==3u);
+        let rgb=vec3u((word>>select(10u,11u,f==3u))&31u,(word>>5u)&green,word&31u);
+        return vec4f(vec3f(rgb)/vec3f(31.,f32(green),31.),1.);
+    }
+    let channels=vec4u(word>>16u,word>>8u,word,select(255u,word>>24u,f==5u));
+    return vec4f(channels&vec4u(255u))/255.;
+}
+fn rop3(table:u32,pattern:u32,src:u32,dst:u32)->u32 {
+    if table==0xccu {return src;}
+    if table==0xf0u {return pattern;}
+    var result=0u;
+    for (var i=0u;i<8u;i++) {
+        if (table & (1u<<i)) != 0u {
+            result |= select(~pattern,pattern,(i&4u)!=0u)
+                     & select(~src,src,(i&2u)!=0u)
+                     & select(~dst,dst,(i&1u)!=0u);
+        }
+    }
+    return result;
+}
+fn native_word(xy:vec2u)->u32 {
+    let op=bitcast<vec4u>(params.colors[0]);
+    let snapshot=bitcast<vec4u>(params.colors[1]);
+    let sf=params.formats.x;
+    let df=params.formats.y;
+    var old=0u;
+    if snapshot.z!=0u {
+        let point=vec2i(xy-snapshot.xy);
+        var index=0u;
+        if with_plane(df) {index=textureLoad(primary_indices,point,0).r;}
+        old=native(vec4u(round(textureLoad(primary,point,0)*255.)),df,index);
+        if params.formats.w!=0u && (old<params.keys.z || old>params.keys.w) {discard;}
+    }
+    var src=0u;
+    if sf!=0u {
+        let local=vec2u(source_at(xy))-params.source.xy;
+        let uv=vec2i(params.source.xy+select(local,params.source.zw-1u-local,op.xy!=vec2u(0u)));
+        var index=0u;
+        if with_plane(sf) {index=textureLoad(indices,uv,0).r;}
+        // Indexed keys compare the stored index, even for duplicate palette colors.
+        if sf==1u && params.formats.z!=0u && index>=params.keys.x && index<=params.keys.y {discard;}
+        let c=vec4u(round(textureLoad(layer,uv,0)*255.));
+        src=native(c,sf,index);
+        if params.formats.z!=0u && src>=params.keys.x && src<=params.keys.y {discard;}
+        if sf!=df {src=native(c,df,0u);}
+    }
+    return rop3(op.z,op.w,src,old);
+}
+@fragment fn native_blit(@builtin(position) pos:vec4f)->@location(0) vec4f {
+    return unpack_native(native_word(vec2u(pos.xy)),params.formats.y);
+}
+struct NativeOutput {
+    @location(0) color:vec4f,
+    @location(1) unused:u32,
+}
+@fragment fn native_blit_x(@builtin(position) pos:vec4f)->NativeOutput {
+    let word=native_word(vec2u(pos.xy));
+    let df=params.formats.y;
+    return NativeOutput(unpack_native(word,df),select(word>>24u,(word>>8u)&128u,df==2u));
+}
 @fragment fn compose(@builtin(position) pos:vec4f)->@location(0) vec4f {
     let xy=vec2u(pos.xy);
     let uv=source_at(xy);
     let c=vec4u(round(textureLoad(layer,vec2i(uv),0)*255.));
     if params.formats.z!=0u {
         var index=0u;
-        if params.formats.x==1u {index=textureLoad(indices,vec2i(uv),0).r;}
+        if with_plane(params.formats.x) {index=textureLoad(indices,vec2i(uv),0).r;}
         let n=native(c,params.formats.x,index);
         if n>=params.keys.x && n<=params.keys.y {discard;}
     }
     if params.formats.w!=0u {
         let p=vec4u(round(textureLoad(primary,vec2i(xy),0)*255.));
         var index=0u;
-        if params.formats.y==1u {index=textureLoad(primary_indices,vec2i(xy),0).r;}
+        if with_plane(params.formats.y) {index=textureLoad(primary_indices,vec2i(xy),0).r;}
         let n=native(p,params.formats.y,index);
         if n<params.keys.z || n>params.keys.w {discard;}
     }

@@ -848,3 +848,145 @@ fn managed_eviction_uses_live_priorities_and_counts_aliases_once() {
     drop((charge_a, restored));
     assert_eq!(dd.available_video_memory().1, 32);
 }
+
+#[test]
+fn gpu_native_blit_keeps_unclipped_coordinates_and_selected_physical_generation() {
+    use crate::graphics::{Clear, Draw, NativeBlit, RenderError, Renderer};
+    struct Backend(u64);
+    impl Renderer for Backend {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn blit_native(&mut self, op: NativeBlit<'_>) -> Result<(), RenderError> {
+            assert_eq!(op.source.unwrap().id(), self.0);
+            assert_eq!(op.destination.id(), self.0);
+            assert_eq!(op.destination_rect, [-2, -1, 8, 7]);
+            assert_eq!(op.source_rect.right, 4);
+            assert_eq!(op.clips.len(), 2);
+            assert_eq!(op.mirror, [true, true]);
+            assert_eq!((op.table, op.pattern), (0x66, 0xff00));
+            assert_eq!(op.source_key, Some((3, 7)));
+            assert_eq!(op.destination_key, Some((0, 8)));
+            Err(RenderError::WouldBlock)
+        }
+    }
+    let dd = factory();
+    let src = dd
+        .create_surface(SurfaceDesc::offscreen(4, 4, Xrgb8888))
+        .unwrap();
+    let alias = dd.duplicate_surface(&src).unwrap();
+    let clipper = Clipper::new();
+    clipper
+        .set_clip_list(Some(&[Rect::new(0, 0, 2, 4), Rect::new(3, 0, 4, 4)]))
+        .unwrap();
+    alias.set_clipper(Some(clipper));
+    src.set_color_key(true, Some((3, 7))).unwrap();
+    alias.set_color_key(false, Some((0, 8))).unwrap();
+    let image = src.backing_image().unwrap();
+    let rev = image.mark_gpu_write();
+    let mut renderer = Backend(image.id());
+    assert_eq!(
+        alias.blt_fast_with_renderer(&mut renderer, [0, 0], &src, None, 0),
+        Err(Error::CantClip)
+    );
+    assert_eq!(
+        alias.blt_with_renderer(
+            &mut renderer,
+            Some(Rect::new(-2, -1, 8, 7)),
+            Some(&src),
+            None,
+            Blit {
+                op: RasterOp::Rop3 {
+                    table: 0x66,
+                    pattern: 0xff00
+                },
+                source_key: true,
+                destination_key: true,
+                mirror_x: true,
+                mirror_y: true,
+            }
+        ),
+        Err(Error::WasStillDrawing)
+    );
+    assert_eq!(image.revision(), rev);
+    assert!(!image.cpu_is_current());
+}
+
+#[test]
+fn overlay_keys_compare_x_bits_before_reordering_moving_and_hiding() {
+    for (format, x, blue, red, green) in [
+        (Xrgb8888, 0x70000000, 0xff, 0xff0000, 0xff00),
+        (Rgb555, 0x8000, 31, 0x7c00, 0x3e0),
+    ] {
+        let dd = factory();
+        let primary = dd
+            .create_surface(SurfaceDesc::primary(3, 1, format))
+            .unwrap();
+        let layer = || {
+            dd.create_surface(SurfaceDesc {
+                role: Role::Overlay,
+                ..SurfaceDesc::offscreen(2, 1, format)
+            })
+            .unwrap()
+        };
+        let a = layer();
+        let b = layer();
+        fill(&primary, x | blue);
+        fill(&a, red);
+        fill(&b, green);
+        let first = Rect::new(0, 0, 1, 1);
+        let pair = Rect::new(0, 0, 2, 1);
+        a.blt(
+            Some(first),
+            None,
+            None,
+            Blit {
+                op: RasterOp::Fill(x | red),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        primary
+            .set_color_key(false, Some((x | blue, x | blue)))
+            .unwrap();
+        a.set_color_key(true, Some((x | red, x | red))).unwrap();
+        a.update_overlay(&primary, pair, pair, true, true).unwrap();
+        b.update_overlay(&primary, pair, pair, false, true).unwrap();
+        let colors = || {
+            primary
+                .display_frame()
+                .unwrap()
+                .rgba8()
+                .unwrap()
+                .chunks_exact(4)
+                .map(|px| px[..3].iter().position(|c| *c == 255).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(colors(), [1, 1, 2]);
+        b.reorder_overlay(OverlayZ::Back).unwrap();
+        assert_eq!(colors(), [1, 0, 2]);
+        a.set_overlay_position(1, 0).unwrap();
+        assert_eq!(colors(), [1, 1, 0]);
+        b.hide_overlay().unwrap();
+        assert_eq!(colors(), [2, 2, 0]);
+    }
+}
+
+#[test]
+fn native_plane_readback_respects_stride_padding_and_revision() {
+    let image = Image::with_pitch(2, 2, Rgb555, 8).unwrap();
+    image.write(|b| b.fill(0x5a));
+    let rev = image.mark_gpu_write();
+    let plane = [128, 0, 0, 0, 0, 128, 0, 0];
+    assert!(!image.accept_native_readback(rev - 1, vec![0; 16], Some((&plane, 4))));
+    assert!(image.accept_native_readback(rev, vec![0; 16], Some((&plane, 4))));
+    image.read(|bytes| {
+        assert_eq!(
+            bytes,
+            [0, 128, 0, 0, 90, 90, 90, 90, 0, 0, 0, 128, 90, 90, 90, 90]
+        )
+    });
+}

@@ -377,6 +377,48 @@ impl Surface {
                     clips: &regions,
                     key,
                 })
+            } else if (from.is_some_and(|i| !i.cpu_is_current()) || !dest.cpu_is_current())
+                && (options.op.fill_value().is_none()
+                    || destination_key.is_some()
+                    || source_key.is_some()
+                    || matches!(dest.format(), PixelFormat::Xrgb8888 | PixelFormat::Rgb555))
+                && dest.format() != PixelFormat::Index8
+                && !depth_format(dest.format())
+            {
+                let (table, pattern) = match options.op {
+                    RasterOp::Copy => (0xcc, 0),
+                    RasterOp::Rop3 { table, pattern } => (table, pattern),
+                    op => (0xf0, op.fill_value().unwrap()),
+                };
+                let regions: Vec<_> = clips
+                    .as_deref()
+                    .unwrap_or(std::slice::from_ref(&area))
+                    .iter()
+                    .copied()
+                    .map(gpu_rect)
+                    .collect();
+                r.blit_native(crate::graphics::NativeBlit {
+                    source: from,
+                    palette: palette.as_ref().map(Palette::image),
+                    source_rect: if from.is_some() {
+                        gpu_rect(src)
+                    } else {
+                        GpuRect {
+                            left: 0,
+                            top: 0,
+                            right: 1,
+                            bottom: 1,
+                        }
+                    },
+                    destination: &dest,
+                    destination_rect: [dst.left, dst.top, dst.right, dst.bottom],
+                    clips: &regions,
+                    source_key,
+                    destination_key,
+                    table,
+                    pattern,
+                    mirror: [options.mirror_x, options.mirror_y],
+                })
             } else {
                 Err(RenderError::Unsupported)
             };

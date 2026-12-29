@@ -117,6 +117,7 @@ impl Renderer {
             prepared.push((
                 image.id(),
                 Rc::new(Resident {
+                    unused: Default::default(),
                     srgb_view: image.format().is_srgb().then(|| gpu.srgb_view()),
                     reservation,
                     owner: image.downgrade(),

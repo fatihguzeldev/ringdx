@@ -595,3 +595,8 @@ fn pixel_flow_resolves_static_render_target_writes_and_uniform_derivatives() {
     code[8] = 0x800f0800;
     assert!(parse(&code).is_err());
 }
+
+#[test]
+fn directdraw_native_blits_and_layer_keys_validate() {
+    validate_source(include_str!("../src/webgpu/composite.wgsl"));
+}

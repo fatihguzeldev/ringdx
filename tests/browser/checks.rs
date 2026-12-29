@@ -122,6 +122,7 @@ impl Probe {
         Ok(())
     }
     pub async fn verify_flips(&mut self) -> Result<(), JsValue> {
+        verify_native_blits(&mut self.renderer).await?;
         let dd = dd::DirectDraw::new(dd::Version::V7);
         dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })
             .map_err(js)?;

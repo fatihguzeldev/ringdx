@@ -15,6 +15,7 @@ mod grid;
 mod mip;
 mod modern;
 mod modern_buffers;
+mod native_blit;
 mod predication;
 mod prepare;
 mod programmable;
@@ -67,6 +68,7 @@ use std::{
 type Result<T> = std::result::Result<T, RenderError>;
 
 struct Resident {
+    unused: std::cell::OnceCell<wgpu::Texture>,
     reservation: Option<crate::graphics::VideoReservation>,
     owner: WeakImage,
     gpu: GpuImage,
@@ -178,6 +180,7 @@ pub struct Renderer {
     overlay: overlay::Cache,
     compositor: Option<composite::Compositor>,
     key_pipeline: Option<wgpu::RenderPipeline>,
+    native_blits: native_blit::Pipelines,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
     srgb_stretch_pipeline: Option<wgpu::RenderPipeline>,
     display_copy_pipelines: std::collections::HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
@@ -375,6 +378,7 @@ impl Renderer {
             overlay: Default::default(),
             compositor: None,
             key_pipeline: None,
+            native_blits: Default::default(),
             stretch_pipeline: None,
             srgb_stretch_pipeline: None,
             display_copy_pipelines: Default::default(),
@@ -639,6 +643,7 @@ impl Renderer {
         self.stats.texture_bytes_uploaded += bytes;
         img.uploaded();
         let record = Rc::new(Resident {
+            unused: Default::default(),
             reservation,
             owner: img.downgrade(),
             srgb_view: img.format().is_srgb().then(|| {
@@ -1869,6 +1874,9 @@ impl Render for Renderer {
     }
     fn resolve_indexed(&mut self, indices: &Image, palette: &Image) -> Result<Image> {
         self.indexed_image(indices, palette)
+    }
+    fn blit_native(&mut self, blit: crate::graphics::NativeBlit<'_>) -> Result<()> {
+        self.copy_native(blit)
     }
     fn blit_source_key(&mut self, blit: crate::graphics::SourceKeyBlit<'_>) -> Result<()> {
         self.copy_keyed(blit)

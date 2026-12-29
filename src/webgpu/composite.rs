@@ -71,6 +71,15 @@ pub(super) fn layer_pipeline_with_layout(
     layout: Option<&wgpu::PipelineLayout>,
 ) -> wgpu::RenderPipeline {
     let module = d.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
+    let targets = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let color = [targets(format)];
+    let native = [targets(format), targets(wgpu::TextureFormat::R8Uint)];
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("DirectDraw display layers"),
         layout,
@@ -87,11 +96,11 @@ pub(super) fn layer_pipeline_with_layout(
             module: &module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: if entry == "native_blit_x" {
+                &native
+            } else {
+                &color
+            },
         }),
         multiview_mask: None,
         cache: None,
@@ -138,22 +147,21 @@ impl Compositor {
         self.current = Some(ramp.clone());
     }
 }
-fn kind(f: PixelFormat) -> u32 {
+pub(super) fn kind(f: PixelFormat) -> u32 {
     match f {
         PixelFormat::Index8 => 1,
         PixelFormat::Rgb555 => 2,
         PixelFormat::Rgb565 => 3,
         PixelFormat::Argb8888 => 5,
+        PixelFormat::Xrgb8888 => 6,
         _ => 4,
     }
-}
-fn key_preserved(f: PixelFormat) -> bool {
-    !matches!(f, PixelFormat::Rgb555 | PixelFormat::Xrgb8888)
 }
 impl Renderer {
     fn display_input(
         &mut self,
         layer: &Layer<'_>,
+        keyed: bool,
     ) -> Result<(wgpu::TextureView, Option<wgpu::TextureView>)> {
         let index = layer.image.format() == PixelFormat::Index8;
         let img = if index {
@@ -161,17 +169,22 @@ impl Renderer {
         } else {
             layer.image.clone()
         };
-        let color = self.gpu(&img)?;
+        let color = self.realize(&img, false)?;
         let raw = if index {
             Some(
                 self.indexed
                     .index_view(layer.image.id())
                     .ok_or(RenderError::InvalidCall)?,
             )
+        } else if keyed && matches!(img.format(), PixelFormat::Rgb555 | PixelFormat::Xrgb8888) {
+            Some(
+                self.unused_texture(&color, &img)?
+                    .create_view(&Default::default()),
+            )
         } else {
             None
         };
-        Ok((color.view, raw))
+        Ok((color.gpu.view.clone(), raw))
     }
     /// false selects the native-byte fallback for color keys or coordinates that
     /// cannot be represented by this shader without losing bits.
@@ -203,10 +216,7 @@ impl Renderer {
             let sh = (v - t) as u32;
             let ox = (i64::from(clip[2] - 1) - i64::from(x)) as u64;
             let oy = (i64::from(clip[3] - 1) - i64::from(y)) as u64;
-            if (layer.source_key.is_some() && !key_preserved(layer.image.format()))
-                || (layer.destination_key.is_some() && !key_preserved(primary.image.format()))
-                || ox * u64::from(sw) > u64::from(u32::MAX)
-                || oy * u64::from(sh) > u64::from(u32::MAX)
+            if ox * u64::from(sw) > u64::from(u32::MAX) || oy * u64::from(sh) > u64::from(u32::MAX)
             {
                 return Ok(false);
             }
@@ -237,13 +247,17 @@ impl Renderer {
             }
             visible.push((layer, clip, uniform));
         }
-        let base = self.display_input(primary)?;
+        let base = self.display_input(
+            primary,
+            primary.source_key.is_some()
+                || overlays.iter().any(|layer| layer.destination_key.is_some()),
+        )?;
         let mut prepared = Vec::new();
         for (layer, clip, params) in visible {
             let input = if std::ptr::eq(layer, primary) {
                 base.clone()
             } else {
-                self.display_input(layer)?
+                self.display_input(layer, layer.source_key.is_some())?
             };
             prepared.push((input, clip, params));
         }

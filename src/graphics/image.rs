@@ -1093,6 +1093,29 @@ impl Image {
             _ => None,
         }
     }
+    /// GPU color writes preserve native X bits held in the CPU shadow until
+    /// a native-word blit needs its own GPU plane.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn unused_plane(&self) -> Result<Vec<u8>, ImageError> {
+        let Some((offset, mask)) = self.unused_bits() else {
+            return Ok(Vec::new());
+        };
+        self.ensure_native_storage()?;
+        let bytes = self.0.bytes.try_borrow().map_err(|_| ImageError::Busy)?;
+        let mut plane = Vec::new();
+        plane
+            .try_reserve_exact(self.width() as usize * self.height() as usize)
+            .map_err(|_| ImageError::OutOfMemory)?;
+        for row in bytes.chunks_exact(self.pitch() as usize) {
+            plane.extend(
+                row.chunks_exact(self.format().bytes_per_pixel() as usize)
+                    .take(self.width() as usize)
+                    .map(|word| word[offset] & mask),
+            );
+        }
+        Ok(plane)
+    }
+
     /// The RGB GPU allocation omits X bits. Preserve them alongside GPU-only
     /// color data so an exact native color key or later lock can observe them.
     #[cfg(target_arch = "wasm32")]
@@ -1142,7 +1165,17 @@ impl Image {
     }
     /// Install a completed transfer only while its original contents are current.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn accept_readback(&self, revision: u64, mut bytes: Vec<u8>) -> bool {
+    pub(crate) fn accept_readback(&self, revision: u64, bytes: Vec<u8>) -> bool {
+        self.accept_native_readback(revision, bytes, None)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn accept_native_readback(
+        &self,
+        revision: u64,
+        mut bytes: Vec<u8>,
+        plane: Option<(&[u8], usize)>,
+    ) -> bool {
         if self.revision() != revision || self.cpu_is_current() || self.leased() {
             return false;
         }
@@ -1162,11 +1195,25 @@ impl Image {
             .expect("validated layout") as usize;
         let unused = self.unused_bits();
         if used < pitch || unused.is_some() {
-            for (dest, old) in bytes.chunks_exact_mut(pitch).zip(data.chunks_exact(pitch)) {
+            if let Some((values, stride)) = plane
+                && (stride < self.width() as usize
+                    || values.len() / stride < self.height() as usize)
+            {
+                return false;
+            }
+            for (y, (dest, old)) in bytes
+                .chunks_exact_mut(pitch)
+                .zip(data.chunks_exact(pitch))
+                .enumerate()
+            {
                 dest[used..].copy_from_slice(&old[used..]);
                 if let Some((offset, mask)) = unused {
-                    for i in (offset..used).step_by(self.format().bytes_per_pixel() as usize) {
-                        dest[i] = (dest[i] & !mask) | (old[i] & mask);
+                    for (x, i) in (offset..used)
+                        .step_by(self.format().bytes_per_pixel() as usize)
+                        .enumerate()
+                    {
+                        let value = plane.map_or(old[i], |(values, stride)| values[y * stride + x]);
+                        dest[i] = (dest[i] & !mask) | (value & mask);
                     }
                 }
             }

@@ -215,7 +215,13 @@ impl Renderer {
             .width()
             .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let stencil_size = u64::from(stencil_pitch) * u64::from(image.height());
-        let size = depth_size + if separate_stencil { stencil_size } else { 0 };
+        let unused = self.images.get(&image.id()).and_then(|r| r.unused.get());
+        let size = depth_size
+            + if separate_stencil || unused.is_some() {
+                stencil_size
+            } else {
+                0
+            };
         if size > self.limits.max_buffer_size {
             return Err(RenderError::OutOfMemory);
         }
@@ -247,8 +253,12 @@ impl Renderer {
             },
             image::extent(image.width(), image.height()),
         );
-        if separate_stencil {
-            source.aspect = wgpu::TextureAspect::StencilOnly;
+        if separate_stencil || unused.is_some() {
+            if let Some(plane) = unused {
+                source = plane.as_image_copy();
+            } else {
+                source.aspect = wgpu::TextureAspect::StencilOnly;
+            }
             encoder.copy_texture_to_buffer(
                 source,
                 wgpu::TexelCopyBufferInfo {
@@ -283,10 +293,26 @@ impl Renderer {
         if image.leased() || image.revision() != pending.revision {
             return Err(RenderError::WouldBlock);
         }
-        let bytes = pending
-            .map
-            .read(|bytes| pending.layout.decode(image, bytes))?;
-        if !image.accept_readback(pending.revision, bytes) {
+        let accepted = pending.map.read(|bytes| {
+            let plane = match pending.layout {
+                PixelLayout::Linear {
+                    depth_size,
+                    stencil_pitch,
+                    separate_stencil: false,
+                    ..
+                } if bytes.len() > depth_size as usize => {
+                    Some((&bytes[depth_size as usize..], stencil_pitch as usize))
+                }
+                _ => None,
+            };
+            let native = pending.layout.decode(image, bytes)?;
+            Ok(if plane.is_some() {
+                image.accept_native_readback(pending.revision, native, plane)
+            } else {
+                image.accept_readback(pending.revision, native)
+            })
+        })?;
+        if !accepted {
             return Err(RenderError::WouldBlock);
         }
         self.stats.readbacks += 1;

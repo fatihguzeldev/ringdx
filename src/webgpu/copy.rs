@@ -157,10 +157,26 @@ impl Renderer {
             }
             encoder.copy_texture_to_texture(input, output, extent);
         }
-        let command = encoder.finish();
-        dest.copy_unused_bits(source, region, x, y)
-            .map_err(|_| RenderError::WouldBlock)?;
-        self.queue.submit([command]);
+        if src.unused.get().is_some() || dst.unused.get().is_some() {
+            let from = self.unused_texture(&src, source)?;
+            let to = self.unused_texture(&dst, dest)?;
+            let mut output = to.as_image_copy();
+            output.origin.x = x;
+            output.origin.y = y;
+            if source.id() == dest.id() {
+                let temp = self.snapshot_region(&mut encoder, from, region);
+                encoder.copy_texture_to_texture(temp.texture().as_image_copy(), output, extent);
+            } else {
+                let mut input = from.as_image_copy();
+                input.origin.x = region.left;
+                input.origin.y = region.top;
+                encoder.copy_texture_to_texture(input, output, extent);
+            }
+        } else {
+            dest.copy_unused_bits(source, region, x, y)
+                .map_err(|_| RenderError::WouldBlock)?;
+        }
+        self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())
     }

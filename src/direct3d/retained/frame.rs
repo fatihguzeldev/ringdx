@@ -142,6 +142,7 @@ pub struct FrameData {
     pub(super) traversal: u32,
     pub(super) background: u32,
     pub(super) node: Node,
+    pub(super) moves: Vec<Move>,
 }
 impl Default for FrameData {
     fn default() -> Self {
@@ -155,6 +156,7 @@ impl Default for FrameData {
             traversal: 3,
             background: 0xff000000,
             node: Node::default(),
+            moves: vec![],
         }
     }
 }
@@ -175,6 +177,7 @@ impl Frame {
     pub fn clone_frame(&self) -> Result<Self> {
         let mut data = self.data().clone();
         data.children.clear();
+        data.moves.clear();
         data.parent = Weak::new();
         data.world = World::default();
         self.factory().object(Class::Frame, data)

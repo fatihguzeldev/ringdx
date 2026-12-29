@@ -290,3 +290,49 @@ fn callbacks_clip_and_material_only_change() -> Result<()> {
     assert_eq!(calls.get(), 2);
     Ok(())
 }
+#[test]
+fn keys_tick_in_set_order_then_call_snapshot() -> Result<()> {
+    let f = Direct3DRMCreate()?;
+    let parent = f.create_frame(None)?;
+    let child = f.create_frame(Some(&parent))?;
+    let animation = f.create_animation(Some(&child))?;
+    let end = animation.add_key(2., KeyValue::Position([1.; 3]))?;
+    let snapshot = animation.keys();
+    assert_eq!(animation.add_key(2., KeyValue::Position([2.; 3]))?, end);
+    assert_eq!(snapshot[0].value, KeyValue::Position([1.; 3]));
+    animation.add_key(0., KeyValue::Position([0.; 3]))?;
+    animation.add_key(0., KeyValue::Rotation(Quaternion { s: 1., v: [0.; 3] }))?;
+    animation.add_key(2., KeyValue::Rotation(Quaternion { s: -1., v: [0.; 3] }))?;
+    assert_eq!(
+        animation.modify_key(Key {
+            id: end,
+            time: 3.,
+            value: KeyValue::Scale([0.; 3])
+        }),
+        Err(Error::INCOMPATIBLE_KEY)
+    );
+    let set = f.create_animation_set()?;
+    set.add(&animation)?;
+    let order = Rc::new(RefCell::new(vec![]));
+    for (frame, post, i) in [(&parent, false, 1), (&parent, true, 3), (&child, false, 2)] {
+        let calls = order.clone();
+        frame.on_move(post, move |frame, _| {
+            if i == 1 {
+                frame.remove_child(&frame.children()[0])?
+            }
+            if i == 2 {
+                assert_eq!(frame.transform([0.; 3]), [1.; 3]);
+            }
+            calls.borrow_mut().push(i);
+            Ok(())
+        })?;
+    }
+    f.tick(1.)?;
+    assert_eq!(*order.borrow(), [1, 2, 3]);
+    animation.set_options(6)?;
+    set.set_time(2.)?;
+    assert_eq!(child.local_matrix(), IDENTITY);
+    animation.delete_key(end)?;
+    assert_eq!(animation.delete_key(end), Err(Error::NO_SUCH_KEY));
+    Ok(())
+}

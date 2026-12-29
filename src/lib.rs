@@ -26,3 +26,6 @@ mod webgpu {
     mod stream;
     mod uav_budget;
 }
+
+#[cfg(test)]
+pub(crate) mod test_alloc;

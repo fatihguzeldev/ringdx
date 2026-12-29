@@ -8,6 +8,7 @@ import { reference } from "./reference.mjs";
 import { verifyFixedTessellation, verifyTessellationShaders } from "./tessellation.mjs";
 
 const errors = [];
+const verified = [];
 addEventListener("error", (e) => errors.push(e.message));
 addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
 
@@ -372,7 +373,10 @@ async function verifyModernD3d11(probe) {
 
 async function verify(candidate, check, ...args) {
   try {
-    return await candidate[check](...args);
+    const value = await candidate[check](...args);
+    verified.push({ check, arguments: args.map(arg =>
+      ["boolean", "number", "string"].includes(typeof arg) ? arg : null) });
+    return value;
   } catch (cause) {
     throw Error(check + " failed: " + cause);
   }
@@ -1570,6 +1574,7 @@ async function run() {
     grant,
     features: baseline.features,
     limits: baseline.limits,
+    verified,
     modernD3d11Limits: Object.fromEntries(
       ["texture2D", "texture3D", "textureArrayLayers", "vertexStreams", "renderTargets", "bufferBytes"]
         .map((name, index) => [name, d3d11Limits[index]]),

@@ -1908,7 +1908,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
-                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+                MapMode, OutputUav, OutputUavSlot, StreamOutputElement, StreamOutputTarget,
+                Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, modern::Viewport, programmable::Assembly},
@@ -1927,11 +1928,26 @@ impl Probe {
             bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
         }, 8).map_err(js)?;
         let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
-        let vs = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let bytecode = modern_shader_bytes::terminal_vertex_id_patch_input(0);
+        let vs = device.create_vertex_shader(&bytecode).map_err(js)?;
+        let capture = device.create_geometry_shader_with_stream_output(&bytecode, &[
+            StreamOutputElement {
+                semantic: Some("SV_Position"), semantic_index: 0, first_component: 0,
+                components: 4, output_slot: 0,
+            },
+        ], &[16], false).map_err(js)?;
         let ps = device.create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(true)).map_err(js)?;
         let mut outputs = Vec::new();
         let mut storage = Vec::new();
         let guard = [77u32; 16];
+        // Just two vertices fit past the sentinel. A complete triangle must
+        // overflow without writing even a prefix. The pixel draw consumes that
+        // GPU predicate before the application ever observes a query result.
+        let feedback = device.create_buffer(BufferDesc {
+            byte_width: 64, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, Some(bytemuck::bytes_of(&guard))).map_err(js)?;
+        let overflow = device.create_stream_output_overflow_predicate(None).map_err(js)?;
+        let so = device.create_stream_output_statistics(None).map_err(js)?;
         for _ in 0..8 {
             let buffer = device.create_storage_buffer(BufferDesc {
                 byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
@@ -1958,13 +1974,22 @@ impl Probe {
         context.end_occlusion_predicate(renderer, &never_visible).map_err(js)?;
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.set_vertex_shader(Some(&vs)).map_err(js)?;
+        deferred.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        deferred.set_geometry_shader(Some(&capture)).map_err(js)?;
+        deferred.set_stream_output_targets(&[Some(StreamOutputTarget {
+            buffer: &feedback, offset: 32,
+        })]).map_err(js)?;
+        deferred.begin_occlusion_predicate(&overflow).map_err(js)?;
+        deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
+        deferred.end_occlusion_predicate(&overflow).map_err(js)?;
+        deferred.set_stream_output_targets(&[]).map_err(js)?;
+        deferred.set_geometry_shader(None).map_err(js)?;
         deferred.set_pixel_shader(Some(&ps)).map_err(js)?;
         deferred.set_cull_mode(Cull::None).map_err(js)?;
         deferred.set_viewport(Some(Viewport { x: -2., y: -2., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
-        deferred.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         deferred.set_output_merger(Some((&[], Some(&depth))), Some((0, &outputs))).map_err(js)?;
         deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
-        deferred.set_predication(Some(&never_visible), false).map_err(js)?;
+        deferred.set_predication(Some(&overflow), true).map_err(js)?;
         deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
         deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
         deferred.set_predication(Some(&never_visible), true).map_err(js)?;
@@ -1980,6 +2005,7 @@ impl Probe {
         ).map_err(js)?;
         let statistics = device.create_pipeline_statistics_query().map_err(js)?;
         context.begin_pipeline_statistics(&statistics).map_err(js)?;
+        context.begin_stream_output_statistics(&so).map_err(js)?;
         for vertices in [None, Some(0), Some(3)] {
             if let Some(value) = vertices {
                 context.set_compute_unordered_access_view_with_initial_count(0, Some(&counter), value).map_err(js)?;
@@ -1988,6 +2014,7 @@ impl Probe {
             }
             context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
         }
+        context.end_stream_output_statistics(renderer, &so).map_err(js)?;
         context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != reads || map_count()? != before_maps {
@@ -1995,12 +2022,23 @@ impl Probe {
         }
         let result = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?
             .ok_or_else(|| js("missing replay statistics"))?;
-        if result.ia_vertices != 6 || result.ia_primitives != 2 {
+        let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&so)).await?
+            .ok_or_else(|| js("missing stream output statistics"))?;
+        if measured.primitives_written != 0 || measured.primitives_storage_needed != 2 {
+            return Err(js(format!("unexpected overflow counts {measured:?}")));
+        }
+        if result.ia_vertices != 12 || result.ia_primitives != 4 {
             return Err(js(format!("unexpected predicated replay counts {result:?}")));
         }
         let staging = device.create_buffer(BufferDesc {
             byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&guard) {
+            return Err(js("SO overflow wrote a partial triangle"));
+        }
+        map.unmap().map_err(js)?;
         for (slot, buffer) in storage.iter().enumerate() {
             context.copy_buffer_with_renderer(renderer, &staging, buffer).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;

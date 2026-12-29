@@ -108,14 +108,12 @@ impl Graph {
                 }
                 (12, [ty, selector, default, cases @ ..]) if !values.scalar_float(*ty, at)? => {
                     let selector = values.relative(*selector, at, allowed)?;
-                    let forward =
-                        |v| target(v).and_then(|to| if to > id { Ok(to) } else { Err(bad()) });
                     Exit::Switch(Box::new(Switch::parse(
                         selector,
-                        forward(*default)?,
+                        target(*default)?,
                         cases,
                         values,
-                        forward,
+                        target,
                         at,
                     )?))
                 }
@@ -155,18 +153,6 @@ impl Graph {
                             return Err(bad());
                         }
                         *edges += 1;
-                    }
-                    for (&from, &(_, edges)) in &input {
-                        let expected = match blocks.get(from).map(|b| &b.exit) {
-                            Some(Exit::Switch(s)) => {
-                                s.targets.get(&id).map_or(0, Vec::len)
-                                    + usize::from(s.default == id)
-                            }
-                            _ => 1,
-                        };
-                        if edges != expected {
-                            return Err(bad());
-                        }
                     }
                     if body.sig.stage == 14 {
                         body.track_join(
@@ -228,6 +214,23 @@ impl Graph {
         if blocks.len() != count || !matches!(blocks.last().unwrap().exit, Exit::Return) {
             return Err(invalid(body.at));
         }
+        // Backward switch edges can contribute several identical inputs to a
+        // header. Its phi was parsed before the latch targets were known.
+        for (id, list) in phis.iter().enumerate() {
+            for phi in list {
+                for (&from, &(_, edges)) in &phi.input {
+                    let expected = match &blocks[from].exit {
+                        Exit::Switch(s) => {
+                            s.targets.get(&id).map_or(0, Vec::len) + usize::from(s.default == id)
+                        }
+                        _ => 1,
+                    };
+                    if edges != expected {
+                        return Err(invalid(body.at));
+                    }
+                }
+            }
+        }
         // Every forward successor already has a join. Intersect their
         // postdominator chains, ignoring a loop's back edge.
         fn common(blocks: &[Block], mut a: usize, mut b: usize) -> usize {
@@ -246,6 +249,25 @@ impl Graph {
                 // postdominator candidate. An actual exit must precede it.
                 Exit::Jump(to) if to <= id => Some((to, id + 1)),
                 Exit::Branch(_, a, b) if a.min(b) <= id => Some((a.min(b), a.max(b))),
+                Exit::Switch(ref s)
+                    if s.targets
+                        .first_key_value()
+                        .is_some_and(|(&key, _)| key <= id) =>
+                {
+                    let mut targets = s.targets.keys().copied();
+                    let header = targets.next().unwrap();
+                    let mut after = targets.next().ok_or_else(|| invalid(body.at))?;
+                    if after <= id {
+                        return Err(ShaderError::unsupported(
+                            body.at,
+                            "DXIL switch with multiple loop headers",
+                        ));
+                    }
+                    for to in targets {
+                        after = common(&blocks, after, to)
+                    }
+                    Some((header, after))
+                }
                 _ => None,
             };
             let join = if let Some((header, after)) = back {
@@ -425,6 +447,7 @@ impl Graph {
         let multiple = self.blocks[header..latch].iter().any(|b| match b.exit {
             Exit::Jump(target) => target == header,
             Exit::Branch(_, yes, no) => yes == header || no == header,
+            Exit::Switch(ref s) => s.targets.contains_key(&header),
             _ => false,
         });
         let mut join = header;
@@ -438,7 +461,7 @@ impl Graph {
             header,
             latch,
             join,
-            early: early || multiple,
+            early: early || multiple || matches!(self.blocks[latch].exit, Exit::Switch(_)),
         }))
     }
 
@@ -643,5 +666,48 @@ mod tests {
         assert_eq!(phi.args.len(), 7);
         phi.args.truncate(5);
         assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+    }
+
+    #[test]
+    fn switch_back_edges_count_each_incoming_label() {
+        use crate::shaders::dxbc::{
+            container::Parts,
+            dxil::{decode, lower},
+        };
+        let parts = Parts::parse(MULTI_WIDE).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let values = super::Values::parse(&records, chunk.offset, 0, 1).unwrap();
+        let mut constants = values
+            .values
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| match v {
+                super::Value::Constant(n, false) => Some((i as u64, *n)),
+                _ => None,
+            });
+        let (first, n) = constants.next().unwrap();
+        let (second, _) = constants.find(|&(_, v)| v != n).unwrap();
+        // Replace block 4's conditional branch with a switch. The default
+        // and first label both go to header 2, the second reaches exit 5.
+        let latch = records
+            .iter_mut()
+            .rev()
+            .find(|r| r.block == 12 && r.code == 11 && r.args == [5, 2, 1])
+            .unwrap();
+        latch.code = 12;
+        latch.args = vec![3, 2, 2, first, 2, second, 5];
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        for phi in records
+            .iter_mut()
+            .filter(|r| r.block == 12 && r.code == 16 && r.args.len() == 7)
+        {
+            phi.args.extend_from_within(5..7)
+        }
+        let program = lower::program(&parts, stage, &records, chunk.offset).unwrap();
+        let bytes = parts
+            .with_specialized_program(MULTI_WIDE, &program.words)
+            .unwrap();
+        validate(&bytes)
     }
 }

@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::*;
 
-const HEADER: u32 = 35;
+const HEADER: u32 = 36;
 const ENTRY: u32 = 5;
 
 pub(in crate::direct3d::d3d12) struct AddressTable<'a> {
@@ -15,6 +15,9 @@ pub(in crate::direct3d::d3d12) struct AddressTable<'a> {
 }
 
 impl Indirect {
+    pub(in crate::direct3d::d3d12) fn draw_fields(&self) -> Option<&[[u32; 4]]> {
+        self.roots.as_ref()?.draw_fields.as_deref()
+    }
     pub(in crate::direct3d::d3d12) fn prepare_inputs<'a>(
         &self,
         live: &'a [Buffer],
@@ -23,8 +26,11 @@ impl Indirect {
     ) -> Result<AddressTable<'a>> {
         let mut buffers = Vec::new();
         let mut bytes = u64::from(HEADER * 4) + u64::from(self.max) * u64::from(self.stride);
+        let fields = self.draw_fields().unwrap_or_default();
+        bytes += fields.len() as u64 * 16;
+        let need_views = !self.inputs.is_empty() || fields.iter().any(|f| f[3] == 0);
         if self.max != 0 {
-            for buffer in live {
+            for buffer in live.iter().filter(|_| need_views) {
                 let rights = states
                     .indirect_inputs(buffer, S::VERTEX_AND_CONSTANT_BUFFER | S::INDEX_BUFFER)?;
                 if rights == 0 {
@@ -72,8 +78,10 @@ impl Indirect {
             .as_ref()
             .map_or(self.inputs.len() as u32 * 4, |_| self.prefix / 4);
         header[34] = n;
+        let fields = self.draw_fields().unwrap_or_default();
+        header[35] = fields.len() as u32;
         let mut words = header.to_vec();
-        let mut offset = (HEADER + n * ENTRY) * 4;
+        let mut offset = (HEADER + n * ENTRY + header[35] * 4) * 4;
         let packed = BufferMemory::zeroed(table.bytes);
         let mut records = None;
         for (buffer, rights) in table.buffers {
@@ -92,6 +100,7 @@ impl Indirect {
             gpu.copy_modern_buffer(buffer.memory(), start, &packed, offset, buffer.size())?;
             offset += buffer.size().next_multiple_of(4);
         }
+        words.extend(fields.iter().flatten().copied());
         let metadata = BufferMemory::new(words.into_iter().flat_map(u32::to_le_bytes).collect());
         gpu.copy_modern_buffer(&metadata, 0, &packed, 0, metadata.size())?;
         let offset = if let Some(start) = records {
@@ -142,7 +151,7 @@ impl Indirect {
         states: &mut GroupStates<'a>,
         limit: u64,
     ) -> Result<Vec<Projection<'a>>> {
-        if self.max == 0 {
+        if self.max == 0 || self.draw_fields().is_some() {
             return Ok(Vec::new());
         }
         let mut result = Vec::new();

@@ -129,7 +129,7 @@ impl Group {
         let mut projections = Vec::new();
         self.visit(|command, bindings| {
             if let Command::Indirect(cmd) = command
-                && !cmd.inputs.is_empty()
+                && (!cmd.inputs.is_empty() || cmd.draw_fields().is_some())
             {
                 tables.push(cmd.prepare_inputs(
                     &self.live_inputs,
@@ -157,6 +157,14 @@ impl Group {
             if let Command::Indirect(cmd) = command {
                 if bindings.resolved.is_some() {
                     let roots = projections.next().unwrap();
+                    if cmd.draw_fields().is_some() {
+                        return cmd.draw_inputs(
+                            renderer,
+                            &bindings.graphics,
+                            &bindings.queries,
+                            inputs.next().unwrap(),
+                        );
+                    }
                     if let Some(layout) = bindings.resolved.and_then(|r| r.stream.as_ref()) {
                         return cmd.dispatch_roots(
                             renderer,

@@ -79,6 +79,7 @@ pub(in crate::direct3d::d3d12) struct Pending {
     pipeline: Rc<Pipeline>,
     args: Arguments,
     stream: bool,
+    pub(in crate::direct3d::d3d12) draw_fields: Option<Vec<[u32; 4]>>,
 }
 
 impl State {
@@ -105,12 +106,36 @@ impl State {
             return Err(Error::INVALID_ARGUMENT);
         }
         let stream = max > 1 && op == IndirectOperation::Dispatch;
-        if !stream
-            && max > 1
-            && (counted || !layout.ia.is_empty() || op == IndirectOperation::DispatchMesh)
-        {
-            return Err(Error::UNSUPPORTED);
-        }
+        let draw_fields = if !stream && max > 1 && (counted || !layout.ia.is_empty()) {
+            if op == IndirectOperation::DispatchMesh {
+                return Err(Error::UNSUPPORTED);
+            }
+            let mut fields = Vec::new();
+            for f in &layout.fields {
+                for input in &pipeline.inputs {
+                    if pipeline.root.regions[input.region].index != f.index {
+                        continue;
+                    }
+                    let slot = match input.stage {
+                        Destination::Shader(Stage::Vertex) => input.slot,
+                        Destination::Shader(Stage::Pixel) => 14 + input.slot,
+                        _ => return Err(Error::UNSUPPORTED),
+                    };
+                    let count = match f.kind {
+                        Kind::Constants(count) => count,
+                        Kind::Cbv => 0,
+                        _ => return Err(Error::UNSUPPORTED),
+                    };
+                    fields.push([slot, f.offset / 4, f.first, count]);
+                }
+            }
+            Some(fields)
+        } else {
+            if max > 1 && op == IndirectOperation::DispatchMesh {
+                return Err(Error::UNSUPPORTED);
+            }
+            None
+        };
         let saved = args.clone();
         for f in &layout.fields {
             match f.kind {
@@ -126,6 +151,7 @@ impl State {
             pipeline: pipeline.clone(),
             args: saved,
             stream,
+            draw_fields,
         })
     }
 }

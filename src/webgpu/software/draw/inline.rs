@@ -785,3 +785,38 @@ fn inline_attribute_{index}(row: u32, field: u32, size: u32, format: u32, compon
     source.push_str("return values;\n}\n");
     source
 }
+
+// Both the packed and the separate constant files expose the same register
+// arrays. Keep the existing backing for the unmodified part of every row.
+pub(super) fn address_constants(source: &mut String, draw: &Draw<'_>) {
+    for cb in draw.pipeline.constant_buffers() {
+        let stage = match cb.stage {
+            crate::shaders::ShaderStage::Vertex => "vs",
+            crate::shaders::ShaderStage::Pixel => "ps",
+        };
+        let field = format!("cb_{stage}_{}", cb.slot);
+        let from = format!("{field}[");
+        let accessor = format!("indirect_{}(", cb.binding());
+        let mut object = None;
+        while let Some(i) = source.rfind(&from) {
+            let start = source[..i]
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_')
+                .map_or(0, |j| j + 1);
+            object.get_or_insert_with(|| source[start..i + field.len()].to_owned());
+            let first = i + from.len();
+            let mut depth = 1;
+            let end = source[first..]
+                .bytes()
+                .position(|b| {
+                    depth += i32::from(b == b'[') - i32::from(b == b']');
+                    depth == 0
+                })
+                .expect("generated constant register");
+            source.replace_range(first + end..first + end + 1, ")");
+            source.replace_range(start..first, &accessor);
+        }
+        if let Some(name) = object {
+            writeln!(source,"fn {accessor}index:u32)->vec4u {{return record_constant({}u,index,{name}[index]);}}",cb.binding()).unwrap();
+        }
+    }
+}

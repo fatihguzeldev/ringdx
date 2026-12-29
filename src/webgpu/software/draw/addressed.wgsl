@@ -1,5 +1,5 @@
 // The first 33 words map IA slots to one-based offsets within the current
-// record. Address entries follow the prefix length and table count.
+// record. Prefix length, address and root row counts precede both tables.
 var<private> record_start: u32;
 fn stream_draw(base: u32) -> u32 {
     record_start = base;
@@ -25,7 +25,7 @@ fn record_view(slot: u32) -> vec4u {
     }
     var view = vec4u(0u);
     for (var i = 0u; i < draw_records[34u]; i++) {
-        let p = 35u + i * 5u;
+        let p = 36u + i * 5u;
         let start = draw_records[p];
         let carry = u32(lo < start);
         let size = draw_records[p + 2u];
@@ -64,4 +64,43 @@ fn record_attribute(slot: u32, row: u32, field: u32, size: u32, format: u32, com
         words[word] = dx_ia_join_words(draw_records[p], second, shift);
     }
     return inline_decode(words, format, components, default_w);
+}
+
+// A root row selects a constant register file and a field in this record.
+// A zero word count denotes an aligned CBV. Partial constants preserve the
+// caller's original words outside the indicated range.
+fn record_constant(slot:u32, register_index:u32, initial:vec4u)->vec4u {
+    var value=initial;
+    let table=36u+draw_records[34u]*5u;
+    for (var i=0u;i<draw_records[35u];i++) {
+        let row=table+4u*i;
+        if draw_records[row]!=slot {continue;}
+        let at=record_start+draw_records[row+1u];
+        let first=draw_records[row+2u];
+        let count=draw_records[row+3u];
+        if count!=0u {
+            for(var lane=0u;lane<4u;lane++) {
+                let word=register_index*4u+lane;
+                if word>=first && word-first<count {value[lane]=draw_records[at+word-first];}
+            }
+            continue;
+        }
+        let lo=draw_records[at];
+        let hi=draw_records[at+1u];
+        if (lo&255u)!=0u {return vec4u(0u);}
+        var resolved=0u;
+        for (var j=0u;j<draw_records[34u];j++) {
+            let p=36u+5u*j;
+            let start=draw_records[p];
+            let carry=u32(lo<start);
+            let delta=lo-start;
+            let bytes=draw_records[p+2u];
+            if hi<carry || hi-carry!=draw_records[p+1u] || delta>bytes || register_index>=(bytes-delta)/16u || (draw_records[p+4u]&1u)==0u {continue;}
+            if resolved!=0u {return vec4u(0u);}
+            resolved=draw_records[p+3u]+delta/4u+register_index*4u;
+        }
+        if resolved==0u {return vec4u(0u);}
+        for(var lane=0u;lane<4u;lane++) {value[lane]=draw_records[resolved+lane];}
+    }
+    return value;
 }

@@ -1119,6 +1119,9 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             key.dual_source,
         )
         .unwrap();
+        if key.addressed {
+            inline::address_constants(&mut fragment, draw);
+        }
         if key.counted {
             fragment.push_str(if key.addressed {
                 include_str!("draw/addressed.wgsl")

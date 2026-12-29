@@ -92,6 +92,23 @@ impl Numbers<'_> {
     }
 }
 impl Record {
+    fn pm_payload<'a>(&'a self, records: &'a [Record]) -> Result<&'a [u8]> {
+        let inline = self.child(records, "InlineData")?.ok_or_else(|| {
+            if self.children(records, "Url").next().is_some() {
+                Error::NO_INTERNET
+            } else {
+                Error::BAD_PM_DATA
+            }
+        })?;
+        if !self.values.is_empty()
+            || !inline.values.is_empty()
+            || !inline.strings.is_empty()
+            || !inline.children.is_empty()
+        {
+            return Err(Error::BAD_PM_DATA);
+        }
+        inline.progressive.as_deref().ok_or(Error::BAD_PM_DATA)
+    }
     fn numbers(&self) -> Numbers<'_> {
         Numbers(&self.values)
     }
@@ -113,6 +130,18 @@ impl Record {
         }
         Ok(first.map(|i| &records[i]))
     }
+}
+
+pub(super) fn pm_payload(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut records = decode::parse(bytes)?;
+    let mut objects = records.iter().filter(|r| r.kind == "ProgressiveMesh");
+    let pm = objects.next().ok_or(Error::BAD_PM_DATA)?;
+    if objects.next().is_some() {
+        return Err(Error::BAD_PM_DATA);
+    }
+    pm.pm_payload(&records)?;
+    let index = pm.children(&records, "InlineData").next().unwrap();
+    Ok(records[index].progressive.take().unwrap())
 }
 
 impl Factory {
@@ -162,7 +191,10 @@ impl Factory {
             .enumerate()
             .skip(1)
             .filter_map(|(i, r)| {
-                if !matches!(r.kind.as_str(), "Frame" | "Mesh" | "AnimationSet") {
+                if !matches!(
+                    r.kind.as_str(),
+                    "Frame" | "Mesh" | "ProgressiveMesh" | "AnimationSet"
+                ) {
                     return None;
                 }
                 match selection {
@@ -192,17 +224,35 @@ impl Factory {
                 }
             }
         }
-        self.assemble(&records, &selected, images, flags & 0x200 != 0)
-            .map_err(|err| match err {
-                Error::BAD_OBJECT | Error::BAD_VALUE | Error::ELEMENT_IN_USE => Error::BAD_FILE,
-                _ => err,
-            })
+        let mut progressive = BTreeMap::new();
+        for (i, record) in records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == "ProgressiveMesh")
+        {
+            let mesh = self.create_progressive_mesh()?;
+            mesh.load_x(record.pm_payload(&records)?, host)?;
+            mesh.set_name(&record.name)?;
+            progressive.insert(i, mesh);
+        }
+        self.assemble(
+            &records,
+            &selected,
+            images,
+            &progressive,
+            flags & 0x200 != 0,
+        )
+        .map_err(|err| match err {
+            Error::BAD_OBJECT | Error::BAD_VALUE | Error::ELEMENT_IN_USE => Error::BAD_FILE,
+            _ => err,
+        })
     }
     fn assemble(
         &self,
         records: &[Record],
         selected: &[usize],
         images: BTreeMap<String, Pixels>,
+        progressive: &BTreeMap<usize, ProgressiveMesh>,
         copy: bool,
     ) -> Result<SceneFile> {
         let root = self.create_frame(None)?;
@@ -328,6 +378,13 @@ impl Factory {
                         mesh.clone()
                     };
                     frame.add_visual(Visual::Mesh(m))?;
+                } else if let Some(mesh) = progressive.get(&id) {
+                    let m = if copy && id != child {
+                        mesh.duplicate()?
+                    } else {
+                        mesh.clone()
+                    };
+                    frame.add_visual(Visual::Progressive(m))?;
                 } else if let Some(next) = frames.get(&id) {
                     if next.parent().is_some() {
                         return Err(Error::BAD_FILE);
@@ -344,6 +401,9 @@ impl Factory {
                 ids.push(frame.id())
             } else if let Some(mesh) = meshes.get(id) {
                 root.add_visual(Visual::Mesh(mesh.clone()))?;
+                ids.push(mesh.id())
+            } else if let Some(mesh) = progressive.get(id) {
+                root.add_visual(Visual::Progressive(mesh.clone()))?;
                 ids.push(mesh.id())
             } else if let Some(set) = sets.get(id) {
                 animations.push(set.clone());

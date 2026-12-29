@@ -69,6 +69,7 @@ impl<'a> Input<'a> {
 enum Token<'a> {
     Word(&'a str),
     String(&'a str),
+    Progressive(&'a [u8]),
     Num(f64),
     Open,
     Close,
@@ -77,6 +78,7 @@ enum Token<'a> {
 const MAX_TOKENS: usize = 4 * 1024 * 1024;
 fn binary(bytes: &[u8], wide: bool) -> Result<Vec<Token<'_>>> {
     let mut input = Input(bytes);
+    let mut payloads = vec![];
     let mut out = vec![];
     while !input.0.is_empty() {
         if out.len() >= MAX_TOKENS {
@@ -114,12 +116,62 @@ fn binary(bytes: &[u8], wide: bool) -> Result<Vec<Token<'_>>> {
                     out.push(Token::Num(value));
                 }
             }
+            // DirectX 6.1 SDK pm_*.x stores an InlineData BINARY
+            // descriptor in the token stream and the actual data after
+            // TOKEN_BINARYDATA. Offsets include the 16-byte .x header.
+            10 if input.0.starts_with(&54u16.to_le_bytes()) => {
+                input.take(2)?;
+                if input.u16()? != 1
+                    || input.string()? != "pmxtox"
+                    || input.u16()? != 11
+                    || input.u16()? != 254
+                {
+                    return Err(Error::BAD_PM_DATA);
+                }
+                let mut offset = || -> Result<usize> {
+                    usize::try_from(u64::from_le_bytes(input.take(8)?.try_into().unwrap()))
+                        .map_err(|_| Error::BAD_PM_DATA)
+                };
+                let start = offset()?.checked_sub(16).ok_or(Error::BAD_PM_DATA)?;
+                let len = offset()?;
+                let end = start.checked_add(len).ok_or(Error::BAD_PM_DATA)?;
+                let mime_len = usize::from(input.u16()?);
+                if len == 0
+                    || mime_len != 0
+                        && !input
+                            .take(mime_len)?
+                            .eq_ignore_ascii_case(b"X-File/progressive-mesh")
+                {
+                    return Err(Error::BAD_PM_DATA);
+                }
+                payloads.push(start..end);
+                out.push(Token::Progressive(
+                    bytes.get(start..end).ok_or(Error::BAD_PM_DATA)?,
+                ));
+            }
+            55 if !payloads.is_empty() => {
+                let mut cursor = bytes.len() - input.0.len();
+                payloads.sort_unstable_by_key(|r| r.start);
+                for range in payloads.drain(..) {
+                    if range.start != cursor {
+                        return Err(Error::BAD_PM_DATA);
+                    }
+                    cursor = range.end;
+                }
+                if cursor != bytes.len() {
+                    return Err(Error::BAD_PM_DATA);
+                }
+                break;
+            }
             10 => out.push(Token::Open),
             11 => out.push(Token::Close),
             12..=20 | 40..=52 => (),
             31 => out.push(Token::Word("template")),
             _ => return Err(Error::BAD_FILE),
         }
+    }
+    if !payloads.is_empty() {
+        return Err(Error::BAD_PM_DATA);
     }
     Ok(out)
 }
@@ -201,6 +253,7 @@ pub(super) struct Record {
     pub name: String,
     pub guid: Option<u128>,
     pub values: Vec<f64>,
+    pub progressive: Option<Vec<u8>>,
     pub strings: Vec<String>,
     pub children: Vec<usize>,
     pub parent: Option<usize>,
@@ -252,6 +305,13 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Record>> {
             }
             Token::String(s) if parent != 0 => {
                 record.strings.push(s.to_owned());
+                i += 1;
+            }
+            Token::Progressive(data) if record.kind == "InlineData" => {
+                if record.progressive.is_some() {
+                    return Err(Error::BAD_PM_DATA);
+                }
+                record.progressive = Some(data.to_vec());
                 i += 1;
             }
             Token::Guid(g) if parent != 0 => {

@@ -630,6 +630,59 @@ impl Mesh {
 }
 
 impl Mesh {
+    /// Validate a complete native split before changing any held face. The
+    /// caller has already appended the new point and retains the inverse fan.
+    pub(super) fn update_fan(
+        &self,
+        vertex: usize,
+        position: Vec3,
+        edits: &[(usize, [Corner; 2])],
+        reverse: bool,
+    ) -> Result<()> {
+        let mut d = self.edit();
+        let mut changed = Vec::new();
+        changed.try_reserve(edits.len())?;
+        for &(index, pair) in edits {
+            let [old, new] = if reverse { [pair[1], pair[0]] } else { pair };
+            let mut corners = d.faces.get(index).ok_or(Error::BAD_PM_DATA)?.corners();
+            let c = corners
+                .iter_mut()
+                .find(|v| **v == old)
+                .ok_or(Error::BAD_PM_DATA)?;
+            *c = new;
+            let shape = Polygon::build(&corners, |v| {
+                if v == vertex {
+                    Some(position)
+                } else {
+                    d.positions.get(v).copied()
+                }
+            })?;
+            changed.push((index, corners, shape, old.vertex, new.vertex));
+        }
+        // Only the two endpoints can gain incident faces.
+        let last = d.positions.len() - 1;
+        d.incident[if reverse { vertex } else { last }].try_reserve(edits.len())?;
+        d.positions[vertex] = position;
+        d.bounds = None;
+        merge(&mut d.changes.vertices, vertex..vertex + 1);
+        for (index, corners, shape, from, to) in changed {
+            if from != to {
+                d.incident[from].retain(|&f| f != index);
+                d.incident[to].push(index);
+            }
+            let face = &d.faces[index];
+            let mut data = face.edit();
+            data.corners = corners;
+            data.shape = shape;
+            face.touch();
+            drop(data);
+            d.invalidate(index);
+            merge(&mut d.changes.faces, index..index + 1);
+        }
+        self.changed(&mut d);
+        Ok(())
+    }
+
     /// Rewire the incident fan in a vertex split without changing held face identities.
     pub(super) fn redirect(&self, indices: &[usize], from: usize, to: usize) -> Result<()> {
         let mut d = self.edit();

@@ -1,4 +1,5 @@
 use super::*;
+mod native;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
@@ -33,8 +34,19 @@ pub struct VertexSplit {
     pub redirect: Vec<usize>,
     pub added: Vec<([Corner; 3], Appearance)>,
 }
+// Native splits can also move the surviving point and change the UV
+// and normal on either side of a seam. Preserve the exact inverse values.
+struct Refinement {
+    split: VertexSplit,
+    fan: Option<Fan>,
+}
+struct Fan {
+    positions: [Vec3; 2],
+    corners: Vec<(usize, [Corner; 2])>,
+}
+
 struct DetailSource {
-    splits: Vec<VertexSplit>,
+    splits: Vec<Refinement>,
     faces: Vec<usize>,
     base_vertices: usize,
 }
@@ -102,35 +114,52 @@ fn pm_error(e: Error) -> Error {
         Error::BAD_PM_DATA
     }
 }
-impl VertexSplit {
+impl Refinement {
+    fn rewire(&self, m: &Mesh, last: usize, reverse: bool) -> Result<()> {
+        let s = &self.split;
+        if let Some(fan) = &self.fan {
+            return m.update_fan(
+                s.from,
+                fan.positions[usize::from(!reverse)],
+                &fan.corners,
+                reverse,
+            );
+        }
+        if reverse {
+            m.redirect(&s.redirect, last, s.from)
+        } else {
+            m.redirect(&s.redirect, s.from, last)
+        }
+    }
     fn apply(&self, m: &Mesh) -> Result<()> {
         let to = m.vertex_count();
-        if self.from >= to
-            || self.added.is_empty()
-            || self.added.len() > 2
-            || self.redirect.iter().collect::<BTreeSet<_>>().len() != self.redirect.len()
+        if self.split.from >= to
+            || self.split.added.is_empty()
+            || self.split.added.len() > 2
+            || self.split.redirect.iter().collect::<BTreeSet<_>>().len()
+                != self.split.redirect.len()
         {
             return Err(Error::BAD_PM_DATA);
         }
-        for (corners, _) in &self.added {
+        for (corners, _) in &self.split.added {
             if !corners.iter().any(|v| v.vertex == to)
-                || !corners.iter().any(|v| v.vertex == self.from)
+                || !corners.iter().any(|v| v.vertex == self.split.from)
             {
                 return Err(Error::BAD_PM_DATA);
             }
         }
         let old = m.face_count();
-        m.add_vertices(&[self.position])?;
-        if let Err(e) = m.redirect(&self.redirect, self.from, to) {
+        m.add_vertices(&[self.split.position])?;
+        if let Err(e) = self.rewire(m, to, false) {
             m.truncate_vertices(to)?;
             return Err(e);
         }
-        for (corners, app) in &self.added {
+        for (corners, app) in &self.split.added {
             if let Err(e) = m.add_face(corners, app.clone()) {
                 while m.face_count() > old {
                     m.remove_face(m.face_count() - 1)?;
                 }
-                m.redirect(&self.redirect, to, self.from)?;
+                self.rewire(m, to, true)?;
                 m.truncate_vertices(to)?;
                 return Err(e);
             }
@@ -139,8 +168,8 @@ impl VertexSplit {
     }
     fn revert(&self, m: &Mesh) -> Result<()> {
         let last = m.vertex_count().checked_sub(1).ok_or(Error::BAD_PM_DATA)?;
-        m.redirect(&self.redirect, last, self.from)?;
-        for _ in &self.added {
+        self.rewire(m, last, true)?;
+        for _ in &self.split.added {
             m.remove_face(m.face_count().checked_sub(1).ok_or(Error::BAD_PM_DATA)?)?;
         }
         m.truncate_vertices(last)
@@ -290,6 +319,15 @@ impl ProgressiveMesh {
         Ok(())
     }
     pub fn complete(&self, generation: LoadGeneration, splits: Vec<VertexSplit>) -> Result<()> {
+        self.finish(
+            generation,
+            splits
+                .into_iter()
+                .map(|split| Refinement { split, fan: None })
+                .collect(),
+        )
+    }
+    fn finish(&self, generation: LoadGeneration, splits: Vec<Refinement>) -> Result<()> {
         let h = self.header(generation)?;
         let base = self.active_mesh()?;
         if self.data().source.is_some() || splits.len() != h.vertices as usize - base.vertex_count()
@@ -299,7 +337,7 @@ impl ProgressiveMesh {
         let staging = base.create_mesh()?;
         let mut faces = vec![base.face_count()];
         for split in &splits {
-            if !h.contains(split.position) {
+            if !h.contains(split.split.position) {
                 return Err(Error::BAD_PM_DATA);
             }
             split.apply(&staging).map_err(pm_error)?;

@@ -146,6 +146,7 @@ struct Guest {
     annotation_context: Option<u64>,
     mapped: bool,
     gdi: Option<Rc<std::cell::Cell<u32>>>,
+    gdi_tracks_damage: bool,
     desktop: Option<Rc<dxgi_surfaces::TestDesktop>>,
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
@@ -208,6 +209,7 @@ impl Guest {
             annotation_context: None,
             mapped: false,
             gdi: None,
+            gdi_tracks_damage: true,
             desktop: None,
             resizable_window: None,
             window_monitoring: None,
@@ -675,12 +677,13 @@ impl Host for Guest {
             (pitch, format),
             (extent[0] * 4, crate::graphics::PixelFormat::Argb8888)
         );
-        assert!(
-            pixels
-                .iter()
-                .all(|&byte| byte == if discard { 0 } else { 7 })
-        );
-        Ok(Box::new(dxgi_surfaces::TestDc(self.gdi.clone().unwrap())))
+        if !discard {
+            assert!(pixels.iter().all(|&byte| byte == 7));
+        }
+        Ok(Box::new(dxgi_surfaces::TestDc(
+            self.gdi.clone().unwrap(),
+            self.gdi_tracks_damage,
+        )))
     }
     fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
         Ok(self.resizable_window.unwrap_or([640, 480]))

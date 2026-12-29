@@ -16,7 +16,7 @@ fn store_words<const N: usize>(guest: &mut Guest, offset: usize, data: [u32; N])
     guest.base + offset as u64
 }
 
-pub(super) struct TestDc(pub Rc<Cell<u32>>);
+pub(super) struct TestDc(pub Rc<Cell<u32>>, pub bool);
 
 impl DxgiDc for TestDc {
     fn handle(&self) -> u64 {
@@ -28,7 +28,7 @@ impl DxgiDc for TestDc {
             for row in data.chunks_exact_mut(4096).skip(3).take(16) {
                 row[8..72].fill(42);
             }
-            return Ok(Some(Rect {
+            return Ok(self.1.then_some(Rect {
                 left: 2,
                 top: 3,
                 right: 18,
@@ -196,10 +196,30 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
         let image = native.image();
         image.replace_bytes(&vec![7; 4096 * 1024]).unwrap();
         image.uploaded();
+        struct Transfer {
+            downloaded: u32,
+        }
+        impl Renderer for Transfer {
+            async fn synchronize_image(
+                &mut self,
+                image: &crate::graphics::Image,
+            ) -> std::result::Result<(), RenderError> {
+                self.downloaded += image.pitch() * image.height();
+                assert!(image.accept_readback(image.revision(), vec![7; self.downloaded as usize]));
+                Ok(())
+            }
+            fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+            fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+        }
         let hint = store_words(&mut host, 196, [1, 2, 4, 6]);
-        for (step, discard, dirty, expected) in [
+        for (step, tracks, discard, dirty, expected) in [
             (
                 3,
+                true,
                 0,
                 0,
                 Rect {
@@ -211,6 +231,7 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
             ),
             (
                 4,
+                true,
                 1,
                 0,
                 Rect {
@@ -222,6 +243,7 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
             ),
             (
                 5,
+                true,
                 1,
                 hint,
                 Rect {
@@ -231,17 +253,31 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
                     bottom: 19,
                 },
             ),
+            (6, false, 1, hint, image.bounds()),
         ] {
-            let previous = if discard == 1 {
-                image.mark_gpu_write()
-            } else {
-                image.revision()
-            };
+            host.gdi_tracks_damage = tracks;
+            let mut backend = Transfer { downloaded: 0 };
+            let previous = image.mark_gpu_write();
             ready(process.invoke(&mut host, &mut backend, surface, 11, &[discard, dc_out]))
                 .unwrap();
             ready(process.invoke(&mut host, &mut backend, surface, 12, &[dirty])).unwrap();
             assert_eq!(closed.get(), step);
-            assert_eq!(image.changed_region(Some(previous)), expected);
+            assert_eq!(
+                backend.downloaded,
+                if discard == 0 { 4 * 1024 * 1024 } else { 0 }
+            );
+            let mut uploads = 0;
+            let bytes = image
+                .upload_changes(Some(previous), |r| {
+                    assert_eq!(r, expected);
+                    uploads += 1;
+                    Ok::<_, ()>(u64::from((r.right - r.left) * (r.bottom - r.top) * 4))
+                })
+                .unwrap();
+            assert_eq!(uploads, 1);
+            if dirty == 0 {
+                assert_eq!(bytes, 1024);
+            }
             image
                 .try_read(|p| {
                     for row in p.chunks_exact(4096).skip(3).take(16) {

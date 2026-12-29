@@ -31,6 +31,8 @@ enum Allocation<'a> {
 pub(super) type DepthPositions = Rc<super::state::DepthCell>;
 
 pub(super) struct Color {
+    // Different 11On12 devices can project the same native allocation.
+    pub(super) keyed: std::cell::RefCell<std::rc::Weak<dxgi::KeyedState>>,
     pub depth_positions: Option<DepthPositions>,
     pub device: super::device::Owner,
     pub image: Image,
@@ -73,6 +75,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                keyed: Default::default(),
                 depth_positions: None,
                 stencil: None,
                 sample_pattern: Default::default(),
@@ -213,6 +216,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                keyed: Default::default(),
                 depth_positions,
                 sample_pattern: sampling.pattern,
                 device: self.owner(),

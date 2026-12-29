@@ -118,6 +118,25 @@ impl Resource {
 }
 
 impl Texture {
+    pub(crate) fn keyed_state(&self, requested: bool) -> Result<Option<Rc<dxgi::KeyedState>>> {
+        let mut slot = self.color.keyed.borrow_mut();
+        if let Some(state) = slot.upgrade() {
+            return if requested {
+                Ok(Some(state))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            };
+        }
+        if !requested {
+            return Ok(None);
+        }
+        let state = Rc::new(dxgi::KeyedState::new(Some(
+            self.color.device.loss().clone(),
+        )));
+        *slot = Rc::downgrade(&state);
+        Ok(Some(state))
+    }
+
     pub(crate) fn interop_image(&self) -> &Image {
         &self.color.image
     }
@@ -262,9 +281,8 @@ impl Resource {
         Ok(())
     }
 
-    pub(crate) fn validate_acquire(
+    pub(crate) fn validate_states(
         &self,
-        domain: u64,
         input: ResourceState,
         output: ResourceState,
     ) -> Result<()> {
@@ -275,6 +293,16 @@ impl Resource {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        Ok(())
+    }
+
+    pub(crate) fn validate_acquire(
+        &self,
+        domain: u64,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<()> {
+        self.validate_states(input, output)?;
         if self
             .trackers()
             .any(|t| t.ownership().acquired.is_some_and(|id| id != domain))

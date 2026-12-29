@@ -1423,3 +1423,74 @@ fn wrapped_cube_arrays_keep_native_faces_and_explicit_mip_flags() {
         assert!(!TextureResource::Texture2D(cube).allows_guest_min_lod());
     }
 }
+
+#[test]
+fn keyed_wrappers_handoff_the_same_native_lease_without_implicit_keys() {
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+    let mut renderer = Backend::default();
+    let native = explicit(&renderer);
+    let a = Device::bind_on12(&native, &renderer, &[], 0).unwrap();
+    let b = Device::bind_on12(&native, &renderer, &[], 0).unwrap();
+    let texture = native
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let wrap = |device: &Device| {
+        device
+            .create_wrapped_texture(
+                &texture,
+                ResourceFlags {
+                    misc: 0x100,
+                    ..Default::default()
+                },
+                S::RENDER_TARGET,
+                S::COMMON,
+            )
+            .unwrap()
+    };
+    let first = wrap(&a);
+    let second = wrap(&a);
+    let first_mutex = first.keyed_mutex().unwrap();
+    let alias = second.keyed_mutex().unwrap();
+    let queue = &a.direct_queues().unwrap()[0];
+    assert_eq!(first.image().id(), texture.interop_image().id());
+    assert_eq!(first_mutex.try_acquire(1), Err(dxgi::Error(0x102)));
+    let view = a.create_render_target_view(&first).unwrap();
+    let clear = |r: &mut Backend| {
+        a.immediate_context()
+            .clear_render_target_view(r, &view, [1.; 4])
+    };
+    assert_eq!(clear(&mut renderer), Err(Error::INVALID_CALL));
+    first_mutex.try_acquire(0).unwrap();
+    assert_eq!(texture.state(), S::RENDER_TARGET);
+    assert!(a.unwrap_underlying_resource(&first, queue).is_err());
+    assert!(alias.try_acquire(0).is_err());
+    let other = wrap(&b);
+    let other_mutex = other.keyed_mutex().unwrap();
+    let key = 1u64 << 48;
+    let mut wait = pin!(other_mutex.begin_acquire(key).unwrap().unwrap().wait());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+    let single = [TextureResource::Texture2D(first.clone())];
+    assert!(a.acquire_wrapped_resources(&single).is_err());
+    assert!(a.release_wrapped_resources(Some(&single)).is_err());
+    a.release_wrapped_resources(None).unwrap();
+    clear(&mut renderer).unwrap();
+    alias.release(&mut renderer, key).unwrap();
+    assert_eq!(texture.state(), S::COMMON);
+    assert_eq!(first_mutex.try_acquire(key), Err(dxgi::Error(0x102)));
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(texture.state(), S::RENDER_TARGET);
+    assert_eq!(clear(&mut renderer), Err(Error::INVALID_CALL));
+    other_mutex.release(&mut renderer, 3).unwrap();
+    first_mutex.try_acquire(3).unwrap();
+    let mut wait = pin!(other_mutex.begin_acquire(4).unwrap().unwrap().wait());
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+    renderer.loss.report();
+    assert_eq!(
+        wait.as_mut().poll(&mut cx),
+        Poll::Ready(Err(dxgi::Error(0x80)))
+    );
+}

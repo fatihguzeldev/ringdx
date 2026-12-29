@@ -27,7 +27,7 @@ pub(super) const EXTENDED_SHARED_TEXTURE_FORMATS: &[u32] = &[
     108, 109, 110,
 ];
 
-fn shareable_dxgi_format(format: u32) -> bool {
+pub(super) fn shareable_dxgi_format(format: u32) -> bool {
     // The FL11.1 format table additionally admits these formats on eligible Texture2Ds.
     EXTENDED_SHARED_TEXTURE_FORMATS.contains(&format)
         || matches!(format, 23 | 40 | 49 | 55 | 70..=78 | 89 | 106)
@@ -303,10 +303,9 @@ impl Texture2D {
         let TextureStorage::Owned(allocation) = &self.storage else {
             return None;
         };
-        let shared = allocation.shared.as_ref()?;
         Some(KeyedMutex {
             texture: self.clone(),
-            state: shared.keyed.as_ref()?.clone(),
+            state: allocation.keyed_state()?.clone(),
         })
     }
 
@@ -338,7 +337,10 @@ impl TextureStorage {
 
 impl super::texture::Allocation {
     pub(super) fn keyed_state(&self) -> Option<&Rc<KeyedState>> {
-        self.shared.as_ref()?.keyed.as_ref()
+        self.shared
+            .as_ref()
+            .and_then(|s| s.keyed.as_ref())
+            .or_else(|| self.on12.get()?.keyed.as_ref())
     }
 
     pub(super) fn check_keyed_access(&self, context: &ContextState, writing: bool) -> Result<()> {
@@ -365,7 +367,8 @@ pub struct KeyedMutex {
 
 pub struct PendingKeyedAcquire {
     wait: KeyedWait,
-    _texture: Texture2D,
+    mutex: KeyedMutex,
+    key: u64,
 }
 
 impl PendingKeyedAcquire {
@@ -375,7 +378,8 @@ impl PendingKeyedAcquire {
     }
 
     pub async fn wait(self) -> dxgi::Result<()> {
-        self.wait.wait().await
+        self.wait.wait().await?;
+        self.mutex.claim(self.key)
     }
 }
 
@@ -385,17 +389,39 @@ impl KeyedMutex {
     }
 
     pub fn try_acquire(&self, key: u64) -> dxgi::Result<()> {
-        self.state.try_acquire(&self.owner(), key)
+        self.state.try_acquire(&self.owner(), key)?;
+        self.claim(key)
+    }
+
+    fn wrapper(&self) -> Option<&super::on12::Wrapped> {
+        let TextureStorage::Owned(a) = &self.texture.storage else {
+            return None;
+        };
+        a.on12.get().map(Rc::as_ref)
+    }
+
+    fn claim(&self, key: u64) -> dxgi::Result<()> {
+        if let Some(wrapper) = self.wrapper()
+            && let Err(error) = wrapper.acquire_sync()
+        {
+            // No work was published. Restore the same key for the next waiter.
+            self.state.release(&self.owner(), key, || Ok(()), || {})?;
+            return Err(dxgi::Error(error.0));
+        }
+        Ok(())
     }
 
     pub fn begin_acquire(&self, key: u64) -> dxgi::Result<Option<PendingKeyedAcquire>> {
-        Ok(self
-            .state
-            .begin(&self.owner(), key)?
-            .map(|wait| PendingKeyedAcquire {
+        if let Some(wait) = self.state.begin(&self.owner(), key)? {
+            Ok(Some(PendingKeyedAcquire {
                 wait,
-                _texture: self.texture.clone(),
+                mutex: self.clone(),
+                key,
             }))
+        } else {
+            self.claim(key)?;
+            Ok(None)
+        }
     }
 
     pub async fn acquire(
@@ -416,6 +442,9 @@ impl KeyedMutex {
             key,
             || {
                 device.dxgi_device().check_renderer(renderer)?;
+                if let Some(wrapper) = self.wrapper() {
+                    wrapper.validate_release().map_err(|e| dxgi::Error(e.0))?;
+                }
                 device
                     .context_state()
                     .queue
@@ -427,6 +456,9 @@ impl KeyedMutex {
                     .map_err(|error| device.dxgi_device().render_error(error))
             },
             || {
+                if let Some(wrapper) = self.wrapper() {
+                    wrapper.release_sync();
+                }
                 if let TextureStorage::Owned(allocation) = &self.texture.storage {
                     for image in &allocation.levels {
                         device.context_state().unbind_shared_image(image);

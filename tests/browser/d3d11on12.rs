@@ -192,6 +192,51 @@ impl Probe {
 
         verify_wrapped_sparse(renderer, &native, &device).await?;
 
+        let color = native
+            .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+            .map_err(js)?;
+        let wrap = || {
+            device
+                .create_wrapped_texture(
+                    &color,
+                    ResourceFlags {
+                        misc: 0x100,
+                        ..Default::default()
+                    },
+                    S::RENDER_TARGET,
+                    S::COMMON,
+                )
+                .map_err(js)
+        };
+        let first = wrap()?;
+        let alias = wrap()?;
+        let a = first
+            .keyed_mutex()
+            .ok_or_else(|| js("missing 11On12 keyed mutex"))?;
+        let b = alias
+            .keyed_mutex()
+            .ok_or_else(|| js("missing 11On12 alias mutex"))?;
+        let before = (maps()?, renderer.statistics().readbacks);
+        a.try_acquire(0).map_err(js)?;
+        if b.try_acquire(0).is_ok() || device.unwrap_underlying_resource(&alias, &queue).is_ok() {
+            return Err(js("keyed alias bypassed ownership"));
+        }
+        let view = device.create_render_target_view(&alias).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &view, [1., 0., 1., 1.])
+            .map_err(js)?;
+        let key = 1u64 << 44;
+        b.release(renderer, key).map_err(js)?;
+        if color.state() != S::COMMON || a.try_acquire(0).is_ok() {
+            return Err(js("keyed release did not publish output state"));
+        }
+        a.try_acquire(key).map_err(js)?;
+        a.release(renderer, 2).map_err(js)?;
+        if before != (maps()?, renderer.statistics().readbacks)
+            || color.read_pixels(renderer).await.map_err(js)? != [255, 0, 255, 255].repeat(16)
+        {
+            return Err(js("keyed 11On12 handoff lost the native backing"));
+        }
+
         let mut chain = factory
             .create_swap_chain_for_queue(
                 &queue,

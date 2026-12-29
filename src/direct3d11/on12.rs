@@ -149,6 +149,7 @@ impl Device {
 mod tests;
 
 const TILED: u32 = 0x40000;
+const SHARED_KEYED_MUTEX: u32 = 0x100;
 
 /// Native D3D11_RESOURCE_FLAGS, independent of the D3D12 state masks.
 #[derive(Clone, Copy, Default)]
@@ -196,6 +197,7 @@ pub(super) struct Wrapped {
     active: Cell<bool>,
     queued: Cell<bool>,
     explicit: bool,
+    pub(super) keyed: Option<Rc<crate::dxgi::KeyedState>>,
 }
 
 impl Drop for Wrapped {
@@ -233,6 +235,34 @@ impl Wrapped {
     }
 
     pub(super) fn acquire(&self) {
+        if self.keyed.is_none() {
+            self.claim();
+        }
+    }
+
+    pub(super) fn acquire_sync(&self) -> Result<()> {
+        self.validate()?;
+        self.claim();
+        Ok(())
+    }
+
+    pub(super) fn validate_release(&self) -> Result<()> {
+        if !self.active.get()
+            || matches!(&self.resource, Resource::Texture(texture)
+                if texture.interop_images().any(|image| image.overlay_readers() != Some(0)))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.resource.validate_release(self.domain, self.output)?;
+        Ok(())
+    }
+
+    pub(super) fn release_sync(&self) {
+        self.active.set(false);
+        self.resource.release(self.domain, self.output);
+    }
+
+    fn claim(&self) {
         if !self.active.replace(true) {
             self.resource.acquire(self.domain, self.input);
         }
@@ -246,6 +276,7 @@ impl Bridge {
         input: ResourceState,
         output: ResourceState,
         explicit: bool,
+        keyed: Option<Rc<crate::dxgi::KeyedState>>,
     ) -> Result<Rc<Wrapped>> {
         let primary = &self.queues[0];
         if !primary
@@ -275,14 +306,28 @@ impl Bridge {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if !lease.explicit || lease.input != input || lease.output != output {
+            if !lease.explicit
+                || lease.input != input
+                || lease.output != output
+                || lease.keyed.is_some() != keyed.is_some()
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            lease.validate()?;
+            if keyed.is_none() {
+                lease.validate()?;
+            } else {
+                resource.validate_states(input, output)?;
+            }
             return Ok(lease);
         }
         let domain = crate::graphics::next_object_id().ok_or(Error::OUT_OF_MEMORY)?;
-        resource.validate_acquire(domain, input, output)?;
+        if keyed.is_some() {
+            // Keyed aliases can be constructed while another context owns
+            // this resource. Only a successful AcquireSync claims the state.
+            resource.validate_states(input, output)?;
+        } else {
+            resource.validate_acquire(domain, input, output)?;
+        }
         let mut leases = self.leases.borrow_mut();
         leases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let lease = Rc::new(Wrapped {
@@ -298,6 +343,7 @@ impl Bridge {
             active: Cell::new(false),
             queued: Cell::new(false),
             explicit,
+            keyed,
         });
         leases.insert(key, Rc::downgrade(&lease));
         Ok(lease)
@@ -383,7 +429,13 @@ impl Device {
     ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
         let tiled = texture.interop_image().tiled_resource().is_some();
-        let allowed = GENERATE_MIPS | TEXTURE_CUBE | if tiled { TILED } else { RESOURCE_CLAMP };
+        let allowed = GENERATE_MIPS
+            | TEXTURE_CUBE
+            | if tiled {
+                TILED
+            } else {
+                RESOURCE_CLAMP | SHARED_KEYED_MUTEX
+            };
         if flags.cpu_access != 0
             || flags.misc & !allowed != 0
             || flags.misc & GENERATE_MIPS != 0 && flags.misc & RESOURCE_CLAMP != 0
@@ -399,7 +451,30 @@ impl Device {
         if tiled && layout.dimension == 4 {
             self.require_tiled_resources(3)?;
         }
-        let lease = bridge.lease(Resource::Texture(texture.clone()), input, output, true)?;
+        let keyed = flags.misc & SHARED_KEYED_MUTEX != 0;
+        if keyed
+            && (layout.dimension != 3
+                || texture.sample_count() != 1
+                || texture.direct_queue().is_some()
+                || texture.format().attachment_depth()
+                || flags.misc & (RESOURCE_CLAMP | TEXTURE_CUBE) != 0
+                || !super::sharing::shareable_dxgi_format(texture.dxgi_format())
+                || !self.supports_extended_resource_sharing()
+                    && (layout.layers != 1 || layout.mips != 1 || flags.misc & GENERATE_MIPS != 0))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mutex = texture.keyed_state(keyed)?;
+        if let Some(state) = &mutex {
+            self.context_state().track_keyed(state)?;
+        }
+        let lease = bridge.lease(
+            Resource::Texture(texture.clone()),
+            input,
+            output,
+            true,
+            mutex,
+        )?;
         let [width, height] = texture.extent();
         let desc = Texture2DDesc {
             width,
@@ -460,7 +535,7 @@ impl Device {
             (STRUCTURED, stride) => Some(BufferLayout::Structured { stride }),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
-        let lease = bridge.lease(Resource::Buffer(buffer.clone()), input, output, true)?;
+        let lease = bridge.lease(Resource::Buffer(buffer.clone()), input, output, true, None)?;
         let desc = BufferDesc {
             byte_width: buffer.size(),
             bind,
@@ -518,7 +593,7 @@ impl Device {
             }
             for resource in resources {
                 let lease = self.wrapper(resource)?;
-                if resources.len() > 1 && !seen.insert(lease.key) {
+                if lease.keyed.is_some() || resources.len() > 1 && !seen.insert(lease.key) {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 leases.push(lease.clone());
@@ -530,22 +605,14 @@ impl Device {
                     .borrow()
                     .values()
                     .filter_map(Weak::upgrade)
-                    .filter(|lease| lease.explicit && lease.active.get()),
+                    .filter(|lease| lease.explicit && lease.keyed.is_none() && lease.active.get()),
             );
         }
         for lease in &leases {
             if acquire {
                 lease.validate()?;
             } else {
-                if !lease.active.get()
-                    || matches!(&lease.resource, Resource::Texture(texture)
-                        if texture.interop_images().any(|image| image.overlay_readers() != Some(0)))
-                {
-                    return Err(Error::INVALID_CALL);
-                }
-                lease
-                    .resource
-                    .validate_release(lease.domain, lease.output)?;
+                lease.validate_release()?;
             }
         }
         if acquire {
@@ -620,6 +687,7 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         };
         if allocation.gdi_compatible
+            || allocation.keyed_state().is_some()
             || allocation.shared.is_some()
             || allocation.desc.usage != TextureUsage::Default
             || allocation.default_cpu_access.is_some()
@@ -678,6 +746,7 @@ impl Device {
                 ResourceState::COMMON,
                 ResourceState::COMMON,
                 false,
+                None,
             )?;
             lease.acquire();
             allocation.on12.get_or_init(|| lease)

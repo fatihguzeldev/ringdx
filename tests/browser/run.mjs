@@ -221,7 +221,7 @@ for (let i = 0; i < sessions; i++) {
   });
   let log = "";
   browser.stderr.on("data", (buf) => {
-    log = (log + buf).slice(-8192);
+    log = (log + buf).slice(-65536);
   });
   browser.on("error", fail);
   browser.once("exit", (code) => fail(Error("Browser exited " + code)));

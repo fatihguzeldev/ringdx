@@ -531,6 +531,48 @@ mod tests {
     }
 
     #[test]
+    fn later_ranges_use_only_the_missing_bytes_even_while_the_first_is_in_flight() {
+        for (start, len) in [(0, 64), (0, 32), (32, 32), (16, 32)] {
+            let source = Rc::new(Provider::default());
+            let font = RemoteFont::new(source.clone()).unwrap();
+            let a = FontDownloads::default();
+            let b = FontDownloads::default();
+            let completed = Rc::new(Cell::new(0));
+            for (q, offset, size) in [(&a, 16, 32), (&b, start, len)] {
+                q.enqueue(&font, offset, size).unwrap();
+                let completed = completed.clone();
+                assert!(
+                    q.begin(move |hr| {
+                        assert_eq!(hr, 0);
+                        completed.set(completed.get() + 1);
+                    })
+                    .unwrap()
+                );
+            }
+            let mut hits = [0; 64];
+            while completed.get() != 2 {
+                let range = source.requests.borrow().front().unwrap().0.clone();
+                for n in range {
+                    hits[n as usize] += 1;
+                }
+                source.finish();
+            }
+            let union = start.min(16)..(start + len).max(48);
+            for (i, &count) in hits.iter().enumerate() {
+                assert_eq!(count, usize::from(union.contains(&(i as u64))));
+            }
+            assert_eq!(font.local_size(), Ok(union.end - union.start));
+            b.enqueue(&font, start, len).unwrap();
+            assert!(b.is_empty() && source.requests.borrow().is_empty());
+            println!(
+                "ranges=16..48 + {start}..{} transferred={} duplicate=0",
+                start + len,
+                hits.iter().sum::<usize>()
+            );
+        }
+    }
+
+    #[test]
     fn independent_consumers_share_overlap_and_cancel_only_their_interest() {
         let source = Rc::new(Provider::default());
         let font = RemoteFont::new(source.clone()).unwrap();

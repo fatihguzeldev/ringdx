@@ -1,6 +1,8 @@
 """Regenerate the original RingDX test font with fonttools 4.69.1 and brotli 1.2.1."""
 from pathlib import Path
 from fontTools.fontBuilder import FontBuilder
+from fontTools.ttLib import newTable
+from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.ttLib.woff2 import WOFF2FlavorData
@@ -50,6 +52,12 @@ feature kern { pos A V -48; } kern;
 """)
 font.font["COLR"] = buildCOLR({g:[("red",0),("blue",1)] for g in ("coder","heart.emoji","woman")})
 font.font["CPAL"] = buildCPAL([[(1.,0.,0.,1.),(0.,0.,1.,1.)],[(0.,1.,0.,1.),(1.,1.,0.,1.)]])
+# The pair-query API uses the legacy kern table, independently of GPOS.
+pair = KernTable_format_0()
+pair.version, pair.coverage, pair.kernTable = 0, 1, {("A", "V"): -48}
+kern = newTable("kern")
+kern.version, kern.kernTables = 0, [pair]
+font.font["kern"] = kern
 font.font.recalcTimestamp = False
 font.font["head"].created = font.font["head"].modified = 3786912000
 font.save(out / "probe.ttf")

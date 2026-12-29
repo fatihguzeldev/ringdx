@@ -138,6 +138,9 @@ impl Probe {
             bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
             usage: TextureUsage::Default,
         };
+        // Consume every restored image before offering it again. A full clear
+        // would legally elide the CPU upload that this workload measures.
+        let consumer = device.create_texture_2d(desc, None).map_err(js)?;
         let mut batch = Vec::new();
         for _ in 0..count {
             let t = device.create_texture_2d(desc, None).map_err(js)?;
@@ -162,9 +165,7 @@ impl Probe {
                     },
                 )
                 .map_err(js)?;
-                let view = device.create_render_target_view(t).map_err(js)?;
-                ctx.clear_render_target_view(r, &view, [1.; 4])
-                    .map_err(js)?;
+                ctx.copy_texture_2d(r, &consumer, t).map_err(js)?;
             }
             r.wait().await.map_err(js)?;
             let upload = r.statistics().texture_bytes_uploaded - baseline;
@@ -184,12 +185,13 @@ impl Probe {
                 .await
                 .map_err(js)?;
             let reclaimed = now()?;
-            if freed != 256 * u64::from(count)
+            if upload != 256 * u64::from(count)
+                || freed != upload
                 || results.len() != count as usize
                 || results.contains(&false)
                 || r.statistics().readbacks != reads
             {
-                return Err(js(format!("offered {count} textures freed {freed} bytes")));
+                return Err(js(format!("offered {count} textures freed {freed} bytes after uploading {upload}")));
             }
             if index != 0 {
                 rows.extend([

@@ -10,7 +10,7 @@ impl Probe {
     ) -> Result<js_sys::Float64Array, JsValue> {
         let window = 1705;
         let extent = [canvas.width(), canvas.height()];
-        if extent[0] < 64 || extent[1] < 32 || kind > 2 || warm < 3 || samples == 0 {
+        if extent[0] < 64 || extent[1] < 32 || kind > 3 || warm < 3 || samples == 0 {
             return Err(js("invalid DXGI history measurement"));
         }
         self.renderer
@@ -65,6 +65,14 @@ async fn measure_history(
         )
         .await
         .map_err(js)?;
+    // A one-column crop requires a full output transform, even on canvases
+    // whose native format allows the identity case to be a plain copy.
+    let kind = if kind == 3 {
+        chain.set_source_size([width - 1, height]).map_err(js)?;
+        0
+    } else {
+        kind
+    };
     let texture = device
         .texture_from_back_buffer(chain.get_buffer(0).map_err(js)?)
         .map_err(js)?;

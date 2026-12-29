@@ -1,4 +1,21 @@
 import init, { setup } from "./generated/browser_fixture.js";
+import { gpuTimers } from "./gpu-time.mjs";
+
+// Keep the query resolve and its readback out of the ordinary run.
+// Only the measured full-frame passes contribute timestamps.
+async function timeFullPasses(timed, probe, canvas, warm, samples) {
+  let active = false;
+  const trace = { traceFrame: () => active ? 0 : null };
+  const duration = await timed(() =>
+    probe.measure_dxgi_history(canvas, 3, warm, samples, measuring => {
+      active = measuring;
+      return performance.now();
+    }), null, trace);
+  if (duration === null) return null;
+  if (trace.passes.length !== samples || trace.passes.some(p => p.kind !== "render"))
+    throw Error("expected one full-frame render pass per present");
+  return trace.passes.map(p => p.end - p.start);
+}
 
 async function recordHistory(probe, canvas, kind, warm, samples) {
   const operations = [
@@ -147,6 +164,7 @@ try {
   const query = new URLSearchParams(location.search);
   const warm = Math.max(4, Number(query.get("warm")));
   const samples = Number(query.get("samples"));
+  const timed = gpuTimers(samples);
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
   await probe.verify_submitted_shares();
@@ -202,14 +220,19 @@ try {
     });
   }
   for (const [width, height] of [[640, 480], [1280, 720], [1920, 1080], [3840, 2160]]) {
-    for (const [kind, name] of ["full", "dirty", "dirty-and-scroll"].entries()) {
+    for (const [kind, name] of ["full", "dirty", "dirty-and-scroll", "transformed"].entries()) {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const { rows, counters } = await recordHistory(probe, canvas, kind, warm, samples);
+      if (kind === 3 && counters.renderPasses !== samples)
+        throw Error("expected one transformed pass per present");
+      const gpu = kind === 3 ? await timeFullPasses(timed, probe, canvas, warm, samples) : null;
       scenarios.push({
         name: `${width}x${height}-${name}`,
-        ringdx: Array.from({ length: samples }, (_, index) => [rows[index * 2], rows[index * 2 + 1]]),
+        timingFields: ["preparationMs", "retirementObservationMs", ...(gpu ? ["fullPassGpuMs"] : [])],
+        ringdx: Array.from({ length: samples }, (_, i) =>
+          [rows[i * 2], rows[i * 2 + 1], ...(gpu ? [gpu[i]] : [])]),
         stats: {
           historyCopyBytesPerFrame: rows[2 * samples] / samples,
           internalReadbacks: rows[2 * samples + 1],

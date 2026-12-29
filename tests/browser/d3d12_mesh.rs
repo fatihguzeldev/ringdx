@@ -33,7 +33,7 @@ async fn record_mesh_dispatch(
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_select.as.dxil");
     const FANOUT_CHILD: &[u8] = include_bytes!("../support/dxil/fanout.ms.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
-    const RESULT_BYTES: u32 = 18944 + 256;
+    const RESULT_BYTES: u32 = 20480 + 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
@@ -450,6 +450,7 @@ async fn record_mesh_dispatch(
     h.host.words(416, &[0]);
     h.host.words(360, &[1, 0, 18944, 0, 28, 8, 1, 1, 256]);
     call!(list, 16, &[352, 0, 0, 0, 400, 448]);
+    record_library_mesh(renderer, &mut p, &mut h, dev, list, rtv, upload_address).await?;
     call!(list, 9, &[]);
     h.host.memory[488..496].copy_from_slice(&list.to_le_bytes());
     Ok((p, h, queue, result))
@@ -567,6 +568,24 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             &h.bytes()[7168..7200]
         )));
     }
+    for (offset, expected) in [(19456, [64, 128, 255, 255]), (19968, [255, 128, 64, 255])] {
+        if h.bytes()[offset..offset + 32] != [expected; 8].as_flattened()[..] {
+            return Err(js(format!(
+                "Library mesh at {offset}: {:?}",
+                &h.bytes()[offset..offset + 32]
+            )));
+        }
+    }
+    let a = [191, 0, 255, 255];
+    let b = [255, 0, 255, 255];
+    let c = [255, 128, 255, 255];
+    let empty = [0, 0, 0, 255];
+    if h.bytes()[20480..20512] != [a, a, b, b, c, c, empty, empty].as_flattened()[..] {
+        return Err(js(format!(
+            "Library amplification: {:?}",
+            &h.bytes()[20480..20512]
+        )));
+    }
     // Only primitive 255 survives, using the final three output vertices.
     // The line spans NDC -2..2 and clips to the same eight pixels.
     // Cull-only drops the first triangle and reuses the original vertices.
@@ -613,5 +632,144 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     p.invoke(&mut h, renderer, result, 9, &[0, 0])
         .await
         .map_err(stage("mesh unmap"))?;
+    Ok(())
+}
+
+// Exercise the same library and root with three programs. The first two select
+// different mesh bodies from identical bytes. The last uses a parent and t5.
+async fn record_library_mesh(
+    renderer: &mut Renderer,
+    p: &mut ringdx::direct3d11::abi::Process,
+    h: &mut mapped_guest::Guest,
+    dev: u64,
+    list: u64,
+    rtv: u64,
+    address: u64,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::Interface;
+    macro_rules! call {
+        ($obj:expr,$slot:expr,$args:expr) => {
+            p.invoke(h, renderer, $obj, $slot, $args)
+                .await
+                .map_err(stage(concat!(
+                    "library mesh slot ",
+                    stringify!($slot),
+                    " line ",
+                    line!()
+                )))?
+        };
+    }
+    macro_rules! query {
+        ($obj:expr,$iid:ident) => {{
+            h.host.memory[80..96].copy_from_slice(&Interface::$iid.iid());
+            call!($obj, 0, &[80, 64]);
+            h.host.pointer(64).map_err(js)?
+        }};
+    }
+    let dev = query!(dev, Device12_5);
+    let list = query!(list, GraphicsCommandList12_10);
+    h.host.words(
+        848,
+        &[
+            u32::from_le_bytes(*b"DXBC"),
+            0,
+            0,
+            0,
+            0,
+            1,
+            88,
+            1,
+            36,
+            u32::from_le_bytes(*b"RTS0"),
+            44,
+            1,
+            1,
+            24,
+            0,
+            0,
+            0,
+            3,
+            0,
+            36,
+            5,
+            2,
+        ],
+    );
+    h.host.memory[80..96].copy_from_slice(&Interface::RootSignature12.iid());
+    call!(dev, 16, &[0, 848, 88, 80, 64]);
+    let root = h.host.pointer(64).map_err(js)?;
+    let library = include_bytes!("../support/dxil/mesh.lib.dxil");
+    let code = h.map_shader(library);
+    let [
+        simple,
+        alternate,
+        build,
+        launch,
+        color,
+        first,
+        second,
+        third,
+    ] = [
+        "simple",
+        "alternate",
+        "build",
+        "launch",
+        "color",
+        "a",
+        "b",
+        "c",
+    ]
+    .map(|s| {
+        let name = s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        h.map_shader(bytemuck::cast_slice(&name))
+    });
+    let mut ptrs = |offset: usize, values: &[u64]| {
+        h.host.memory[offset..][..values.len() * 8].copy_from_slice(bytemuck::cast_slice(values));
+    };
+    ptrs(848, &[root, code, library.len() as u64, 0, 0]);
+    ptrs(
+        896,
+        &[
+            1, 848, 5, 856, 22, 1024, 17, 1064, 29, 1152, 29, 1192, 29, 1232,
+        ],
+    );
+    ptrs(1112, &[928, 944]);
+    for (i, (program, entry, count)) in [
+        (first, simple, 2),
+        (second, alternate, 2),
+        (third, build, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refs = 1280 + i * 24;
+        ptrs(refs, &[entry, color, launch]);
+        ptrs(1152 + i * 40, &[program, count, refs as u64, 2, 1112]);
+    }
+    h.host.words(1024, &[28, 0, 0, 0, 0, 0, 0, 0, 1]);
+    h.host.words(1064, &[3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    h.host.words(1360, &[4, 7, 896, 0]);
+    h.host.memory[80..96].copy_from_slice(&Interface::StateObject12.iid());
+    call!(dev, 62, &[1360, 80, 64]);
+    let state = h.host.pointer(64).map_err(js)?;
+    let properties = query!(state, StateObjectProperties12_2);
+    h.host.memory[848..1376].fill(0xcd);
+    call!(list, 30, &[root]);
+    call!(list, 40, &[0, address]);
+    for (program, offset) in [(first, 19456), (second, 19968), (third, 20480)] {
+        h.host.words(848, &[1, 0]);
+        call!(properties, 7, &[856, program]);
+        call!(list, 84, &[848]);
+        h.host.words(336, &[u32::MAX, 0x800, 4]);
+        call!(list, 26, &[1, 320]);
+        call!(list, 48, &[rtv, 304, 0, 0]);
+        call!(list, 79, &[2, 1, 1]);
+        h.host.words(336, &[u32::MAX, 4, 0x800]);
+        call!(list, 26, &[1, 320]);
+        h.host.words(360, &[1, 0, offset, 0, 28, 8, 1, 1, 256]);
+        call!(list, 16, &[352, 0, 0, 0, 400, 448]);
+    }
+    call!(properties, 2, &[]);
+    call!(state, 2, &[]);
     Ok(())
 }

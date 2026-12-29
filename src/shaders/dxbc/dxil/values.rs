@@ -52,6 +52,10 @@ pub(super) enum Value {
     Int64(u64),
     // One 16-byte constant register, exposed by DXIL as two i64 fields.
     ConstantPair64(u32),
+    IntegerPair {
+        registers: [u32; 2],
+        carry: bool,
+    },
     Wide {
         lo: u32,
         hi: u32,

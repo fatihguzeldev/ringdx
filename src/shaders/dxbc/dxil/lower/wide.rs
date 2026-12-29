@@ -119,11 +119,17 @@ impl Body {
         self.wide([lo, hi])
     }
 
-    fn two_outputs(&mut self, op: u32, args: Pair) -> Result<Pair> {
+    pub(super) fn pair_registers(&mut self, op: u32, args: Pair) -> Result<[u32; 2]> {
         let a = self.temp()?;
         let b = self.temp()?;
         self.instruction(op, &[0x0010_0012, a, 0x0010_0012, b], &args)?;
-        Ok([Self::result(a, false), Self::result(b, false)])
+        Ok([a, b])
+    }
+
+    fn two_outputs(&mut self, op: u32, args: Pair) -> Result<Pair> {
+        Ok(self
+            .pair_registers(op, args)?
+            .map(|index| Self::result(index, false)))
     }
 
     fn subtract(&mut self, [a, b]: Pair, [c, d]: Pair) -> Result<Pair> {

@@ -74,6 +74,15 @@ impl Body {
             (36, "binary.f32", 2) => 51,
             (37 | 38, "binary.i32", 2) => op - 1,
             (39 | 40, "binary.i32", 2) => op + 44,
+            (41..=43, "binaryWithTwoOuts.i32", 2) | (44 | 45, "binaryWithCarryOrBorrow.i32", 2) => {
+                // DXIL preserves the original two DXBC destinations:
+                // high/low, quotient/remainder, or result/carry.
+                let token = [38, 81, 78, 132, 133][(op - 41) as usize];
+                return Ok(Value::IntegerPair {
+                    registers: self.pair_registers(token, [args[0], args[1]])?,
+                    carry: op >= 44,
+                });
+            }
             (46, "tertiary.f32", 3) => 50,
             (48 | 49, "tertiary.i32", 3) => 35,
             (50, "tertiary.i32", 3) => 213,

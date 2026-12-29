@@ -518,6 +518,21 @@ impl Body {
                 }
                 value
             }
+            (124, "bitcastI16toF16", &[value]) if value.is_short() => {
+                self.scalar(131, args, true)?
+            }
+            (125, "bitcastF16toI16", &[value]) if value.float(at)? => {
+                let bits = self.scalar(130, args, false)?;
+                self.narrow(bits)?
+            }
+            (126, "bitcastI32toF32", &[value])
+                if !value.float(at)? && !value.is_short() && !value.is_boolean() =>
+            {
+                self.scalar(54, args, true)?
+            }
+            (127, "bitcastF32toI32", &[value]) if value.float(at)? => {
+                self.scalar(54, args, false)?
+            }
             (130, "legacyF32ToF16", &[value]) if value.float(at)? => {
                 self.scalar(130, args, false)?
             }
@@ -964,6 +979,16 @@ impl Body {
             }
             (26, &[src, lane]) if lane <= 4 => {
                 let src = get(src)?;
+                if let Value::IntegerPair { registers, carry } = src {
+                    let index = *registers.get(lane as usize).ok_or_else(|| invalid(at))?;
+                    let word = Self::result(index, false);
+                    // DXBC emits a numeric 0/1. The second DXIL result is i1
+                    // and must behave as a mask until it is explicitly cast.
+                    if carry && lane == 1 {
+                        return self.scalar(40, &[word], false)?.predicate(at).map(Some);
+                    }
+                    return Ok(Some(word));
+                }
                 if let Value::ConstantPair64(index) = src {
                     if lane > 1 {
                         return Err(invalid(at));

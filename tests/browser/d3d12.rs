@@ -340,6 +340,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/minwave.cs.dxil"),
     include_bytes!("../support/dxil/minshared.cs.dxil"),
     include_bytes!("../support/dxil/minarrays.cs.dxil"),
+    include_bytes!("../support/dxil/paired_ops.cs.dxil"),
 ];
 // DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
 const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
@@ -963,6 +964,20 @@ async fn verify_dxil_control_flow(
         let a = input[r + i % 4] as i32 + offset;
         let product = a as f32 * [0.25, -1.5, 2., 4.5][r];
         expected.push(product.to_bits() ^ offset as u32);
+    }
+    for x in input {
+        let a = x.wrapping_mul(601_782_312);
+        let signed = i64::from(a as i32) * -101;
+        let unsigned = u64::from(a) * u64::from(-101i32 as u32);
+        let s = (signed >> 32) as u32 ^ signed as u32;
+        let u = ((unsigned >> 32) as u32).wrapping_add(unsigned as u32);
+        let (sum, carry) = a.overflowing_add(0x8000_0000);
+        let (diff, borrow) = 0x5000_0000u32.overflowing_sub(a);
+        let b = diff.wrapping_sub(u32::from(borrow));
+        let c = sum ^ u32::from(carry);
+        // Doubling 1.x increments only the exponent in the half word.
+        let casts = (0x3f80_0000 | x) ^ (0x4000 | x);
+        expected.push((s ^ u).wrapping_add(b ^ c) ^ (a / 31) ^ (a % 31) ^ casts);
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

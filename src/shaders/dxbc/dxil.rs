@@ -662,6 +662,24 @@ mod tests {
     }
 
     #[test]
+    fn integer_pair_extracts_reject_a_third_field() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("paired_ops.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (profile, mut records) = decode(chunk).unwrap();
+        let field = records
+            .iter_mut()
+            .find(|r| r.block == 12 && r.code == 26 && r.args[1] == 1)
+            .unwrap();
+        field.args[1] = 2;
+        let offset = field.offset;
+        let error = lower::program(&parts, profile, &records, chunk.offset)
+            .err()
+            .unwrap();
+        assert_eq!(error.byte_offset, offset);
+    }
+
+    #[test]
     fn minimum_integer_io_requires_matching_component_and_precision() {
         use crate::shaders::{
             ShaderStage,
@@ -731,6 +749,7 @@ mod tests {
             fixture!("local64.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),
+            fixture!("paired_ops.cs"),
             fixture!("wide_buffer.cs"),
             fixture!("wide_bits.cs"),
             fixture!("wide.cs"),

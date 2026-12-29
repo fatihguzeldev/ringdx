@@ -52,7 +52,7 @@ fn rate() -> [u32; 5] {
 fn conversion(format: u32, space: u32) -> bool {
     match format {
         28 | 87 => space == 0,
-        103 | 104 => matches!(space, 6 | 7 | 8 | 9),
+        103 | 104 => matches!(space, 6..=9),
         _ => false,
     }
 }

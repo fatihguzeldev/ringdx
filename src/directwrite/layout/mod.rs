@@ -233,7 +233,7 @@ pub struct TextMetrics {
 /// Retain both so further edits and explicit fallback use the request.
 #[derive(Clone)]
 pub(crate) struct FontSelection {
-    remote: Option<(Rc<dyn RemoteFace>, Option<FontFace>, u64)>,
+    remote: Option<(Rc<dyn RemoteFace>, Option<FontFace>, RemoteMetadata)>,
     pub collection: FontCollection,
     pub family: Rc<str>,
     pub attributes: FontAttributes,
@@ -251,7 +251,7 @@ impl FontSelection {
                     // already local fragments and merges requests before admission.
                     let _ = r.downloads().enqueue(r.source(), 0, meta.size);
                 }
-                Some((r, face, meta.validator))
+                Some((r, face, meta))
             });
     }
     pub(super) fn preferred(&self) -> Option<&FontFace> {
@@ -341,13 +341,11 @@ impl TextLayout {
     pub(crate) fn refreshed(&self) -> Result<Option<Self>> {
         let mut next = None;
         for interval in &self.styles {
-            let Some((reference, face, validator)) = &interval.font.remote else {
+            let Some((reference, face, metadata)) = &interval.font.remote else {
                 continue;
             };
             let source = reference.source();
-            if source.metadata().is_ok_and(|m| m.validator == *validator)
-                && (source.locality()? == 2) == face.is_some()
-            {
+            if source.metadata() == Ok(*metadata) && (source.locality()? == 2) == face.is_some() {
                 continue;
             }
             let layout = next.get_or_insert_with(|| self.clone());

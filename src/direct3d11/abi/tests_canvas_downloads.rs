@@ -6,7 +6,7 @@ type Reply = Box<dyn FnOnce(dw::Result<Vec<u8>>)>;
 pub(in super::super) struct Source {
     pending: RefCell<Vec<(std::ops::Range<u64>, Reply)>>,
     signals: Cell<u32>,
-    font: Option<&'static [u8]>,
+    font: Cell<Option<&'static [u8]>>,
 }
 impl DwriteEvent for Source {
     fn handle(&self) -> u64 {
@@ -30,7 +30,7 @@ impl dw::RemoteSource for Source {
 }
 impl Source {
     fn data(&self) -> &'static [u8] {
-        self.font.unwrap_or(font_test_data::AHEM)
+        self.font.get().unwrap_or(font_test_data::AHEM)
     }
 
     fn finish(&self) {
@@ -42,7 +42,7 @@ impl Source {
 }
 
 pub(super) fn downloaded_paint_face(h: &mut Guest, p: &mut Process) -> u64 {
-    Rc::get_mut(&mut h.remote).unwrap().font = Some(font_test_data::COLRV0V1);
+    h.remote.font.set(Some(font_test_data::COLRV0V1));
     let iid = h.store(96, &Interface::WriteFactory5.iid());
     let out = h.base + 32;
     let args = frame(h, 512, &[0, iid, out], None);
@@ -198,7 +198,29 @@ fn explicit_remote_file_transitions_through_stream_and_face_downloads() {
             memory::read::<8>(&h, region).unwrap(),
             font_test_data::AHEM[4..12]
         );
-        call!(reference, 3, &[out]).unwrap();
+        let old = object!(reference, 3, &[out]);
+        let old_count = call!(old, 9, &[]).unwrap();
+        // A replacement can have the same validator and a different length.
+        // Let the whole replacement arrive before the next layout query.
+        h.remote
+            .font
+            .set(Some(font_test_data::NOTOSERIF_AUTOHINT_SHAPING));
+        assert_eq!(call!(reference, 12, &[]), Ok(0));
+        call!(reference, 13, &[]).unwrap();
+        call!(queue, 6, &[0]).unwrap();
+        h.remote.finish();
+        call!(layout, 60, &[out]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&h, out + 8).unwrap()),
+            before
+        );
+        let next = object!(reference, 3, &[out]);
+        assert_ne!(call!(next, 9, &[]).unwrap(), old_count);
+        assert_eq!(call!(old, 9, &[]), Ok(old_count));
+        assert_eq!(
+            memory::read::<8>(&h, region).unwrap(),
+            font_test_data::AHEM[4..12]
+        );
         call!(stream, 2, &[]).unwrap();
         assert!(!h.mapped);
     }

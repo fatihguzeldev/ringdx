@@ -27,11 +27,10 @@ pub(in super::super) struct Reference {
 impl Record {
     pub(super) fn local(&self, loader: &Rc<Loader>) -> dw::Result<dw::FontFile> {
         let file = self.font.file()?;
-        if let Some(cached) = self
-            .local
-            .borrow()
-            .get()
-            .filter(|f| f.revision() == file.revision())
+        if let Some(cached) =
+            self.local.borrow().get().filter(|f| {
+                f.revision() == file.revision() && f.bytes().len() == file.bytes().len()
+            })
         {
             return Ok(cached);
         }

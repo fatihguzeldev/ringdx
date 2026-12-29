@@ -12,6 +12,47 @@ fn format(value: u32) -> Result<Format> {
 }
 
 impl Process {
+    pub(super) fn paint_run(
+        &self,
+        host: &impl Host,
+        ctx: &mut d2::RenderTarget,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let rich = slot == 122;
+        let palette = if rich { 5 } else { 3 };
+        if a.u32(palette + 1) > 2 || rich && a.u32(7) > 1 {
+            ctx.fail(d2::Error::INVALID_ARGUMENT);
+            return Ok(0);
+        }
+        let (run, _) = self.glyph_run(host, a[1])?;
+        if !rich
+            && run.face.paint_feature_level(dw::paint::COLR_PAINT_TREE)
+                == dw::paint::FeatureLevel::None
+        {
+            return Ok(0);
+        }
+        let fill = a[if rich { 3 } else { 2 }];
+        let brush = if fill == 0 {
+            ctx.device().create_solid_color_brush([0.; 4])
+        } else {
+            self.brush(host, fill)?
+        };
+        let style = if rich && a[4] != 0 {
+            Some(self.svg_style(host, ctx.device(), a[4])?)
+        } else {
+            None
+        };
+        ctx.draw_styled_color_glyph_run(
+            point(a[0]),
+            &run,
+            &brush,
+            a.u32(palette),
+            style.as_ref(),
+            rich && a.u32(7) == 0,
+        );
+        Ok(0)
+    }
     pub(super) fn draw_bitmap_run(
         &self,
         host: &impl Host,

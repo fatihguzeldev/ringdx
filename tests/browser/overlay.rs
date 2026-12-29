@@ -168,9 +168,42 @@ impl Probe {
                 pixel(42, 10)
             )));
         }
+        let generation=chain.generation();
+        // A closed, never-executed list still owns its DXGI source. Neither
+        // resize rejection can retire the scene or its composed glyphs.
+        let mut retained=device.create_command_list();
+        retained.record(d2::Command::Bitmap(target.target().unwrap(),[0.,0.,64.,32.],None,1.,d2::Interpolation::Nearest)).map_err(js)?;
+        retained.close().map_err(js)?;
         chain.present(renderer, 0, 0).await.map_err(js)?;
         drop(target);
+        if !matches!(chain.resize_buffers(renderer,resize).await,Err(dxgi::Error::INVALID_CALL)) || chain.generation()!=generation {
+            return Err(js("recorded DXGI bitmap lost its generation"));
+        }
+        let old=device.from_surface(chain.get_buffer(0).map_err(js)?,d2::AlphaMode::Premultiplied,[96.;2]).map_err(js)?;
+        if old.read_pixels(renderer).await.map_err(js)? != pixels {
+            return Err(js("failed ResizeBuffers changed the composed glyphs"));
+        }
+        drop(old);
+        drop(retained);
         chain.resize_buffers(renderer, resize).await.map_err(js)?;
+        if chain.generation()!=generation+1 {return Err(js("last release did not advance the generation"));}
+
+        // A recorded BlendImage uses the original rectangle, target offset
+        // and blend mode after its caller releases the foreground bitmap.
+        {
+            let dst=device.create_bitmap([8,8],PixelFormat::Abgr8888,d2::AlphaMode::Premultiplied,[96.;2],None).map_err(js)?;
+            let src=device.create_bitmap([1,1],PixelFormat::Abgr8888,d2::AlphaMode::Premultiplied,[96.;2],Some((&[0,255,0,255],4))).map_err(js)?;
+            let mut list=device.create_command_list();
+            list.record(d2::Command::BlendImage(d2::BlendSource::Bitmap(src),0,Some([3.,4.]),Some([0.,0.,1.,1.]),d2::Interpolation::Nearest)).map_err(js)?;
+            list.close().map_err(js)?;
+            let mut context=device.create_render_target(&dst).map_err(js)?;
+            context.begin_draw();
+            context.clear([1.,0.,0.,1.]);
+            context.draw_command_list(&list);
+            context.end_draw(renderer).map_err(js)?;
+            let pixels=dst.read_pixels(renderer).await.map_err(js)?;
+            if pixels[140..144]!=[0,0,0,255] || pixels[144..148]!=[255,0,0,255] {return Err(js("BlendImage did not multiply at the target offset"));}
+        }
 
         // The checkerboard patch needs interior subdivision. Its neighbor
         // traverses the shared edge in reverse at pixel centers. A missing

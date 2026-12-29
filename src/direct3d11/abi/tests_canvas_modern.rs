@@ -541,7 +541,13 @@ fn svg_views_require_both_services_and_preserve_factory_identity() {
             h.svg_stream = (!streams).then(Vec::new);
             h.image_services = !images;
             for (obj, iid) in [
+                (ctx, Interface::D2dDeviceContext7),
+                (ctx, Interface::D2dDeviceContext6),
                 (ctx, Interface::D2dDeviceContext5),
+                (factory, Interface::D2dFactory8),
+                (factory, Interface::D2dFactory7),
+                (device, Interface::D2dDevice7),
+                (device, Interface::D2dDevice6),
                 (device, Interface::D2dDevice5),
                 (factory, Interface::D2dFactory6),
             ] {
@@ -551,7 +557,7 @@ fn svg_views_require_both_services_and_preserve_factory_identity() {
                 if supported {
                     result.unwrap();
                     assert_eq!(h.interface(obj).unwrap().id, h.interface(view).unwrap().id);
-                    assert_eq!(h.interface(view).unwrap().interface(), iid);
+                    assert!(h.interface(view).unwrap().interface().derives(iid));
                     call!(view, 2, &[]).unwrap();
                 } else {
                     assert_eq!(result, Err(NO_INTERFACE));
@@ -565,13 +571,13 @@ fn svg_views_require_both_services_and_preserve_factory_identity() {
                 let device = memory::pointer(&h, out).unwrap();
                 assert_eq!(
                     h.interface(device).unwrap().interface(),
-                    Interface::D2dDevice5
+                    Interface::D2dDevice7
                 );
                 call!(device, 19, &[0, out]).unwrap();
                 let context = memory::pointer(&h, out).unwrap();
                 assert_eq!(
                     h.interface(context).unwrap().interface(),
-                    Interface::D2dDeviceContext5
+                    Interface::D2dDeviceContext7
                 );
                 let viewport = u64::from(16f32.to_bits()) | (u64::from(12f32.to_bits()) << 32);
                 let input = if width == PointerWidth::Bits32 {

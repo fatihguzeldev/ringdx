@@ -230,3 +230,55 @@ fn recommended_modes_project_the_em_size_and_keep_grid_overrides_independent() {
         assert_eq!(memory::read::<4>(&h, out).unwrap(), [0; 4]);
     }
 }
+
+#[test]
+fn context7_draws_paint_glyphs_directly_and_through_a_retained_command_list() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable_profile(width, true, true);
+        let n = memory::pointer_bytes(&h);
+        let out = h.base + 32;
+        let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace7,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let ids = h.store(128, &148u16.to_le_bytes());
+        let mut header = face.to_le_bytes()[..n].to_vec();
+        header.extend(10f32.to_le_bytes());
+        header.extend(1u32.to_le_bytes());
+        header.extend(&ids.to_le_bytes()[..n]);
+        header.resize(4 * n + 16, 0);
+        let run = h.store(256, &header);
+        let origin = u64::from(1f32.to_bits()) | (u64::from(10f32.to_bits()) << 32);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        assert_eq!(call!(ctx, 120, &[]), Ok(2));
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 121, &[origin, run, 0, 0, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+        call!(ctx, 67, &[out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[list]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 122, &[origin, run, 0, 0, 0, 0, 0, 1]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        call!(list, 5, &[]).unwrap();
+        call!(face, 2, &[]).unwrap();
+        h.store(128, &0u16.to_le_bytes());
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[list, 0, 0, 1, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].bounds, gpu.0[1].bounds);
+    }
+}

@@ -25,6 +25,7 @@ pub(super) fn blend(code: u32) -> Result<PrimitiveBlend> {
         1 => Ok(PrimitiveBlend::Copy),
         2 => Ok(PrimitiveBlend::Min),
         3 => Ok(PrimitiveBlend::Add),
+        4 => Ok(PrimitiveBlend::Max),
         _ => Err(Error::INVALID_ARGUMENT),
     }
 }
@@ -34,6 +35,7 @@ pub(super) fn blend_code(mode: PrimitiveBlend) -> Result<u32> {
         PrimitiveBlend::Copy => Ok(1),
         PrimitiveBlend::Min => Ok(2),
         PrimitiveBlend::Add => Ok(3),
+        PrimitiveBlend::Max => Ok(4),
         PrimitiveBlend::DestinationIn | PrimitiveBlend::DestinationOut => {
             Err(d2::Error::UNSUPPORTED.into())
         }

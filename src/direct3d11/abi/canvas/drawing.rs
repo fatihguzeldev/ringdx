@@ -422,7 +422,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15 | 16 | 19) => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11 | 12 | 15 | 16 | 19..=21) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -1120,7 +1120,7 @@ impl Process {
                 ctx.draw_gdi_metafile(file, placement);
             }
             115 | 116 => return self.svg_context_call(host, target, slot, a),
-            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 | 117 | 118 => {
+            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 | 117..=119 => {
                 return self.context_effect_call(host, target, slot, a);
             }
             67 => {
@@ -1153,6 +1153,8 @@ impl Process {
                     },
                 );
             }
+            120 => return Ok(dw::paint::FeatureLevel::ColrV1 as u64),
+            121 | 122 => return self.paint_run(host, ctx, slot, a),
             111 => return self.draw_bitmap_run(host, ctx, a),
             112 => return self.draw_svg_run(host, ctx, a),
             113 | 114 => return self.glyph_image(host, target, slot, a),

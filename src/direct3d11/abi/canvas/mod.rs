@@ -61,9 +61,9 @@ impl DrawingProfile {
         if images && host.d2d_svg_streams().is_some() {
             Self {
                 lock: Default::default(),
-                factory: I::D2dFactory6,
-                device: I::D2dDevice5,
-                context: I::D2dDeviceContext5,
+                factory: I::D2dFactory8,
+                device: I::D2dDevice7,
+                context: I::D2dDeviceContext7,
             }
         } else if images {
             Self {
@@ -593,7 +593,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 | 27..=31 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27..=33 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),

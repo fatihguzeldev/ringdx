@@ -38,6 +38,7 @@ pub enum Composite {
     Copy,
     Add,
     Min,
+    Max,
     DestinationIn,
     DestinationOut,
 }

@@ -186,6 +186,10 @@ impl Interface {
             Self::D2dFactory2
             | Self::D2dFactory3
             | Self::D2dFactory4
+            | Self::D2dFactory8
+            | Self::D2dDevice7
+            | Self::D2dFactory7
+            | Self::D2dDevice6
             | Self::D2dFactory6
             | Self::D2dDevice5
             | Self::D2dFactory5
@@ -264,6 +268,10 @@ impl Interface {
                 const { &[h(2), v(2), with_float(with_float(h(6), 2), 5), u(1), v(6)] }
             }
             Self::D2dColorContext1 => const { &[u(1), u(1), h(2)] },
+            Self::D2dDeviceContext7 => {
+                const { &[u(1), v(6).with_wide_argument(1), v(9).with_wide_argument(1)] }
+            }
+            Self::D2dDeviceContext6 => const { &[v(6)] },
             Self::D2dDeviceContext5 => const { &[h(4).with_wide_argument(2), v(2), h(3), h(3)] },
             Self::D2dDeviceContext4 => {
                 const {

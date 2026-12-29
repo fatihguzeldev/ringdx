@@ -61,9 +61,13 @@ fn pipeline(
                 alpha: component,
             })
         }
-        Composite::Min => {
+        Composite::Min | Composite::Max => {
             let component = wgpu::BlendComponent {
-                operation: wgpu::BlendOperation::Min,
+                operation: if op == Composite::Min {
+                    wgpu::BlendOperation::Min
+                } else {
+                    wgpu::BlendOperation::Max
+                },
                 ..add
             };
             Some(wgpu::BlendState {

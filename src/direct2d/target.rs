@@ -1,4 +1,6 @@
+mod blend;
 mod commands;
+pub use blend::BlendSource;
 pub use commands::{Command, CommandList, CommandSink, StreamError};
 mod gradient;
 mod layer;

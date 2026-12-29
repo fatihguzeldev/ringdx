@@ -154,7 +154,7 @@ impl RenderTarget {
     ) {
         self.draw_styled_color_glyph_run(origin, run, brush, palette, None, true);
     }
-    pub(in crate::direct2d) fn draw_styled_color_glyph_run(
+    pub(crate) fn draw_styled_color_glyph_run(
         &mut self,
         origin: Point,
         run: &GlyphRun,

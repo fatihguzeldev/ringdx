@@ -79,7 +79,7 @@ pub(super) struct Active {
     pub origin: Point,
     pub ignore_alpha: bool,
     pub text_antialias: TextAntialias,
-    clip: Rect,
+    pub(super) clip: Rect,
     pub depth: usize,
     opacity: f32,
     opacity_paint: Option<(Rect, Matrix, Ink)>,

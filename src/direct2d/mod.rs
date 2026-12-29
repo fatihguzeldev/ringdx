@@ -118,6 +118,6 @@ mod realization;
 pub use realization::GeometryRealization;
 pub mod sprites;
 
-pub use target::{Command, CommandList, CommandSink, StreamError};
+pub use target::{BlendSource, Command, CommandList, CommandSink, StreamError};
 pub mod effects;
 pub mod ink;

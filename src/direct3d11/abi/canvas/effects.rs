@@ -474,6 +474,30 @@ impl Process {
                 }
                 memory::bytes(host, a[1], bounds.map(f32::to_le_bytes).as_flattened())
             }
+            119 => {
+                let image = self.canvas_value(host, a[0], I::D2dImage)?;
+                let source = match image.as_ref() {
+                    Canvas::ImageSource { source, .. } => d2::BlendSource::Image(source.view()),
+                    Canvas::TransformedImageSource { view, .. } => {
+                        d2::BlendSource::Image(view.clone())
+                    }
+                    Canvas::Output { effect, .. } => d2::BlendSource::Effect(effect.clone()),
+                    Canvas::Commands { list, .. } => d2::BlendSource::Commands(list.clone()),
+                    value => d2::BlendSource::Bitmap(value.drawable_bitmap()?.clone()),
+                };
+                let offset = (a[2] != 0).then(|| floats(host, a[2])).transpose()?;
+                let rect = (a[3] != 0).then(|| floats(host, a[3])).transpose()?;
+                let interpolation = match a.u32(4) {
+                    0 => d2::Interpolation::Nearest,
+                    1 => d2::Interpolation::Linear,
+                    _ => {
+                        ctx.fail(d2::Error::UNSUPPORTED);
+                        return Ok(0);
+                    }
+                };
+                ctx.blend_image(&source, a.u32(1), offset, rect, interpolation);
+                Ok(0)
+            }
             83 => {
                 let image = self.canvas_value(host, a[0], I::D2dImage)?;
                 let offset = if a[1] == 0 {

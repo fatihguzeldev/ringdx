@@ -9,6 +9,7 @@ pub enum Command {
     Transform(Matrix),
     Tags([u64; 2]),
     Blend(PrimitiveBlend),
+    BlendImage(BlendSource, u32, Option<Point>, Option<Rect>, Interpolation),
     Antialias(Antialias),
     TextAntialias(TextAntialias),
     UnitMode(UnitMode),
@@ -107,6 +108,7 @@ impl Command {
                     *brush = brush.snapshot();
                 }
             }
+            Self::BlendImage(image, ..) => image.validate(device)?,
             Self::ImageSource(image, ..) => device.validate(image.source().device())?,
             Self::Effect(e, ..) => device.validate(e.device())?,
             Self::Bitmap(b, ..) => device.validate(b.device())?,
@@ -185,6 +187,12 @@ impl Device {
     }
 }
 impl CommandList {
+    pub(super) fn validate_source(&self, device: &Device) -> Result<()> {
+        if !self.closed.get() {
+            return Err(Error::WRONG_STATE);
+        }
+        device.validate(&self.device)
+    }
     pub fn record(&mut self, command: Command) -> Result<()> {
         self.append(command)
     }
@@ -288,6 +296,8 @@ impl CommandList {
         let packets = self.packets.borrow();
         for (index, command) in packets.commands.iter().enumerate() {
             let required = match command {
+                Command::BlendImage(..) => 5,
+                Command::Blend(PrimitiveBlend::Max) => 4,
                 Command::Sprites(..) => 3,
                 Command::Metafile(_, metafile::Placement::Rectangles { .. })
                 | Command::Ink(..)
@@ -438,6 +448,9 @@ impl RenderTarget {
                 Command::Transform(m) => self.set_transform(m.then(base)),
                 Command::Tags(tags) => self.set_tags(*tags),
                 Command::Blend(mode) => self.set_primitive_blend(*mode),
+                Command::BlendImage(image, mode, offset, source, interp) => {
+                    self.blend_image(image, *mode, *offset, *source, *interp)
+                }
                 Command::Antialias(mode) => self.set_antialias_mode(*mode),
                 Command::TextAntialias(mode) => self.set_text_antialias_mode(*mode),
                 Command::UnitMode(mode) => self.set_unit_mode(*mode),

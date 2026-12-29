@@ -157,6 +157,15 @@ impl Group {
             if let Command::Indirect(cmd) = command {
                 if bindings.resolved.is_some() {
                     let roots = projections.next().unwrap();
+                    if let Some(layout) = bindings.resolved.and_then(|r| r.stream.as_ref()) {
+                        return cmd.dispatch_roots(
+                            renderer,
+                            &roots,
+                            bindings.compute()?,
+                            layout,
+                            &bindings.queries,
+                        );
+                    }
                     for i in 0..cmd.max {
                         let record = cmd.record_at(i);
                         record.transfer_roots(renderer, &roots, false)?;
@@ -340,8 +349,14 @@ impl Command {
                     ),
                     IndirectOperation::Dispatch => {
                         let compute = bindings.compute()?;
-                        if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
-                            compute.check_counted(span)?;
+                        if let Some(layout) = bindings.resolved.and_then(|r| r.stream.as_ref()) {
+                            let implicit = BufferMemory::zeroed(4);
+                            compute.check_counted(
+                                cmd.counted().unwrap_or_else(|| cmd.span(&implicit, 0)),
+                                Some(layout),
+                            )?;
+                        } else if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
+                            compute.check_counted(span, None)?;
                         }
                         compute.validate(states)
                     }
@@ -495,7 +510,7 @@ impl Command {
                 IndirectOperation::Dispatch => {
                     let compute = bindings.compute()?;
                     if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
-                        compute.dispatch_stream(renderer, span, &bindings.queries)?;
+                        compute.dispatch_stream(renderer, span, None, &bindings.queries)?;
                     } else {
                         cmd.encode(renderer, |renderer, buffer, offset| {
                             compute.dispatch(

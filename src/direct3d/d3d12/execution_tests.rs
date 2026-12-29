@@ -1363,3 +1363,41 @@ fn indirect_views_capture_live_allocations_once_and_clear_only_written_state() {
     assert_eq!(gpu.copies[0].0, id);
     assert!(args.memory().cpu_contents().is_none());
 }
+
+#[test]
+fn counted_dispatch_assigns_root_constants_and_resource_views_inside_the_record_loop() {
+    use crate::shaders::dxbc::{
+        BindingModel, ComputeShader, StorageAccess,
+        dispatch_roots::{Argument, Layout},
+    };
+    for field in [
+        Argument::Words {
+            slot: 0,
+            first: 0,
+            count: 1,
+        },
+        Argument::Constant(0),
+    ] {
+        let mut shader =
+            ComputeShader::dispatch_stream(&dxbc::store_root_word(), 32, BindingModel::Linked)
+                .unwrap();
+        shader.set_dispatch_roots(&Layout {
+            action: 16,
+            fields: vec![
+                (0, field),
+                (8, Argument::Storage(0, StorageAccess::ReadWrite)),
+            ],
+        });
+        let source = shader.source();
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        assert!(source.contains("(record, 16u, 7u)"));
+        assert!(source.contains("dx_stream_bounds_"));
+    }
+}

@@ -1340,9 +1340,10 @@ fn compute_main(@builtin(local_invocation_id) local: vec3u, @builtin(local_invoc
     }}
     let record_count = workgroupUniformLoad(&cs_stream_record).x;
     for (var record = 0u; record < record_count; record++) {{
-        if index == 0u {{ cs_stream_record = cs_load{records}(record, 0u, 7u); }}
+        if index == 0u {{ cs_stream_record = cs_load{records}(record, /* stream action */0u, 7u); }}
         let dims = workgroupUniformLoad(&cs_stream_record).xyz;
         if any(dims == vec3u(0u)) || any(dims > vec3u(65535u)) {{ continue; }}
+        /* stream roots */
         var group = vec3u(0u);
         let end = vec3u(0u, 0u, dims.z);"
         ).unwrap();

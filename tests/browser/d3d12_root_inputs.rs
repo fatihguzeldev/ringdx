@@ -73,7 +73,7 @@ async fn verify_indirect_roots(
     h.host.words(576, &[u32::MAX, 0x400, 0x200]);
     call!(list, 26, &[1, 560]);
     call!(list, 29, &[root]);
-    call!(list, 59, &[sig, 2, args, 0, 0, 0]);
+    call!(list, 59, &[sig, 2, args, 0, args, 28]);
     call!(list, 59, &[sig, 1, args, 64, args, 92]);
     call!(list, 59, &[sig, 1, args, 0, args, 24]);
     // A zero count must reset the modified constant even with no shader invocations.

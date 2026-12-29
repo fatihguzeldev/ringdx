@@ -12,7 +12,7 @@ use crate::{
     },
     shaders::{
         ShaderError, ShaderFault,
-        dxbc::{BindingModel, ComputeShader},
+        dxbc::{BindingModel, ComputeShader, dispatch_roots::Layout as StreamLayout},
     },
 };
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -33,28 +33,42 @@ pub struct ComputePipeline {
     counted: Rc<CountedDispatch>,
 }
 
+struct Variant {
+    stride: u32,
+    layout: Option<StreamLayout>,
+    shader: Rc<ComputeShader>,
+}
 struct CountedDispatch {
     code: Box<[u8]>,
     model: BindingModel,
-    variants: RefCell<VecDeque<(u32, Rc<ComputeShader>)>>,
+    variants: RefCell<VecDeque<Variant>>,
 }
 
 impl CountedDispatch {
-    fn shader(&self, stride: u32) -> Result<Rc<ComputeShader>> {
+    fn shader(&self, stride: u32, layout: Option<&StreamLayout>) -> Result<Rc<ComputeShader>> {
         // The stride is part of the generated shader. Keep alternating signatures
         // warm across both group passes without retaining unbounded guest variants.
         const VARIANTS: usize = 4;
         let mut variants = self.variants.borrow_mut();
-        if let Some((_, shader)) = variants.iter().find(|(cached, _)| *cached == stride) {
-            return Ok(shader.clone());
+        if let Some(v) = variants
+            .iter()
+            .find(|v| v.stride == stride && v.layout.as_ref() == layout)
+        {
+            return Ok(v.shader.clone());
         }
-        let shader = Rc::new(ComputeShader::dispatch_stream(
-            &self.code, stride, self.model,
-        )?);
+        let mut shader = ComputeShader::dispatch_stream(&self.code, stride, self.model)?;
+        if let Some(layout) = layout {
+            shader.set_dispatch_roots(layout);
+        }
+        let shader = Rc::new(shader);
         if variants.len() == VARIANTS {
             variants.pop_front();
         }
-        variants.push_back((stride, shader.clone()));
+        variants.push_back(Variant {
+            stride,
+            layout: layout.cloned(),
+            shader: shader.clone(),
+        });
         Ok(shader)
     }
 }
@@ -192,14 +206,25 @@ impl ComputeBindings {
         self.views.validate(states, S::NON_PIXEL_SHADER_RESOURCE)
     }
 
-    pub(super) fn check_counted(&self, span: CountedIndirect<'_>) -> Result<()> {
+    pub(super) fn writes(&self, buffer: &Buffer) -> bool {
+        self.views
+            .writes
+            .iter()
+            .flatten()
+            .any(|w| w.buffer.id() == buffer.memory().id())
+    }
+    pub(super) fn check_counted(
+        &self,
+        span: CountedIndirect<'_>,
+        layout: Option<&StreamLayout>,
+    ) -> Result<()> {
         if self.views.writes.iter().flatten().any(|write| {
             let id = write.buffer.id();
             id == span.source.id() || id == span.count.id()
         }) {
             return Err(Error::UNSUPPORTED);
         }
-        self.pipeline.counted.shader(span.stride)?;
+        self.pipeline.counted.shader(span.stride, layout)?;
         Ok(())
     }
 
@@ -207,9 +232,10 @@ impl ComputeBindings {
         &self,
         renderer: &mut impl Renderer,
         span: CountedIndirect<'_>,
+        layout: Option<&StreamLayout>,
         queries: &super::queries::Active,
     ) -> Result<()> {
-        let shader = self.pipeline.counted.shader(span.stride)?;
+        let shader = self.pipeline.counted.shader(span.stride, layout)?;
         let [.., args, count] = shader.storage_buffers() else {
             unreachable!()
         };
@@ -225,7 +251,16 @@ impl ComputeBindings {
                 span.offset,
                 span.records * span.stride,
             ),
-            (count.slot, span.count, span.count_offset, 4),
+            (
+                count.slot,
+                span.count,
+                span.count_offset,
+                if layout.is_some() {
+                    span.count.size()
+                } else {
+                    4
+                },
+            ),
         ] {
             reads[slot as usize] = Some(StorageView {
                 buffer: memory.clone(),

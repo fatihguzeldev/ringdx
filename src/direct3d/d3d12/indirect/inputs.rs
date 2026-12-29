@@ -146,6 +146,7 @@ impl Indirect {
             return Ok(Vec::new());
         }
         let mut result = Vec::new();
+        let mut directory = 4 + 8 * root.transfers.len() as u64;
         for transfer in &root.transfers {
             let mut buffers = Vec::new();
             let state = transfer.state;
@@ -177,6 +178,15 @@ impl Indirect {
                         return Err(Error::UNSUPPORTED);
                     }
                     end = address + u64::from(buffer.size());
+                    if root.stream.is_some() {
+                        directory += 16;
+                        if state == S::VERTEX_AND_CONSTANT_BUFFER {
+                            directory += u64::from(buffer.size());
+                        }
+                        if directory > limit.min(u64::from(u32::MAX)) {
+                            return Err(Error::UNSUPPORTED);
+                        }
+                    }
                     buffers.push((buffer, buffer.offset(0, buffer.size())?));
                 }
             }
@@ -223,6 +233,79 @@ impl Indirect {
                     write_back,
                 })?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Indirect {
+    // Pack each view class once. Record addresses are resolved in the shader,
+    // so the encoded work depends on the live resources, not MaxCommandCount.
+    pub(in crate::direct3d::d3d12) fn dispatch_roots(
+        &self,
+        gpu: &mut impl Renderer,
+        projections: &[Projection<'_>],
+        compute: &super::super::compute::ComputeBindings,
+        layout: &crate::shaders::dxbc::dispatch_roots::Layout,
+        queries: &Active,
+    ) -> Result<()> {
+        let mut words = vec![0u32; 1 + 2 * projections.len()];
+        words[0] = self.max;
+        let mut cbvs = Vec::new();
+        let mut writes = Vec::new();
+        for (i, p) in projections.iter().enumerate() {
+            let t = p.transfer;
+            if t.state == S::COMMON {
+                continue;
+            }
+            let start = words.len() as u32;
+            let mut base = 0;
+            for &(b, offset) in &p.buffers {
+                if compute.writes(b) {
+                    continue;
+                }
+                let size = b.size() & !3;
+                if size == 0 {
+                    continue;
+                }
+                let addr = b.gpu_virtual_address();
+                words.extend([addr as u32, (addr >> 32) as u32, size / 4, base / 4]);
+                if t.state == S::VERTEX_AND_CONSTANT_BUFFER {
+                    cbvs.push((words.len() - 1, b, offset, size));
+                } else {
+                    gpu.copy_modern_buffer(b.memory(), offset, &t.memory, base, size)?;
+                    if t.state == S::UNORDERED_ACCESS {
+                        writes.push((&t.memory, base, b, offset, size));
+                    }
+                    base += size;
+                }
+            }
+            words[1 + i * 2] = start;
+            words[2 + i * 2] = (words.len() as u32 - start) / 4;
+        }
+        let mut end = words.len() as u32 * 4;
+        for &(index, _, _, size) in &cbvs {
+            words[index] = end / 4;
+            end += size;
+        }
+        let directory = BufferMemory::zeroed(end);
+        let header = BufferMemory::new(words.iter().flat_map(|w| w.to_le_bytes()).collect());
+        gpu.copy_modern_buffer(&header, 0, &directory, 0, header.size())?;
+        if let Some((count, offset)) = &self.count {
+            gpu.copy_modern_buffer(count.memory(), *offset, &directory, 0, 4)?;
+        }
+        let mut dst = header.size();
+        for (_, b, offset, size) in cbvs {
+            gpu.copy_modern_buffer(b.memory(), offset, &directory, dst, size)?;
+            dst += size;
+        }
+        let stream = CountedIndirect {
+            offset: self.offset,
+            ..self.span(&directory, 0)
+        };
+        compute.dispatch_stream(gpu, stream, Some(layout), queries)?;
+        for (memory, base, b, offset, size) in writes {
+            gpu.copy_modern_buffer(memory, base, b.memory(), offset, size)?;
         }
         Ok(())
     }

@@ -4,6 +4,7 @@ mod checksum;
 mod container;
 mod dxil;
 pub(crate) use dxil::{Amplification, Export, MeshResource, MeshShader};
+pub(crate) mod dispatch_roots;
 mod geometry;
 mod linkage;
 mod tessellation;
@@ -391,6 +392,7 @@ impl StorageTextureUse {
 
 #[derive(Debug)]
 pub struct ComputeShader {
+    roots: Option<Box<dispatch_roots::Specialization>>,
     uav_write_mask: u64,
     source: String,
     #[cfg(target_arch = "wasm32")]
@@ -551,6 +553,7 @@ impl ComputeShader {
         );
         Ok(Self {
             source,
+            roots: None,
             #[cfg(target_arch = "wasm32")]
             dispatch_stream,
             #[cfg(target_arch = "wasm32")]
@@ -615,7 +618,7 @@ impl ComputeShader {
     }
 
     pub fn source(&self) -> &str {
-        &self.source
+        self.roots.as_ref().map_or(&self.source, |r| &r.source)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -716,6 +719,9 @@ impl ComputeShader {
                 atomic_groups,
                 [STORAGE_TEXTURE_GROUP, 0],
             );
+        }
+        if let Some(roots) = &self.roots {
+            source = roots.layout.lower(self, source);
         }
         if packed_constants != 0 {
             source = wgsl::pack_compute_constants(
@@ -1272,6 +1278,7 @@ impl Shader {
             wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
         Ok(VertexCapture {
             program: ComputeShader {
+                roots: None,
                 uav_write_mask: self.uav_write_mask(),
                 source,
                 #[cfg(target_arch = "wasm32")]

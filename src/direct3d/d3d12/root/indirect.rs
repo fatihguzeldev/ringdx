@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::*;
 use crate::graphics::modern::BufferMemory;
+use crate::shaders::dxbc::dispatch_roots::{Argument, Layout as Stream};
 
 struct Field {
     index: usize,
@@ -77,6 +78,7 @@ pub(in crate::direct3d::d3d12) struct Pending {
     pub(in crate::direct3d::d3d12) layout: Rc<Layout>,
     pipeline: Rc<Pipeline>,
     args: Arguments,
+    stream: bool,
 }
 
 impl State {
@@ -102,7 +104,11 @@ impl State {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if max > 1 && (counted || !layout.ia.is_empty() || op == IndirectOperation::DispatchMesh) {
+        let stream = max > 1 && op == IndirectOperation::Dispatch;
+        if !stream
+            && max > 1
+            && (counted || !layout.ia.is_empty() || op == IndirectOperation::DispatchMesh)
+        {
             return Err(Error::UNSUPPORTED);
         }
         let saved = args.clone();
@@ -119,12 +125,14 @@ impl State {
             layout: layout.clone(),
             pipeline: pipeline.clone(),
             args: saved,
+            stream,
         })
     }
 }
 
 pub(in crate::direct3d::d3d12) struct Resolved {
     pub(in crate::direct3d::d3d12) binding: Command,
+    pub(in crate::direct3d::d3d12) stream: Option<Stream>,
     pub(in crate::direct3d::d3d12) transfers: Vec<Transfer>,
 }
 pub(in crate::direct3d::d3d12) struct Transfer {
@@ -138,14 +146,18 @@ impl Pending {
     pub(in crate::direct3d::d3d12) fn resolve(&self, live: &[Buffer]) -> Result<Resolved> {
         let mut args = self.args.clone();
         let mut transfers = Vec::new();
+        let mut fields = Vec::new();
+        let mut writable_slots = 0;
         for f in &self.layout.fields {
             let mut required = 0;
             let mut visibility = 0;
+            let mut slot = 0;
             for input in &self.pipeline.inputs {
                 if self.pipeline.root.regions[input.region].index != f.index {
                     continue;
                 }
                 required = required.max(input.size);
+                slot = input.slot;
                 visibility |= if matches!(input.stage, Destination::Shader(Stage::Pixel)) {
                     S::PIXEL_SHADER_RESOURCE.0
                 } else {
@@ -154,6 +166,24 @@ impl Pending {
             }
             if required == 0 {
                 continue;
+            }
+            if self.stream {
+                use crate::shaders::dxbc::StorageAccess;
+                let arg = match f.kind {
+                    Kind::Constants(count) => Argument::Words {
+                        slot,
+                        first: f.first,
+                        count,
+                    },
+                    Kind::Cbv => Argument::Constant(slot),
+                    Kind::Srv => Argument::Storage(slot, StorageAccess::ReadOnly),
+                    Kind::Uav => {
+                        writable_slots += 1;
+                        Argument::Storage(slot, StorageAccess::ReadWrite)
+                    }
+                    Kind::Table(_) => unreachable!(),
+                };
+                fields.push((f.offset, arg));
             }
             let (memory, bytes, state) = match f.kind {
                 Kind::Constants(n) => {
@@ -178,14 +208,19 @@ impl Pending {
                 ),
                 Kind::Srv | Kind::Uav => {
                     let writable = f.kind == Kind::Uav;
-                    let size = live
-                        .iter()
-                        .filter(|b| !writable || b.allows_uav())
-                        .map(Buffer::size)
-                        .max()
-                        .unwrap_or(0)
-                        .max(required);
-                    let bytes = size - size % required;
+                    let mut size = required;
+                    for b in live.iter().filter(|b| !writable || b.allows_uav()) {
+                        size = if self.stream {
+                            size.checked_add(b.size() & !3).ok_or(Error::UNSUPPORTED)?
+                        } else {
+                            size.max(b.size())
+                        };
+                    }
+                    let bytes = if self.stream {
+                        size
+                    } else {
+                        size - size % required
+                    };
                     (
                         BufferMemory::zeroed(bytes),
                         bytes,
@@ -207,6 +242,14 @@ impl Pending {
                 state,
             });
         }
+        // A separate packed binding for each alias would lose interleaved writes.
+        if writable_slots > 1 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let stream = self.stream.then_some(Stream {
+            action: self.layout.width,
+            fields,
+        });
         let binding = match &self.pipeline.program {
             Program::Compute(_) => Command::Compute(self.pipeline.compute_table(&args)?),
             Program::Graphics(pso) if self.pipeline.inputs.is_empty() => {
@@ -216,6 +259,10 @@ impl Pending {
                 Command::Graphics(Binding::Table(self.pipeline.graphics_table(&args)?))
             }
         };
-        Ok(Resolved { binding, transfers })
+        Ok(Resolved {
+            binding,
+            transfers,
+            stream,
+        })
     }
 }

@@ -1036,3 +1036,27 @@ fn strided_diffuse_edits_follow_flat_shading_and_clipping() {
         }
     }
 }
+
+#[test]
+fn fan_cache_reuses_identical_orders_and_preserves_outstanding_draws() {
+    let mut fan = draw::FanCache::default();
+    let old = fan.indices(64, None).unwrap();
+    assert_eq!(&old[..3], &[1, 2, 0]);
+    assert_eq!(&old[old.len() - 3..], &[62, 63, 0]);
+    for _ in 0..1000 {
+        assert!(Rc::ptr_eq(&old, &fan.indices(64, None).unwrap()));
+    }
+    let reordered = fan.indices(4, Some(&[3, 0, 1, 2])).unwrap();
+    assert_eq!(&**reordered, &[0, 1, 3, 1, 2, 3]);
+    assert!(Rc::ptr_eq(
+        &reordered,
+        &fan.indices(4, Some(&[3, 0, 1, 2])).unwrap()
+    ));
+    assert_eq!(
+        fan.indices(3, Some(&[3, 0, 1, 2])),
+        Err(Direct3dError::INVALID_VERTEX)
+    );
+    assert!(fan.indices(4, Some(&[1, 2])).unwrap().is_empty());
+    assert_eq!(&old[old.len() - 3..], &[62, 63, 0]);
+    assert_eq!(&**reordered, &[0, 1, 3, 1, 2, 3]);
+}

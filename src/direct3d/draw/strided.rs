@@ -27,7 +27,7 @@ struct Entry {
     diffuse: Vec<[u8; 4]>,
     order: Vec<u16>,
     vertices: Vec<DrawVertex>,
-    indices: Vec<u32>,
+    indices: Indices,
     count: u64,
 }
 

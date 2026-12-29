@@ -47,7 +47,7 @@ pub(super) struct Packet {
     pub stages: [Stage; 2],
     pub settings: DrawSettings,
     pub vertices: Vec<DrawVertex>,
-    pub indices: Vec<u32>,
+    pub indices: Indices,
     pub count: u64,
     pub primitive: Primitive,
     pub clip: Option<ClipStatus>,
@@ -381,7 +381,7 @@ impl Device {
             stages,
             settings: DrawSettings::from_state(state, draw_state),
             vertices: Vec::new(),
-            indices: Vec::new(),
+            indices: Indices::Owned(Vec::new()),
             count: 0,
             primitive,
             clip: None,
@@ -432,7 +432,11 @@ impl Device {
         let primitive = packet.primitive;
         let target = &packet.target;
         let stages = &packet.stages;
-        let mut indices = primitive_indices(primitive, inputs.len(), indices)?;
+        let mut indices = if primitive == Primitive::TriangleFan {
+            Indices::Fan(self.fan.borrow_mut().indices(inputs.len(), indices)?)
+        } else {
+            Indices::Owned(primitive_indices(primitive, inputs.len(), indices)?)
+        };
         let per = match primitive.topology() {
             DrawTopology::PointList => 1,
             DrawTopology::LineList => 2,
@@ -509,7 +513,7 @@ impl Device {
         if update_status && let Some(c) = &mut clip {
             let mut union = 0;
             let mut intersection = 0xfff;
-            for &index in &indices {
+            for &index in indices.iter() {
                 let mask = clip_mask(&distances[index as usize]);
                 union |= mask;
                 intersection &= mask;
@@ -517,27 +521,38 @@ impl Device {
             c.status = (c.status & !0x00ff_ffff) | union | (intersection << 12);
         }
         if state.render[9] == 1 && per > 1 {
-            for primitive in indices.chunks_exact_mut(per) {
+            let first_new = vertices.len() as u32;
+            for primitive in indices.chunks_exact(per) {
                 let first = vertices[primitive[0] as usize];
-                for idx in primitive {
-                    let mut v = vertices[*idx as usize];
+                for &idx in primitive {
+                    let mut v = vertices[idx as usize];
                     v.color = first.color;
                     v.specular_fog[..3].copy_from_slice(&first.specular_fog[..3]);
                     if clipping {
-                        distances.push(distances[*idx as usize]);
+                        distances.push(distances[idx as usize]);
                     }
-                    *idx = vertices.len() as u32;
                     vertices.push(v);
                 }
             }
+            indices = match indices {
+                Indices::Owned(mut ids) => {
+                    for (i, v) in ids.iter_mut().enumerate() {
+                        *v = first_new + i as u32;
+                    }
+                    Indices::Owned(ids)
+                }
+                Indices::Fan(_) => {
+                    Indices::Fan(self.fan.borrow_mut().flat(first_new, vertices.len() as u32))
+                }
+            };
         }
-        if clipping {
-            indices = clip_indices(&mut vertices, &distances, indices, per);
+        if clipping && let Some(clipped) = clip_indices(&mut vertices, &distances, &indices, per) {
+            indices = Indices::Owned(clipped);
         }
         if update_extents && let Some(c) = &mut clip {
             // Undo the renderer's half-pixel offset to return legacy screen coordinates.
             let axes = if c.flags & 4 != 0 { 3 } else { 2 };
-            for &index in &indices {
+            for &index in indices.iter() {
                 let [x, y, z, w] = vertices[index as usize].clip_position;
                 if w != 0. {
                     let screen = [
@@ -787,6 +802,81 @@ pub(super) fn transform_for<'a>(
         cache: Default::default(),
     }
 }
+pub(super) enum Indices {
+    Owned(Vec<u32>),
+    Fan(Rc<Vec<u32>>),
+}
+impl std::ops::Deref for Indices {
+    type Target = Vec<u32>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(ids) => ids,
+            Self::Fan(ids) => ids,
+        }
+    }
+}
+impl Indices {
+    pub(super) fn clear(&mut self) {
+        *self = Self::Owned(Vec::new());
+    }
+}
+
+// A prepared draw may outlive the next call, so replace a live generation
+// instead of recycling its allocation. Only the current fan is cached.
+#[derive(Default)]
+pub(super) struct FanCache {
+    indexed: Option<Vec<u16>>,
+    triangles: Rc<Vec<u32>>,
+    flat: Rc<Vec<u32>>,
+}
+impl FanCache {
+    pub(super) fn indices(&mut self, count: usize, input: Option<&[u16]>) -> Result<Rc<Vec<u32>>> {
+        let n = input.map_or(count, <[u16]>::len);
+        if let Some(order) = input
+            && order.iter().any(|&v| usize::from(v) >= count)
+        {
+            return Err(Direct3dError::INVALID_VERTEX);
+        }
+        let len = n
+            .saturating_sub(2)
+            .checked_mul(3)
+            .ok_or(Direct3dError::OUT_OF_MEMORY)?;
+        if self.triangles.len() != len || self.indexed.as_deref() != input {
+            if Rc::strong_count(&self.triangles) != 1 {
+                self.triangles = Rc::default();
+            }
+            let ids = Rc::get_mut(&mut self.triangles).unwrap();
+            ids.try_reserve(len.saturating_sub(ids.len()))
+                .map_err(|_| Direct3dError::OUT_OF_MEMORY)?;
+            ids.clear();
+            let at = |i: usize| input.map_or(i as u32, |o| u32::from(o[i]));
+            // Rotate rather than reverse so the radial vertex supplies flat color.
+            for i in 2..n {
+                ids.extend([at(i - 1), at(i), at(0)]);
+            }
+            match input {
+                Some(order) => {
+                    let old = self.indexed.get_or_insert_default();
+                    old.clear();
+                    old.extend_from_slice(order);
+                }
+                None => self.indexed = None,
+            }
+        }
+        Ok(self.triangles.clone())
+    }
+    fn flat(&mut self, start: u32, end: u32) -> Rc<Vec<u32>> {
+        if self.flat.first() != Some(&start) || self.flat.len() != (end - start) as usize {
+            if Rc::strong_count(&self.flat) != 1 {
+                self.flat = Rc::default();
+            }
+            let indices = Rc::get_mut(&mut self.flat).unwrap();
+            indices.clear();
+            indices.extend(start..end);
+        }
+        self.flat.clone()
+    }
+}
 fn primitive_indices(p: Primitive, count: usize, input: Option<&[u16]>) -> Result<Vec<u32>> {
     let ids = match input {
         Some(src) => {
@@ -802,12 +892,6 @@ fn primitive_indices(p: Primitive, count: usize, input: Option<&[u16]>) -> Resul
         Primitive::Lines if ids.len() % 2 == 0 => ids,
         Primitive::Triangles if ids.len() % 3 == 0 => ids,
         Primitive::LineStrip => ids.windows(2).flatten().copied().collect(),
-        Primitive::TriangleFan => ids
-            .get(1..)
-            .unwrap_or_default()
-            .windows(2)
-            .flat_map(|w| [w[0], w[1], ids[0]])
-            .collect(),
         Primitive::TriangleStrip => ids
             .windows(3)
             .enumerate()

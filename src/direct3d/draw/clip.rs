@@ -31,14 +31,14 @@ pub(in crate::direct3d) fn clip_distances(
 pub(super) fn clip_indices(
     verts: &mut Vec<DrawVertex>,
     dist: &[[f32; 12]],
-    ids: Vec<u32>,
+    ids: &[u32],
     arity: usize,
-) -> Vec<u32> {
+) -> Option<Vec<u32>> {
     if ids
         .iter()
         .all(|&i| dist[i as usize].iter().all(|&d| d >= 0.))
     {
-        return ids;
+        return None;
     }
     let mut out = Vec::new();
     for primitive in ids.chunks_exact(arity) {
@@ -98,7 +98,7 @@ pub(super) fn clip_indices(
             }
         }
     }
-    out
+    Some(out)
 }
 fn intersection(
     a: (DrawVertex, [f32; 12]),

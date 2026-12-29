@@ -190,6 +190,17 @@ impl Capabilities {
                     || crate::graphics::tiled::tile_shape(fmt, 1, true).is_none()
                     || caps.tiled[i]
             });
+        let uav_all_stages = binding && renderer.supports_d3d11_1_unordered_access();
+        // A full heap must remain indexable after an overlapping range has
+        // been folded. A single atlas layer or a pixel-only UAV bank cannot
+        // satisfy the simultaneous per-stage descriptor budget.
+        let tier_two = uav_all_stages
+            && stages
+            && caps.folded_atlas_planes
+            && caps.sampled_atlas_extent >= 16_384
+            && limits.texture_array_layers >= 2048
+            && limits.texture_2d >= 16_384
+            && limits.buffer_bytes >= 128 << 20;
         caps.qualification = Qualification {
             dimensions: limits.texture_2d >= 16384
                 && limits.texture_3d >= 2048
@@ -230,9 +241,9 @@ impl Capabilities {
             resource_heap_tier: u32::from(
                 modern && depth_views && limits.buffer_bytes >= 128 << 20,
             ),
-            resource_binding_tier: u32::from(binding),
+            resource_binding_tier: u32::from(binding) + u32::from(tier_two),
             shader_model: if binding && stages { 0x51 } else { 0 },
-            uav_all_stages: binding && renderer.supports_d3d11_1_unordered_access(),
+            uav_all_stages,
             tiled_resources_tier: if volumes {
                 3
             } else if tiled {

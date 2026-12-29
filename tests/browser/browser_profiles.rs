@@ -137,6 +137,14 @@ impl Probe {
             .map_err(js)?;
         let q = device.qualification();
         let level = expected_explicit_level(renderer, &device)?;
+        if level >= 0xb000 {
+            let wide = renderer.supports_folded_atlas_planes()
+                && renderer.sampled_atlas_extent() >= 16_384
+                && renderer.supports_d3d11_1_unordered_access();
+            if q.resource_binding_tier != if wide { 2 } else { 1 } {
+                return Err(js(format!("Wrong descriptor tier at {level:#x}: {q:?}")));
+            }
+        }
         if device.feature_level().unwrap_or(0) != level {
             return Err(js(format!("Explicit profile mismatch: expected {level:#x}, reported {q:?}")));
         }

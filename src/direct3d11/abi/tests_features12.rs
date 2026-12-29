@@ -1,10 +1,10 @@
 use super::*;
 
-// An independent renderer contract for the two publishable profiles. The
-// only differences are the grant for logical ops and the negotiated width.
+// Independent grants for creation, loss and caller-version probes.
 struct ExplicitProfile {
     width: u32,
     logic: bool,
+    folded: bool,
 }
 impl Renderer for ExplicitProfile {
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
@@ -45,6 +45,12 @@ impl Renderer for ExplicitProfile {
     }
     fn timestamp_frequency(&self) -> Option<u64> {
         Some(1000000)
+    }
+    fn sampled_atlas_extent(&self) -> u32 {
+        self.width
+    }
+    fn supports_folded_atlas_planes(&self) -> bool {
+        self.folded
     }
     fn supports_output_logic(&self) -> bool {
         self.logic
@@ -101,6 +107,7 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
         let mut renderer = ExplicitProfile {
             width: 8192,
             logic: true,
+            folded: true,
         };
         let iid = h.store(96, &Interface::Device12_8.iid());
         let out = h.base + 64;
@@ -112,12 +119,14 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                     .value
             }};
         }
-        for (edge, logic, level) in [
-            (8192, true, 0),
-            (16384, false, 0xb000),
-            (16384, true, 0xb100),
+        for (edge, logic, folded, level) in [
+            (8192, true, true, 0),
+            (16384, false, true, 0xb000),
+            (16384, true, false, 0xb100),
+            (16384, true, true, 0xb100),
         ] {
             renderer.width = edge;
+            renderer.folded = folded;
             renderer.logic = logic;
             for minimum in [0xb000, 0xb100, 0xc000, 0xc100, 0xc200] {
                 h.store(64, &[0; 8]);
@@ -152,6 +161,11 @@ fn feature_probes_follow_live_profiles_removal_and_recreation() {
                 ))
                 .unwrap();
                 assert_eq!(memory::at_u32(&h.memory, 256 + 2 * n), level as u32);
+                let options = h.store(384, &[0xcd; 60]);
+                renderer.folded = !folded;
+                ready(p.invoke(&mut h, &mut renderer, device, 13, &[0, options, 60])).unwrap();
+                assert_eq!(memory::at_u32(&h.memory, 400), if folded { 2 } else { 1 });
+                renderer.folded = folded;
                 // The registered generation retains its original grant.
                 renderer.logic = !logic;
                 assert_eq!(
@@ -523,6 +537,7 @@ fn old_runtime_limits_device_queries_until_its_last_child_is_released() {
         let mut renderer = ExplicitProfile {
             width: 16384,
             logic: true,
+            folded: true,
         };
         let out = h.base + 8;
         let class = h.store(

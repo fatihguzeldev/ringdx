@@ -260,43 +260,92 @@ mod tests {
         dd.set_active(false);
         assert_eq!(front.presentation_completed(14, 49), Ok(false));
     }
+    #[derive(Default)]
+    struct Async {
+        done: BlitCompletion,
+        jobs: Vec<(u64, u64)>,
+    }
+    impl Renderer for Async {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn copy_rect(
+            &mut self,
+            src: &Image,
+            _: Rect,
+            dst: &Image,
+            _: u32,
+            _: u32,
+        ) -> Result<(), RenderError> {
+            self.jobs.push((src.id(), dst.id()));
+            dst.mark_gpu_write();
+            Ok(())
+        }
+        fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
+            Ok(Some(self.done.clone()))
+        }
+    }
+
+    #[test]
+    fn unsupported_surface_methods_leave_the_blit_queue_and_overlays_untouched() {
+        use crate::directdraw::{PointerWidth, Rect as NativeRect};
+        let dd = DirectDraw::new(Version::V1);
+        dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })
+            .unwrap();
+        let desc = SurfaceDesc::offscreen(2, 2, PixelFormat::Argb8888);
+        let src = dd.create_surface(desc).unwrap();
+        let dst = dd.create_surface(desc).unwrap();
+        let mut gpu = Async::default();
+        let from = src.backing_image().unwrap();
+        let to = dst.backing_image().unwrap();
+        dst.blt_with_renderer(&mut gpu, None, Some(&src), None, Blit::default())
+            .unwrap();
+        assert_eq!(gpu.jobs, [(from.id(), to.id())]);
+        let revision = to.revision();
+        for pointers in [PointerWidth::Bits32, PointerWidth::Bits64] {
+            // DDBLTBATCH contains three pointers, a DWORD and a final
+            // pointer aligned to the guest pointer size. Its fields are opaque.
+            let size = match pointers {
+                PointerWidth::Bits32 => 20,
+                PointerWidth::Bits64 => 40,
+            };
+            let batch = [0xad; 40];
+            let check = |result: Result<(), Error>| {
+                assert_eq!(result, Err(Error::Unsupported));
+                assert_eq!(result.unwrap_err().hresult() as u32, 0x8000_4001);
+                assert_eq!(gpu.jobs, [(from.id(), to.id())]);
+                assert_eq!(dst.backing_image().unwrap().revision(), revision);
+                assert_eq!(dst.get_blt_status(2), Err(Error::WasStillDrawing));
+                assert_eq!(src.get_blt_status(2), Err(Error::WasStillDrawing));
+                assert!(dd.inner.overlays.borrow().is_empty());
+                assert_eq!(dd.present_count(), 0);
+            };
+            check(dst.blt_batch(Some(&batch[..size]), 1, 0));
+            check(dst.add_overlay_dirty_rect(Some(NativeRect::new(0, 0, 1, 1))));
+            check(dst.update_overlay_display(0));
+        }
+        gpu.done.complete();
+        assert_eq!(dst.get_blt_status(2), Ok(()));
+        assert_eq!(src.get_blt_status(2), Ok(()));
+    }
+
     #[test]
     fn blit_status_observes_the_actual_shared_backing_completion() {
-        struct Async(BlitCompletion);
-        impl Renderer for Async {
-            fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
-                unreachable!()
-            }
-            fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
-                unreachable!()
-            }
-            fn copy_rect(
-                &mut self,
-                _: &Image,
-                _: Rect,
-                dst: &Image,
-                _: u32,
-                _: u32,
-            ) -> Result<(), RenderError> {
-                dst.mark_gpu_write();
-                Ok(())
-            }
-            fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
-                Ok(Some(self.0.clone()))
-            }
-        }
         let dd = factory();
         let desc = SurfaceDesc::offscreen(2, 2, PixelFormat::Argb8888);
         let src = dd.create_surface(desc).unwrap();
         let dst = dd.create_surface(desc).unwrap();
         let alias = dd.duplicate_surface(&dst).unwrap();
-        let mut gpu = Async(BlitCompletion::default());
+        let mut gpu = Async::default();
         dst.blt_with_renderer(&mut gpu, None, Some(&src), None, Blit::default())
             .unwrap();
         assert_eq!(alias.get_blt_status(2), Err(Error::WasStillDrawing));
         assert_eq!(src.get_blt_status(2), Err(Error::WasStillDrawing));
         assert_eq!(alias.get_blt_status(1), Ok(()));
-        gpu.0.complete();
+        gpu.done.complete();
         assert_eq!(src.get_blt_status(2), Ok(()));
         assert_eq!(alias.get_blt_status(2), Ok(()));
     }

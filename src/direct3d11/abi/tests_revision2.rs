@@ -513,3 +513,54 @@ fn default_buffer_map_obeys_declared_access_and_reuses_the_allocation() {
     );
     ready(process.invoke(&mut host, &mut backend, context, 15, &[buffer, 0])).unwrap();
 }
+
+#[test]
+fn guest_accepts_unmodified_fxc_linkage_and_rejects_truncated_container() {
+    let bytes = include_bytes!("../../../tests/support/dxbc_fxc/interface1.dxbc");
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        h.memory.resize(256 + bytes.len(), 0);
+        let mut p = Process::new(factory());
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &Backend);
+        let out = h.base + 64;
+        p.output(&mut h, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        ready(p.invoke(
+            &mut h,
+            &mut Backend,
+            device,
+            DeviceMethod::CreateClassLinkage as u32,
+            &[out],
+        ))
+        .unwrap();
+        let linkage = memory::pointer(&h, out).unwrap();
+        let blob = h.store(256, bytes);
+        let create = DeviceMethod::CreatePixelShader as u32;
+        let length = bytes.len() as u64;
+        assert_eq!(
+            ready(p.invoke(
+                &mut h,
+                &mut Backend,
+                device,
+                create,
+                &[blob, length - 1, linkage, out]
+            )),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&h, out).unwrap(), linkage);
+        ready(p.invoke(
+            &mut h,
+            &mut Backend,
+            device,
+            create,
+            &[blob, length, linkage, out],
+        ))
+        .unwrap();
+        let shader = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(shader).unwrap().interface(),
+            Interface::PixelShader
+        );
+    }
+}

@@ -9,6 +9,9 @@ struct ExplicitProfile {
     ordered: bool,
 }
 impl Renderer for ExplicitProfile {
+    fn is_fallback_adapter(&self) -> Option<bool> {
+        Some(false)
+    }
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -32,6 +35,16 @@ impl Renderer for ExplicitProfile {
         _: crate::graphics::PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
+            texture_1d: true,
+            texture_3d: true,
+            shader_load: true,
+            typed_uav_atomics: true,
+            mip_autogen: true,
+            render_target: true,
+            blendable: true,
+            depth_stencil: true,
+            cpu_lockable: true,
+            display: true,
             texture_2d: true,
             texture_cube: true,
             shader_sample: true,
@@ -738,6 +751,65 @@ fn old_runtime_limits_device_queries_until_its_last_child_is_released() {
             assert_eq!(memory::at_u32(&h.memory, 192), 0x60);
             call!(replacement, 103, &[0, query, 60, version]).unwrap();
             assert_eq!(memory::at_u32(&h.memory, 208), 2);
+        }
+    }
+}
+
+#[test]
+fn on12_creation_refuses_to_skip_requested_12_1_when_wrapper_only_supports_11() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut renderer = ExplicitProfile {
+            width: 16384,
+            logic: true,
+            folded: true,
+            waves: Some([32, 64]),
+            ordered: true,
+        };
+        let iid = h.store(96, &Interface::Device12.iid());
+        let out = h.base + 64;
+        let f = frame(&mut h, 800, &[0, 0xc100, iid, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut renderer, Export::D3D12CreateDevice, f)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let device = memory::pointer(&h, out).unwrap();
+        let iid = h.store(96, &Interface::CommandQueue12.iid());
+        let desc = h.store(128, &[0; 16]);
+        ready(p.invoke(&mut h, &mut renderer, device, 8, &[desc, iid, out])).unwrap();
+        for levels in [[0xc100u32, 0xb000], [0xb000, 0xc100]] {
+            let choices = h.store(176, &levels.map(u32::to_le_bytes).concat());
+            let outputs = h.store(200, &[0xcd; 24]);
+            let f = frame(
+                &mut h,
+                800,
+                &[
+                    device,
+                    0,
+                    choices,
+                    2,
+                    out,
+                    1,
+                    0,
+                    outputs,
+                    outputs + 8,
+                    outputs + 16,
+                ],
+                None,
+            );
+            let result =
+                ready(p.invoke_export(&mut h, &mut renderer, Export::D3D11On12CreateDevice, f))
+                    .unwrap();
+            if levels[0] == 0xc100 {
+                assert_eq!(result.value, ReturnValue::HResult(Error::UNSUPPORTED.0));
+                assert_eq!(&h.memory[200..224], &[0xcd; 24]);
+            } else {
+                assert_eq!(result.value, ReturnValue::HResult(0));
+                assert_eq!(memory::at_u32(&h.memory, 216), 0xb000);
+                for offset in [0, 8] {
+                    assert_ne!(memory::pointer(&h, outputs + offset).unwrap(), 0);
+                }
+            }
         }
     }
 }

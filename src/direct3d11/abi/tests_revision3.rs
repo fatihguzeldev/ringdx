@@ -228,3 +228,69 @@ fn enabling_unsupported_hardware_protection_retires_as_void_and_diagnoses() {
         assert_eq!(memory::read::<4>(&host, state).unwrap(), [0; 4]);
     }
 }
+
+#[test]
+fn flush1_orders_reused_events_across_queue_types_and_rejects_unknown_types() {
+    use crate::graphics::BlitCompletion;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+    #[derive(Default)]
+    struct Markers(Vec<BlitCompletion>);
+    impl Renderer for Markers {
+        fn supports_queue_completion(&self) -> bool {
+            true
+        }
+        fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+            let marker = BlitCompletion::default();
+            self.0.push(marker.clone());
+            Ok(Some(marker))
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut gpu = Markers::default();
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &gpu);
+        let out = h.base + 64;
+        p.output(
+            &mut h,
+            out,
+            Object::Immediate(device.immediate_context()),
+            Interface::DeviceContext3,
+        )
+        .unwrap();
+        let context = memory::pointer(&h, out).unwrap();
+        let signals = Arc::new(AtomicU32::new(0));
+        let tally = signals.clone();
+        h.event = Some(Arc::new(move || {
+            tally.fetch_add(1, Ordering::SeqCst);
+        }));
+        for ty in [0, 1, 2, 3, 4, 5] {
+            let result = ready(p.invoke(&mut h, &mut gpu, context, 144, &[ty, 75]));
+            assert_eq!(
+                result,
+                if ty == 5 {
+                    Err(Error::INVALID_ARGUMENT)
+                } else {
+                    Ok(0)
+                }
+            );
+        }
+        assert_eq!(gpu.0.len(), 5);
+        assert_eq!(signals.load(Ordering::SeqCst), 0);
+        for (i, marker) in gpu.0.iter().enumerate() {
+            marker.complete();
+            assert_eq!(signals.load(Ordering::SeqCst), i as u32 + 1);
+        }
+        gpu.0[0].complete();
+        assert_eq!(signals.load(Ordering::SeqCst), 5);
+    }
+}

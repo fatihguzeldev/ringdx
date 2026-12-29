@@ -118,6 +118,7 @@ fn bitmap_map_layout_permissions_and_lifetime_are_shared_across_interface_views(
 struct Transfers {
     reads: u8,
     lost: bool,
+    late: Option<(Image, u64)>,
 }
 impl Renderer for Transfers {
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
@@ -150,6 +151,7 @@ impl Renderer for Transfers {
         })
         .await;
         if self.lost {
+            self.late = Some((image.clone(), revision));
             return Err(RenderError::DeviceLost);
         }
         self.reads += 1;
@@ -207,6 +209,20 @@ fn bitmap_map_suspends_only_for_gpu_writes_and_cancellation_releases_the_grant()
         }
         call!(bitmap, 8, &[0, target, rect]).unwrap();
         gpu.lost = true;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        #[derive(Default)]
+        struct Wakes(AtomicU32);
+        impl std::task::Wake for Wakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let wakes = Arc::new(Wakes::default());
+        let wake = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&wake);
         {
             let mut map = pin!(p.invoke(&mut h, &mut gpu, bitmap, 14, &args));
             assert!(map.as_mut().poll(&mut cx).is_pending());
@@ -219,6 +235,17 @@ fn bitmap_map_suspends_only_for_gpu_writes_and_cancellation_releases_the_grant()
         let data = h.store(400, &[42; 16]);
         call!(bitmap, 10, &[0, data, 8]).unwrap();
         call!(bitmap, 14, &args).unwrap();
+        // Both the output structure and the guest allocation have been reused
+        // by the time the old GPU transfer returns successfully.
+        let address = memory::pointer(&h, out + memory::pointer_bytes(&h) as u64).unwrap();
+        assert_eq!(address, h.base + 896);
+        let published = memory::read::<16>(&h, out).unwrap();
+        let (image, revision) = gpu.late.take().unwrap();
+        assert_ne!(image.revision(), revision);
+        assert!(!image.accept_readback(revision, vec![99; 16]));
+        assert_eq!(memory::read::<16>(&h, address).unwrap(), [42; 16]);
+        assert_eq!(memory::read::<16>(&h, out).unwrap(), published);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         p.retire(&mut h);
         assert!(!h.mapped);
     }

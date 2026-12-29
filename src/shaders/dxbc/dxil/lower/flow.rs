@@ -122,6 +122,8 @@ impl Graph {
                 {
                     let dst = if values.is_i1(*ty) {
                         Value::Predicate(body.temp()?)
+                    } else if values.is_i16(*ty) {
+                        Value::ShortReg(body.temp()?)
                     } else if values.is_i64(*ty) {
                         Value::Wide {
                             lo: body.temp()?,
@@ -322,8 +324,10 @@ impl Graph {
                     return Err(invalid(body.at));
                 }
                 let value = if from >= to
-                    && matches!(value, Value::Scalar { file: 0, .. } | Value::Predicate(_))
-                {
+                    && matches!(
+                        value,
+                        Value::Scalar { file: 0, .. } | Value::Predicate(_) | Value::ShortReg(_)
+                    ) {
                     body.scalar(54, &[value], float)?
                 } else {
                     value
@@ -338,7 +342,8 @@ impl Graph {
                     copy(hi, b, false)?;
                 }
                 Value::Predicate(index) => copy(index, src.mask(values_offset)?, false)?,
-                Value::Scalar { index, float, .. } => copy(index, src, float)?,
+                Value::ShortReg(index) if src.is_short() => copy(index, src, false)?,
+                Value::Scalar { index, float, .. } if !src.is_short() => copy(index, src, float)?,
                 _ => return Err(invalid(body.at)),
             }
         }

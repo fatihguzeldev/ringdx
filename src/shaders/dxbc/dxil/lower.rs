@@ -977,14 +977,19 @@ impl Body {
                         }))
                         .map(Some);
                 }
-                let Value::Vector {
-                    status,
-                    index,
-                    float,
-                    mask,
-                } = src
-                else {
-                    return Err(invalid(at));
+                let (status, index, mask, float, short) = match src {
+                    Value::ShortVector {
+                        status,
+                        index,
+                        mask,
+                    } => (status, index, mask, false, true),
+                    Value::Vector {
+                        status,
+                        index,
+                        mask,
+                        float,
+                    } => (status, index, mask, float, false),
+                    _ => return Err(invalid(at)),
                 };
                 if lane == 4 {
                     return Ok(Some(Value::Scalar {
@@ -1000,12 +1005,13 @@ impl Body {
                 if let Some(mask) = self.buffer_masks.get_mut(index as usize) {
                     *mask |= 1 << lane;
                 }
-                Ok(Some(Value::Scalar {
+                let word = Value::Scalar {
                     file: 0,
                     index,
                     lane: lane as u32,
                     float,
-                }))
+                };
+                Ok(Some(if short { self.narrow(word)? } else { word }))
             }
             (34, [_, 32768, ty, callee, args @ ..]) if args.len() <= MAX_INTRINSIC_ARGS => {
                 let Value::Function {
@@ -1023,7 +1029,11 @@ impl Body {
                 for (p, &v) in parameters.iter_mut().zip(args) {
                     *p = get(v)?
                 }
-                self.call(id, values, &parameters[..args.len()])
+                let parameters = &mut parameters[..args.len()];
+                if !values.short_intrinsics.contains(&id) {
+                    return self.call(id, values, parameters);
+                }
+                self.short_call(id, values, *ty, parameters)
             }
             _ => Err(ShaderError::unsupported(
                 at,

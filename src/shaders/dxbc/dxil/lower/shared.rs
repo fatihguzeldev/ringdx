@@ -154,6 +154,8 @@ impl Body {
             let lo = load(0)?;
             return Ok(Some(if table.wide {
                 Value::Wide { lo, hi: load(1)? }
+            } else if values.is_i16(element) {
+                Value::ShortReg(lo)
             } else {
                 Self::result(lo, values.scalar_float(element, at)?)
             }));
@@ -211,11 +213,19 @@ impl Body {
         let float = values.scalar_float(element, at)?;
         match (r.code, r.args.as_slice()) {
             (20, &[_, ty, 0..=3, 0]) if ty == element => {
-                self.shared_load(slot, byte, float).map(Some)
+                let word = self.shared_load(slot, byte, float)?;
+                Ok(Some(if values.is_i16(element) {
+                    self.narrow(word)?
+                } else {
+                    word
+                }))
             }
             (44, &[_, src, 0..=3, 0]) => {
                 let value = get(src)?;
-                if value.float(at)? != float || value.is_boolean() {
+                if value.float(at)? != float
+                    || value.is_boolean()
+                    || value.is_short() != values.is_i16(element)
+                {
                     return Err(bad());
                 }
                 self.instruction(166, &[0x0011_f012, slot], &[byte, value])?;

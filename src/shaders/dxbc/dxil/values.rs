@@ -45,6 +45,10 @@ pub(super) enum Value {
     // their LLVM i1 type until a cast chooses zero or sign extension.
     Predicate(u32),
     Boolean(bool),
+    // Minimum-precision integers occupy a word. Only the low half is
+    // significant until a consumer chooses signed or unsigned extension.
+    Short(u16),
+    ShortReg(u32),
     Int64(u64),
     // One 16-byte constant register, exposed by DXIL as two i64 fields.
     ConstantPair64(u32),
@@ -70,6 +74,11 @@ pub(super) enum Value {
         index: u32,
         lane: u32,
         float: bool,
+    },
+    ShortVector {
+        status: Option<u32>,
+        index: u32,
+        mask: u8,
     },
     Vector {
         status: Option<u32>,
@@ -140,6 +149,11 @@ fn invalid(at: usize) -> ShaderError {
     ShaderError::invalid(at, "invalid DXIL value")
 }
 
+fn half_bits(bits: u64, at: usize) -> Result<u32> {
+    let bits = u16::try_from(bits).map_err(|_| invalid(at))?;
+    Ok(half::f16::from_bits(bits).to_f32().to_bits())
+}
+
 impl Value {
     pub fn predicate(self, at: usize) -> Result<Self> {
         match self {
@@ -151,6 +165,9 @@ impl Value {
             } => Ok(Self::Predicate(index)),
             _ => Err(invalid(at)),
         }
+    }
+    pub fn is_short(self) -> bool {
+        matches!(self, Self::Short(_) | Self::ShortReg(_))
     }
     pub fn is_boolean(self) -> bool {
         matches!(self, Self::Predicate(_) | Self::Boolean(_))
@@ -172,7 +189,7 @@ impl Value {
 
     pub fn float(self, at: usize) -> Result<bool> {
         match self {
-            Self::Boolean(_) | Self::Predicate(_) => Ok(false),
+            Self::Boolean(_) | Self::Predicate(_) | Self::Short(_) | Self::ShortReg(_) => Ok(false),
             Self::Constant(_, f)
             | Self::Scalar { float: f, .. }
             | Self::Vertex { float: f, .. } => Ok(f),
@@ -183,7 +200,8 @@ impl Value {
     pub fn source(self, words: &mut Vec<u32>, at: usize) -> Result<()> {
         match self {
             Self::Boolean(_) => self.mask(at)?.source(words, at)?,
-            Self::Predicate(index) => words.extend([0x0010_000a, index]),
+            Self::Short(x) => words.extend([0x4001, u32::from(x)]),
+            Self::ShortReg(index) | Self::Predicate(index) => words.extend([0x0010_000a, index]),
             Self::Constant(bits, _) => words.extend([0x4001, bits]),
             Self::Vertex {
                 file,
@@ -216,6 +234,7 @@ pub(super) struct Values {
     // TGSM slot zero belongs to the compute wave implementation.
     pub literals: literals::Literals,
     pub shared: Vec<(u64, u32)>,
+    pub short_intrinsics: BTreeSet<usize>,
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
     feedback: BTreeSet<usize>,
@@ -230,6 +249,7 @@ impl Values {
         Self::read(records, at, body, count, true)
     }
     fn read(records: &[Record], at: usize, body: u32, count: u32, library: bool) -> Result<Self> {
+        let mut short_intrinsics = BTreeSet::new();
         let mut globals = BTreeSet::new();
         let mut names = BTreeMap::new();
         let mut values = vec![];
@@ -243,8 +263,11 @@ impl Values {
         let mut feedback = BTreeSet::new();
         let mut results = 0usize;
         let mut definitions = 0;
+        let mut aggregates = vec![];
+        let mut module_end = None;
         for r in records {
             if let Some(index) = r.function {
+                module_end.get_or_insert(values.len());
                 if index >= count || r.block == 8 {
                     return Err(invalid(r.offset));
                 }
@@ -255,6 +278,19 @@ impl Values {
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
+                (8, 3, layout) => {
+                    // SM6.2 native 16-bit storage has a different ABI from
+                    // min16 (32-bit slots). Do not widen native accesses.
+                    if string(layout, r.offset)?
+                        .split('-')
+                        .any(|item| matches!(item, "i16:16" | "f16:16"))
+                    {
+                        return Err(ShaderError::unsupported(
+                            r.offset,
+                            "native 16-bit DXIL storage",
+                        ));
+                    }
+                }
                 // Library loads reference resources through external globals.
                 (8, 7, &[ty, 2 | 3, 0, 0, 0..=4, 0]) if library => {
                     values.push(Value::LibraryGlobal {
@@ -278,7 +314,7 @@ impl Values {
                         return Err(bad());
                     }
                     let wide = match types.get(usize::try_from(element).map_err(|_| bad())?) {
-                        Some((3, _) | (7, 32)) if align <= 3 => false,
+                        Some((3 | 10, _) | (7, 16 | 32)) if align <= 3 => false,
                         Some((7, 64)) => true,
                         _ => return Err(bad()),
                     };
@@ -291,7 +327,7 @@ impl Values {
                         None => (ty, 1, Address::Fixed(0)),
                     };
                     let words = match types.get(usize::try_from(element).map_err(|_| bad())?) {
-                        Some((3, _) | (7, 32)) if align <= 3 => len,
+                        Some((3 | 10, _) | (7, 16 | 32)) if align <= 3 => len,
                         Some((7, 64)) => len * 2,
                         _ => {
                             return Err(ShaderError::unsupported(
@@ -352,6 +388,12 @@ impl Values {
                 (17, 8, _) => types.push((8, u64::MAX)),
                 (17, 21, [_, ret, ..]) => types.push((21, *ret)),
                 (17, _, _) => types.push((r.code, 0)),
+                // LLVM serializes arrays of half as aggregate references.
+                // They can point forward within the module constant pool.
+                (11, 7, ids) if r.function.is_none() && ty.0 == 11 => {
+                    aggregates.push((values.len(), constant_type, ids, r.offset));
+                    values.push(Value::Other);
+                }
                 (11, 22, data) if r.function.is_none() => {
                     literals.initialize(values.len(), constant_type, data, r.offset)?;
                     values.push(Value::Other);
@@ -367,8 +409,9 @@ impl Values {
                     values.push(Value::Other);
                 }
                 (11, 2, []) if ty == (7, 1) => values.push(Value::Boolean(false)),
+                (11, 2, []) if ty == (7, 16) => values.push(Value::Short(0)),
                 (11, 2, []) if ty == (7, 64) => values.push(Value::Int64(0)),
-                (11, 2, []) => values.push(Value::Constant(0, ty.0 == 3)),
+                (11, 2, []) => values.push(Value::Constant(0, matches!(ty.0, 3 | 10))),
                 (11, 3, []) => values.push(Value::Undef),
                 (11, 4, [n]) if ty.0 == 7 => {
                     // LLVM's sign-rotated integers reserve 1 for INT64_MIN.
@@ -385,9 +428,13 @@ impl Values {
                     let v = v & (u64::MAX >> (64 - ty.1));
                     values.push(match ty.1 {
                         1 => Value::Boolean(v != 0),
+                        16 => Value::Short(v as u16),
                         64 => Value::Int64(v),
                         _ => Value::Constant(v as u32, false),
                     });
+                }
+                (11, 6, [bits]) if ty.0 == 10 => {
+                    values.push(Value::Constant(half_bits(*bits, r.offset)?, true))
                 }
                 (11, 6, [bits]) if ty.0 == 3 => values.push(Value::Constant(
                     u32::try_from(*bits).map_err(|_| bad())?,
@@ -526,12 +573,37 @@ impl Values {
                 (12, 2 | 3 | 16 | 19 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => results += 1,
                 (14, 1, [id, name @ ..]) => {
                     let key = usize::try_from(*id).map_err(|_| bad())?;
-                    if names.insert(key, string(name, r.offset)?).is_some() {
+                    let mut name = string(name, r.offset)?;
+                    if name.starts_with("dx.op.")
+                        && (name.ends_with(".i16") || name.ends_with(".f16"))
+                    {
+                        if name.ends_with(".i16") {
+                            short_intrinsics.insert(key);
+                        }
+                        name.replace_range(name.len() - 2.., "32");
+                    }
+                    if names.insert(key, name).is_some() {
                         return Err(bad());
                     }
                 }
                 _ => {}
             }
+        }
+        for (id, array, ids, offset) in aggregates {
+            let &(element, _) = arrays.get(&array).ok_or_else(|| invalid(offset))?;
+            if types.get(element as usize) != Some(&(10, 0)) {
+                continue;
+            }
+            let pool = &values[..module_end.unwrap_or(values.len())];
+            let mut data = Vec::with_capacity(ids.len());
+            for &index in ids {
+                let index = usize::try_from(index).map_err(|_| invalid(offset))?;
+                let Some(Value::Constant(bits, true)) = pool.get(index) else {
+                    return Err(invalid(offset));
+                };
+                data.push(u64::from(*bits));
+            }
+            literals.initialize(id, array, &data, offset)?;
         }
         if definitions != count || !version || !literals.complete() {
             return Err(invalid(at));
@@ -542,6 +614,7 @@ impl Values {
             literals,
             shared,
             names,
+            short_intrinsics,
             values,
             feedback,
             globals,
@@ -596,6 +669,12 @@ impl Values {
     pub fn is_i1(&self, ty: u64) -> bool {
         usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 1))
     }
+    pub fn is_i16(&self, ty: u64) -> bool {
+        usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 16))
+    }
+    pub fn return_is_i16(&self, ty: u64) -> bool {
+        matches!(self.types.get(ty as usize), Some((21, ret)) if self.is_i16(*ret))
+    }
     pub fn is_i64(&self, ty: u64) -> bool {
         usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 64))
     }
@@ -604,8 +683,8 @@ impl Values {
             .types
             .get(usize::try_from(ty).map_err(|_| invalid(at))?)
         {
-            Some((3, _)) => Ok(true),
-            Some((7, 32)) => Ok(false),
+            Some((3 | 10, _)) => Ok(true),
+            Some((7, 16 | 32)) => Ok(false),
             Some(_) => Err(ShaderError::unsupported(at, "DXIL scalar type")),
             None => Err(invalid(at)),
         }
@@ -625,6 +704,31 @@ impl Values {
             .copied()
             .ok_or_else(|| invalid(at))
     }
+}
+
+#[test]
+fn minimum_precision_does_not_admit_native_half_storage() {
+    let layout = |s: &str| {
+        [
+            Record {
+                block: 8,
+                code: 1,
+                args: vec![1],
+                offset: 0,
+                function: None,
+            },
+            Record {
+                block: 8,
+                code: 3,
+                args: s.bytes().map(u64::from).collect(),
+                offset: 4,
+                function: None,
+            },
+        ]
+    };
+    assert!(Values::parse(&layout("e-i16:32-f16:32"), 0, 0, 0).is_ok());
+    assert!(Values::parse(&layout("e-i16:16-f16:16"), 0, 0, 0).is_err());
+    assert!(half_bits(0x10000, 0).is_err());
 }
 
 #[test]

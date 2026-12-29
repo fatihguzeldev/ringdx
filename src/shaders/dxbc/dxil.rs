@@ -627,6 +627,21 @@ mod tests {
     }
 
     #[test]
+    fn minimum_integer_io_requires_matching_component_and_precision() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Shader, registers},
+        };
+        let bytes = fixture!("minio.ps");
+        let (tokens, _) = registers(bytes).unwrap();
+        Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+        let mut broken = bytes.to_vec();
+        let input = bytes.windows(4).position(|v| v == b"ISG1").unwrap();
+        broken[input + 16 + 28] = 4; // Signed precision on an unsigned slot.
+        assert!(registers(&broken).is_err());
+    }
+
+    #[test]
     fn real_shader_programs_reach_the_wgsl_backend() {
         use crate::shaders::dxbc::Pipeline;
         use crate::shaders::{
@@ -644,6 +659,7 @@ mod tests {
             fixture!("tint.ps"),
             fixture!("sparse.ps"),
             fixture!("filtered.ps"),
+            fixture!("mininput.ps"),
         ] {
             let pixel = parse(bytes, ShaderStage::Pixel);
             validate(Pipeline::link(&vertex, &pixel).unwrap().source());
@@ -670,6 +686,11 @@ mod tests {
             fixture!("loop.cs"),
             fixture!("branch_loop.cs"),
             fixture!("math.cs"),
+            fixture!("minimum.cs"),
+            fixture!("short.cs"),
+            fixture!("minwave.cs"),
+            fixture!("minshared.cs"),
+            fixture!("minarrays.cs"),
             fixture!("local.cs"),
             fixture!("lookup.cs"),
             fixture!("local64.cs"),

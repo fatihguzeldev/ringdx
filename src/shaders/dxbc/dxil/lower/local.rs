@@ -9,6 +9,7 @@ pub(super) struct Array {
     element: u64,
     pub components: u32,
     float: bool,
+    short: bool,
 }
 
 impl Body {
@@ -42,6 +43,7 @@ impl Body {
             len,
             element,
             components,
+            short: values.is_i16(element),
             float,
         });
         Ok(Value::Local {
@@ -78,6 +80,7 @@ impl Body {
         let Array {
             element,
             components,
+            short,
             float,
             ..
         } = self.locals[bank as usize];
@@ -107,6 +110,8 @@ impl Body {
                         lo,
                         hi: load(0x0020_301a)?,
                     }
+                } else if short {
+                    Value::ShortReg(lo)
                 } else {
                     Self::result(lo, float)
                 }))
@@ -124,7 +129,7 @@ impl Body {
                     store(0x0020_3012, lo)?;
                     store(0x0020_3022, hi)?;
                 } else {
-                    if src.float(at)? != float || src.is_boolean() {
+                    if src.float(at)? != float || src.is_boolean() || src.is_short() != short {
                         return Err(invalid(at));
                     }
                     store(0x0020_3012, src)?;

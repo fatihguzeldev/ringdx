@@ -10,7 +10,7 @@ struct Element {
     rows: u32,
     col: u32,
     cols: u32,
-    float: bool,
+    component: ComponentType,
     system: SystemValue,
 }
 
@@ -49,7 +49,11 @@ impl Signature {
         if element.first == u32::MAX {
             return Err(ShaderError::invalid(at, "DXIL signature access"));
         }
-        Ok((element.first + row, lane, element.float))
+        Ok((
+            element.first + row,
+            lane,
+            element.component == ComponentType::Float,
+        ))
     }
 
     pub fn destination(
@@ -63,10 +67,21 @@ impl Signature {
         if element.first == u32::MAX {
             let token = scalar_output(element.system)
                 .ok_or_else(|| ShaderError::invalid(at, "DXIL output access"))?;
-            return Ok((token, None, element.float));
+            return Ok((token, None, element.component == ComponentType::Float));
         }
         let token = 0x0010_2002 | (16 << lane);
-        Ok((token, Some(element.first + row), element.float))
+        Ok((
+            token,
+            Some(element.first + row),
+            element.component == ComponentType::Float,
+        ))
+    }
+
+    pub fn signed(&self, id: Value, at: usize) -> Result<bool> {
+        self.0
+            .get(id.number(at)? as usize)
+            .map(|v| v.component == ComponentType::Sint)
+            .ok_or_else(|| ShaderError::invalid(at, "DXIL output access"))
     }
 
     pub fn mesh_cull(&self, id: Value, row: Value, col: Value, at: usize) -> Result<bool> {
@@ -146,7 +161,7 @@ impl Signature {
                 col,
                 cols,
                 system: group[0].system_value,
-                float: group[0].component_type == ComponentType::Float,
+                component: group[0].component_type,
             });
         }
         if !slots.is_empty() {

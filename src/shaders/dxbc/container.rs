@@ -371,12 +371,8 @@ fn signatures(
         } else {
             0
         };
-        if stream >= 4 || !geometry && stream != 0 || precision != 0 && part.word(entry + 24)? != 0
-        {
-            return Err(ShaderError::unsupported(
-                at,
-                "DXBC signature stream or minimum precision",
-            ));
+        if stream >= 4 || !geometry && stream != 0 {
+            return Err(ShaderError::unsupported(at, "DXBC signature stream"));
         }
         let result = &mut streams[stream];
         let name_offset = part.word(entry)? as usize;
@@ -443,10 +439,18 @@ fn signatures(
             70 => SystemValue::InnerCoverage,
             _ => return Err(ShaderError::unsupported(at + 8, "DXBC system semantic")),
         };
-        let component_type = match part.word(entry + 12)? {
-            1 => ComponentType::Uint,
-            2 => ComponentType::Sint,
-            3 => ComponentType::Float,
+        // DXC marks a minimum-precision slot with both its 16-bit
+        // component type and the matching precision. Signature registers
+        // and the WGSL stage interface still carry full words.
+        let minimum = if precision == 0 {
+            0
+        } else {
+            part.word(entry + 24)?
+        };
+        let component_type = match (part.word(entry + 12)?, minimum) {
+            (1, 0) | (4, 5) => ComponentType::Uint,
+            (2, 0) | (5, 4) => ComponentType::Sint,
+            (3, 0) | (6, 1 | 2) => ComponentType::Float,
             _ => {
                 return Err(ShaderError::unsupported(
                     at + 12,

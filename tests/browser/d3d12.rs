@@ -328,6 +328,11 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/lookup64.cs.dxil"),
     UNORDERED,
     include_bytes!("../support/dxil/msad.cs.dxil"),
+    include_bytes!("../support/dxil/minimum.cs.dxil"),
+    include_bytes!("../support/dxil/short.cs.dxil"),
+    include_bytes!("../support/dxil/minwave.cs.dxil"),
+    include_bytes!("../support/dxil/minshared.cs.dxil"),
+    include_bytes!("../support/dxil/minarrays.cs.dxil"),
 ];
 // DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
 const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
@@ -926,6 +931,31 @@ async fn verify_dxil_control_flow(
             }
         }
         expected.push(sums[0] + sums[1] * 7 + sums[2] * 17 + sums[3] * 31);
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        let y = input[7 - i] as i32 - 11;
+        let z = (x as f32 * 0.5 + y as f32).clamp(0., 1.);
+        expected.push(z.to_bits() ^ ((x * 10).wrapping_add(y as u32) & 0xffff));
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        let mut a = x as i32 - 9;
+        let b = input[7 - i] as i32 - 5;
+        for j in 0..x {
+            a = (a - j as i32).max(-123);
+        }
+        let product = a * b;
+        expected.push(((product >> 1) + 5) as u32 ^ (product as u16 as u32) ^ u32::from(a < b));
+    }
+    let signed = input.map(|v| v as i32 - 11);
+    let sum = signed.iter().sum::<i32>() as f32 * 0.5;
+    expected.extend([sum.to_bits() ^ signed.into_iter().min().unwrap() as u32; 8]);
+    expected.extend(input.into_iter().rev().map(|x| x.wrapping_sub(11)));
+    for (i, x) in input.into_iter().enumerate() {
+        let r = (x % 4) as usize;
+        let offset = [-1, 3, -8, 11][r];
+        let a = input[r + i % 4] as i32 + offset;
+        let product = a as f32 * [0.25, -1.5, 2., 4.5][r];
+        expected.push(product.to_bits() ^ offset as u32);
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

@@ -1,5 +1,6 @@
 // Each 2x1 target pixel is covered by one white triangle. The VBV selects
-// its location and the corresponding indirect b1 value supplies its color.
+// its location. Both stages multiply by the same indirect b1. A half
+// channel must reach the target as a quarter, proving both loads ran.
 async fn verify_draw_roots(
     renderer: &mut Renderer,
     phase: &js_sys::Function,
@@ -24,15 +25,15 @@ async fn verify_draw_roots(
                 h.host.pointer(64).map_err(js)?
             }}
         }
-        // Root signature 1.0, allow the input layout, pixel-visible b1.
+        // Root signature 1.0, allow the input layout, b1 visible to both stages.
         let size = if cbv { 88 } else { 92 };
         #[rustfmt::skip]
         h.host.words(128, &[
             u32::from_le_bytes(*b"DXBC"),0,0,0,0,1,size,1,36,u32::from_le_bytes(*b"RTS0"),size-44,
-            1,1,24,0,0,1, if cbv {2} else {1},5,36, 1,0,4,
+            1,1,24,0,0,1, if cbv {2} else {1},0,36, 1,0,4,
         ]);
         let root = create!(RootSignature12, 16, 0, 128, u64::from(size));
-        let vs = modern_shader_bytes::vertex_shader();
+        let vs = modern_shader_bytes::constant_vertex_shader();
         let ps = modern_shader_bytes::constant_pixel_shader();
         let shaders = [
             root,
@@ -104,9 +105,9 @@ async fn verify_draw_roots(
         let mut data = [0u32; 256];
         let mut records = vec![0u32, 1, 2, 0];
         let colors = if cbv {
-            [[0f32, 0., 1., 1.], [1., 1., 0., 1.]]
+            [[0f32, 0., 0.5, 1.], [1., 0.5, 0., 1.]]
         } else {
-            [[1., 0., 0., 1.], [0., 1., 0., 1.]]
+            [[0.5, 0., 0., 1.], [0., 0.5, 0., 1.]]
         };
         for (i, rgba) in colors.iter().enumerate() {
             let x = i as f32 - 1.;
@@ -169,7 +170,7 @@ async fn verify_draw_roots(
         for count in 0..=2 {
             for (i, rgba) in colors.iter().enumerate() {
                 let expected = if i < count {
-                    rgba.map(|v| (255. * v) as u8)
+                    rgba.map(|v| (255. * v * v).round() as u8)
                 } else {
                     [0, 0, 0, 255]
                 };

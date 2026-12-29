@@ -87,7 +87,7 @@ impl Body {
                 mask: 15,
                 float: false,
             },
-            _ => Self::result(index, name.ends_with("f32")),
+            _ => Self::result(index, op != 115 && name.ends_with("f32")),
         })
     }
 

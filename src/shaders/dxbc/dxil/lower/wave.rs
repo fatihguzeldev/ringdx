@@ -317,15 +317,23 @@ impl Body {
                 };
                 self.exchange(id, address, v)
             }
-            (115, "waveActiveAllEqual.i32" | "waveActiveAllEqual.i64", &[v])
-                if integer_operand(v, name, at)? =>
-            {
+            (
+                115,
+                "waveActiveAllEqual.i32" | "waveActiveAllEqual.i64" | "waveActiveAllEqual.f32",
+                &[v],
+            ) => {
+                if !(integer_operand(v, name, at)? || name.ends_with("f32") && v.float(at)?)
+                    || v.is_boolean()
+                {
+                    return Err(invalid(at));
+                }
                 let base = self.first_active(id, lane, active)?;
                 let first = self.exchange(id, base, v)?;
                 let eq = if v.is_wide() {
                     self.compare64(32, v, first)?
                 } else {
-                    self.scalar(32, &[v, first], false)?
+                    // Floating equality treats +0 and -0 as equal.
+                    self.scalar(if v.float(at)? { 24 } else { 32 }, &[v, first], false)?
                 };
                 self.reduce(id, lane, eq, 1, false, active)
             }
@@ -334,7 +342,7 @@ impl Body {
             | (116, "waveActiveBallot", &[v])
             | (135, "waveAllOp", &[v])
             | (136, "wavePrefixOp", &[v])
-                if !v.float(at)? =>
+                if v.is_boolean() =>
             {
                 let bit = self.scalar(1, &[v, uint(1)], false)?;
                 if op == 116 {
@@ -416,6 +424,43 @@ impl Body {
                 self.reduce(id, lane, v, token, op == 121, active)
             }
             _ => Err(ShaderError::unsupported(at, "DXIL wave operation")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Signatures;
+    use super::*;
+    #[test]
+    fn all_equal_float_produces_a_predicate_in_each_wave_path() {
+        for stage in [0, 5, 13, 14] {
+            let sig = Signatures {
+                stage,
+                threads: if stage == 0 { 0 } else { 40 },
+                ..Default::default()
+            };
+            let mut b = Body::new(sig, false, 0);
+            let arg = [Value::Constant((-0f32).to_bits(), true)];
+            let result = b.wave(115, "waveActiveAllEqual.f32", &arg, None).unwrap();
+            assert!(result.predicate(0).is_ok());
+            if stage != 0 {
+                let mut words = b.code.as_slice();
+                let mut float_eq = 0;
+                while !words.is_empty() {
+                    float_eq += usize::from(words[0] & 2047 == 24);
+                    words = &words[(words[0] >> 24) as usize..];
+                }
+                assert_eq!(float_eq, 1);
+            }
+            b.waves = Some(vec![]);
+            let deferred = b.defer_wave(115, 0, true, &arg).unwrap();
+            assert!(deferred.predicate(0).is_ok());
+            assert!(
+                b.wave(115, "waveActiveAllEqual.f32", &[uint(5)], None)
+                    .is_err()
+            );
+            assert!(b.wave(113, "waveAnyTrue", &[uint(1)], None).is_err());
         }
     }
 }

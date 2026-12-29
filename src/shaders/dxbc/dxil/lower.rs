@@ -54,6 +54,24 @@ impl Values {
 }
 
 impl Body {
+    fn new(sig: Signatures, patch: bool, at: usize) -> Self {
+        Self {
+            code: vec![],
+            patch,
+            sig,
+            temps: 0,
+            locals: Vec::new(),
+            buffer_masks: Vec::new(),
+            thread_mask: [0; 4],
+            geometry_ids: [false; 2],
+            coverage: None,
+            waves: None,
+            wave_address: None,
+            wave_index: wave::GROUP_INDEX,
+            group_bounds: Default::default(),
+            at,
+        }
+    }
     fn temp(&mut self) -> Result<u32> {
         if self.temps >= 4096 {
             return Err(ShaderError::unsupported(self.at, "DXIL temporary count"));
@@ -1020,22 +1038,7 @@ fn function(
     patch: bool,
     at: usize,
 ) -> Result<Signatures> {
-    let mut body = Body {
-        code: vec![],
-        patch,
-        sig,
-        temps: 0,
-        locals: Vec::new(),
-        buffer_masks: Vec::new(),
-        thread_mask: [0; 4],
-        geometry_ids: [false; 2],
-        coverage: None,
-        waves: None,
-        wave_address: None,
-        wave_index: wave::GROUP_INDEX,
-        group_bounds: Default::default(),
-        at,
-    };
+    let mut body = Body::new(sig, patch, at);
     if body.sig.stage == 14 {
         body.begin_amplification()?;
     }

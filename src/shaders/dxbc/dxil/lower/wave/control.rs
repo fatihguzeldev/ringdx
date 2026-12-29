@@ -47,7 +47,7 @@ impl Body {
                 float: false,
             }
         } else {
-            Self::result(dst, float)
+            Self::result(dst, op != 115 && float)
         })
     }
 

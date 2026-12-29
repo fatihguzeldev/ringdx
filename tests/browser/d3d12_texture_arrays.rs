@@ -11,7 +11,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const STATUS: u32 = 96 + 13 * 24;
     const TAIL: u32 = STATUS + 24;
     const STRIPS: u32 = TAIL + 32;
-    const BYTES: u32 = STRIPS + 128;
+    const DENSE: u32 = STRIPS + 128;
+    const BYTES: u32 = DENSE + 4 * SLOTS;
+    const PAGE: u32 = 1021; // Coprime with the 2048 sampler indices.
     const STRIP_TABLES: [(u32, u32); 2] = [(SLOTS - 512, 1), (SLOTS - 1024, 17)];
     let native_layers = ringdx::graphics::Renderer::device_limits(renderer)
         .texture_array_layers
@@ -122,12 +124,16 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         *pso = create!(PipelineState12, 10, 256);
     }
     h.host.memory[256..960].fill(0);
-    let mut pipelines = [0; 3];
-    for (pso, (signature, shader)) in
-        pipelines
-            .iter_mut()
-            .zip([(root, SHADER), (bounded, SAMPLE), (root, SAMPLE)])
-    {
+    let mut pipelines = [0; 4];
+    for (pso, (signature, shader)) in pipelines.iter_mut().zip([
+        (root, SHADER),
+        (bounded, SAMPLE),
+        (root, SAMPLE),
+        (
+            bounded,
+            include_bytes!("../support/dxil/dense_heap.cs.dxil"),
+        ),
+    ]) {
         let address = h.map_shader(shader);
         h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
             signature,
@@ -136,7 +142,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         ]));
         *pso = create!(PipelineState12, 11, 256);
     }
-    let [pso, bounded_sample, open_sample] = pipelines;
+    let [pso, bounded_sample, open_sample, dense] = pipelines;
     let queue = create!(CommandQueue12, 8, 320);
     let allocator = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12, 12, 0, 0, allocator, pso);
@@ -362,7 +368,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             call!(
                 list,
                 15,
-                &[result, tail, output, tail, u64::from(BYTES - TAIL)]
+                &[result, tail, output, tail, u64::from(DENSE - TAIL)]
             );
         }
     }
@@ -384,7 +390,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // Each shape uses its own SRV heap.
     h.host.words(384, &[1]);
     for (i, (shape, dimension, samples, layers, aspect, pso)) in shapes.into_iter().enumerate() {
-        h.host.words(352, &[0, 129, 1, 0]);
+        let slots = if shape == 8 { 129 + 2048 } else { 129 };
+        h.host.words(352, &[0, slots, 1, 0]);
         let heap = create!(DescriptorHeap12, 14, 352);
         call!(heap, 9, &[64]);
         let start = h.host.pointer(64).map_err(js)?;
@@ -559,11 +566,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(780, &[1f32.to_bits()]);
                 call!(dev, 18, &[image, 744, start + step * 2]);
                 h.host.words(780, &[0]);
-                // 116 overlapping views of 565 slices force slot 127 beyond
-                // 65,535 logical layers while referencing only 680 images.
+                // Overlapping views reference all 680 slices. Varying
+                // both endpoints puts the logical total above 2^20.
                 for layer in 0..116 {
                     h.host.words(768, &[layer, 565]);
                     call!(dev, 18, &[image, 744, start + step * u64::from(10 + layer)]);
+                }
+                for i in 0..2048 {
+                    h.host.words(768, &[i / 32, 566 + i % 32]);
+                    call!(dev, 18, &[image, 744, start + step * u64::from(129 + i)]);
                 }
                 // A second independent chain pushes the number of distinct
                 // physical images past the native array limit before slot 127.
@@ -573,7 +584,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 let independent = create!(Resource12, 27, 384, 0, 416, 0xc0, 0);
                 h.host.words(768, &[0, extra]);
                 call!(dev, 18, &[independent, 744, start + step * 126]);
-                // A truncated base would read an untouched layer in the first wide view.
+                // This view starts one slice after the clamped alias.
                 h.host.words(768, &[128, 2]);
                 call!(dev, 18, &[image, 744, start + step * 127]);
             }
@@ -644,6 +655,55 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(672, &biased);
     call!(dev, 22, &[672, sampler_cpu + stride * 2047]);
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
+    call!(queue, 10, &[1, 608]);
+
+    // Reuse both visible heaps before reading the first submission back.
+    // The next dispatch touches every slot, including every sampler, in a
+    // single invocation of Dispatch. The prior snapshots must stay intact.
+    h.host.words(352, &[0, PAGE, 0, 0]);
+    let staging = create!(DescriptorHeap12, 14, 352);
+    call!(staging, 9, &[64]);
+    let source = h.host.pointer(64).map_err(js)?;
+    h.host.words(560, &[28, 4, 0x1688, 0, 0, 1, 0, 0, 0]);
+    let textures = [late[0], strips[0][0], strips[0][1]];
+    for slot in 0..PAGE {
+        let texture = textures[slot as usize % textures.len()];
+        call!(dev, 18, &[texture, 560, source + step * u64::from(slot)]);
+    }
+    for slot in (0..SLOTS).step_by(PAGE as usize) {
+        let count = PAGE.min(SLOTS - slot);
+        call!(
+            dev,
+            24,
+            &[u64::from(count), cpu + step * u64::from(slot), source, 0]
+        );
+    }
+    for slot in 0..2048 {
+        h.host.words(672, &state(4, slot as f32 / 2048.));
+        call!(dev, 22, &[672, sampler_cpu + stride * slot]);
+    }
+    let allocator = create!(CommandAllocator12, 9, 0);
+    let sweep = create!(GraphicsCommandList12, 12, 0, 0, allocator, dense);
+    h.host.memory[480..488].copy_from_slice(&heap.to_le_bytes());
+    h.host.memory[488..496].copy_from_slice(&samplers.to_le_bytes());
+    h.host.memory[520..528].copy_from_slice(&output.to_le_bytes());
+    h.host.words(528, &[u32::MAX, 0x800, 8]);
+    call!(sweep, 26, &[1, 512]);
+    call!(sweep, 28, &[2, 480]);
+    call!(sweep, 29, &[bounded]);
+    call!(sweep, 31, &[0, gpu]);
+    call!(sweep, 31, &[2, sampler_gpu]);
+    call!(sweep, 41, &[1, output_address]);
+    call!(sweep, 14, &[u64::from(SLOTS / 64), 1, 1]);
+    h.host.words(528, &[u32::MAX, 8, 0x800]);
+    call!(sweep, 26, &[1, 512]);
+    call!(
+        sweep,
+        15,
+        &[result, u64::from(DENSE), output, 0, u64::from(4 * SLOTS)]
+    );
+    call!(sweep, 9, &[]);
+    h.host.memory[608..616].copy_from_slice(&sweep.to_le_bytes());
     call!(queue, 10, &[1, 608]);
     call!(result, 8, &[0, 0, 64]);
     let linear = ((129f32 / 255. + 0.055) / 1.055).powf(2.4);
@@ -860,6 +920,17 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         if !matches(bits, red / 255.) {
             return Err(js(format!(
                 "Rebased texture table lane {lane} returned {bits:#x}"
+            )));
+        }
+    }
+    for (index, word) in h.bytes()[DENSE as usize..].chunks_exact(4).enumerate() {
+        let texel = [129., 17., 33.][index % PAGE as usize % 3] / 255.;
+        let expected = texel + (index % 2048) as f32 / 2048.;
+        let red = f32::from_le_bytes(word.try_into().unwrap());
+        if red.to_bits().abs_diff(expected.to_bits()) > 1 {
+            return Err(js(format!(
+                "Dense SRV {index} with sampler {} returned {red}, expected {expected}",
+                index % 2048
             )));
         }
     }

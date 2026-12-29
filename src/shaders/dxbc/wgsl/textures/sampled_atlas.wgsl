@@ -61,7 +61,10 @@ fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32
     let plane = dx_atlas_row(row + layer * samples + sample);
     /* DXBC tiled atlas lookup */
     let placement = plane;
-    var local = position;
+    // Resolve the address first. A second dense textureLoad per tap truncated
+    // wide shaders on Metal when an occlusion query forced software raster.
+    var coordinate = position + vec2i(placement.xy);
+    var sheet = placement.z;
     if (placement.w & 0x80000000u) != 0u {
         let dims = dx_atlas_dims(tex, mip).xy;
         if any(vec2u(position) >= dims) {
@@ -72,15 +75,14 @@ fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32
         let mask = (1u << shift) - 1u;
         if (placement.w & 0x40000000u) != 0u {
             let address = placement.x + offset;
-            let xy = vec2u(address & mask, (address >> shift) & mask);
-            let sheet = placement.z + (address >> (2u * shift));
-            return textureLoad(dx_atlas_pixels, vec2i(xy), i32(sheet), 0);
+            coordinate = vec2i(vec2u(address & mask, (address >> shift) & mask));
+            sheet += address >> (2u * shift);
+        } else {
+            coordinate = vec2i(placement.xy + vec2u(offset & mask, offset >> shift));
         }
-        local = vec2i(vec2u(offset & mask, offset >> shift));
     }
-    let coordinate = local + vec2<i32>(placement.xy);
     /* DXBC compressed atlas loads */
-    return textureLoad(dx_atlas_pixels, coordinate, i32(placement.z), 0);
+    return textureLoad(dx_atlas_pixels, coordinate, i32(sheet), 0);
 }
 
 fn dx_atlas_tap_plane_f32(tex: DxAtlasTexture, position: vec2<i32>, mip: i32) -> vec4<f32> {

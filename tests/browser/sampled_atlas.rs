@@ -290,7 +290,7 @@ impl Probe {
             let rgba = [expected as f32, 0., 0., 1.];
             if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&rgba) {
                 return Err(js(format!(
-                    "128-slot sampled output: {:?}, expected {rgba:?}",
+                    "128-slot sampled output (occlusion query {counted}): {:?}, expected {rgba:?}",
                     map.bytes()
                 )));
             }

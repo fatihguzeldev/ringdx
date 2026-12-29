@@ -340,21 +340,7 @@ impl Process {
             dc, mut mapping, ..
         } = self.dxgi_dcs.remove(&resource).unwrap();
         let tracked = dc.close(mapping.bytes_mut())?;
-        let rect = match tracked {
-            None => Some(full),
-            Some(rect) => {
-                let tracked = intersect(rect, full)?;
-                match (tracked, hint) {
-                    (Some(a), Some(b)) => Some(Rect {
-                        left: a.left.min(b.left),
-                        top: a.top.min(b.top),
-                        right: a.right.max(b.right),
-                        bottom: a.bottom.max(b.bottom),
-                    }),
-                    (a, b) => a.or(b),
-                }
-            }
-        };
+        let rect = dc_damage(full, tracked, hint)?;
         if let Some(rect) = rect {
             mapping
                 .commit_rect(rect)
@@ -362,6 +348,27 @@ impl Process {
         }
         Ok(0)
     }
+}
+
+// A hint can extend complete tracking. It can never restrict writes
+// from a broker that was unable to track the damaged region.
+pub(super) fn dc_damage(
+    full: Rect,
+    tracked: Option<Rect>,
+    hint: Option<Rect>,
+) -> Result<Option<Rect>> {
+    Ok(match tracked {
+        None => Some(full),
+        Some(rect) => match (intersect(rect, full)?, hint) {
+            (Some(a), Some(b)) => Some(Rect {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            }),
+            (a, b) => a.or(b),
+        },
+    })
 }
 
 fn damage(bytes: [u8; 16], bounds: Rect) -> Result<Option<Rect>> {

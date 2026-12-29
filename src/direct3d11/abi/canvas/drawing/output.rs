@@ -2,7 +2,7 @@
 //! regular bitmap, replaced only after a successful Resize or BindDC.
 use super::*;
 use crate::{
-    direct3d11::abi::DxgiDc,
+    direct3d11::abi::{DxgiDc, surface::dc_damage},
     graphics::{Image, Rect},
 };
 
@@ -363,16 +363,8 @@ impl Lease {
         if self.discard {
             image.replace_bytes(&self.pixels).map_err(d2::Error::from)?;
         } else {
-            let area = tracked.map_or(hint, |r| Rect {
-                left: r.left.min(hint.left),
-                top: r.top.min(hint.top),
-                right: r.right.max(hint.right),
-                bottom: r.bottom.max(hint.bottom),
-            });
-            if area.right > image.width() || area.bottom > image.height() {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            if area.left < area.right && area.top < area.bottom {
+            let hint = (hint.left < hint.right && hint.top < hint.bottom).then_some(hint);
+            if let Some(area) = dc_damage(image.bounds(), tracked, hint)? {
                 image
                     .write_region(area, |dst| {
                         let len = (area.right - area.left) as usize * 4;
@@ -388,4 +380,38 @@ impl Lease {
         }
         Ok(0)
     }
+}
+
+#[test]
+fn untracked_window_dc_keeps_writes_outside_an_explicit_hint() {
+    struct Untracked;
+    impl DxgiDc for Untracked {
+        fn handle(&self) -> u64 {
+            1
+        }
+        fn close(self: Box<Self>, pixels: &mut [u8]) -> Result<Option<Rect>> {
+            pixels[4..8].fill(42);
+            Ok(None)
+        }
+    }
+    let image = Image::new(2, 1, PixelFormat::Argb8888).unwrap();
+    image.try_write(|pixels| pixels.fill(7)).unwrap();
+    let dc = Lease {
+        dc: Box::new(Untracked),
+        pixels: image.try_read(<[u8]>::to_vec).unwrap(),
+        discard: false,
+    };
+    dc.release(
+        &image,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        },
+    )
+    .unwrap();
+    image
+        .try_read(|pixels| assert_eq!(&pixels[..8], &[7, 7, 7, 7, 42, 42, 42, 42]))
+        .unwrap();
 }

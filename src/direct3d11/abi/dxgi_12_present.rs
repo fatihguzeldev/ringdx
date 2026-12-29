@@ -436,8 +436,16 @@ fn decode_present_parameters(
         dirty
             .try_reserve_exact(count)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for index in 0..count {
-            dirty.push(read_rect(host, dirty_address + (index * 16) as u64)?);
+        // Read contiguous RECTs in bounded batches, without keeping guest memory
+        // mapped while we wait for a frame slot or invoking the host per rectangle.
+        let mut batch = [[0; 16]; 32];
+        while dirty.len() < count {
+            let n = (count - dirty.len()).min(batch.len());
+            let address = dirty_address + (dirty.len() * 16) as u64;
+            host.read(address, batch[..n].as_flattened_mut())?;
+            for row in &batch[..n] {
+                dirty.push(decode_rect(row)?);
+            }
         }
     }
     let scroll = if scroll_address == 0 {
@@ -445,7 +453,7 @@ fn decode_present_parameters(
     } else {
         let offset = memory::read::<8>(host, offset_address)?;
         Some(PresentScroll {
-            destination: read_rect(host, scroll_address)?,
+            destination: decode_rect(&memory::read(host, scroll_address)?)?,
             offset: [
                 memory::at_u32(&offset, 0) as i32,
                 memory::at_u32(&offset, 4) as i32,
@@ -455,18 +463,18 @@ fn decode_present_parameters(
     Ok(scroll)
 }
 
-fn read_rect(host: &impl Host, address: u64) -> Result<Rect> {
-    let bytes = memory::read::<16>(host, address)?;
-    let word = |index: usize| -> Result<u32> {
-        let value = memory::at_u32(&bytes, 4 * index) as i32;
-        u32::try_from(value).map_err(|_| Error::INVALID_CALL)
+fn decode_rect(bytes: &[u8; 16]) -> Result<Rect> {
+    let rect = Rect {
+        left: memory::at_u32(bytes, 0),
+        top: memory::at_u32(bytes, 4),
+        right: memory::at_u32(bytes, 8),
+        bottom: memory::at_u32(bytes, 12),
     };
-    Ok(Rect {
-        left: word(0)?,
-        top: word(1)?,
-        right: word(2)?,
-        bottom: word(3)?,
-    })
+    // A guest RECT uses signed LONG coordinates.
+    if (rect.left | rect.top | rect.right | rect.bottom) > i32::MAX as u32 {
+        return Err(Error::INVALID_CALL);
+    }
+    Ok(rect)
 }
 
 fn register_notification(

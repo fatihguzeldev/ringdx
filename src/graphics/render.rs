@@ -968,10 +968,23 @@ pub trait Renderer {
     where
         Self: Sized,
     {
+        // Keep borrowed images on this call's stack. Renderers implementing
+        // copy_image_regions can submit several ordered copies per call.
+        let mut copies = copies;
+        let Some(first) = copies.next() else {
+            return Ok(());
+        };
+        let mut batch = [first; 32];
+        let mut used = 1;
         for copy in copies {
-            self.copy_image_regions(destination, &[copy])?;
+            if used == batch.len() {
+                self.copy_image_regions(destination, &batch)?;
+                used = 0;
+            }
+            batch[used] = copy;
+            used += 1;
         }
-        Ok(())
+        self.copy_image_regions(destination, &batch[..used])
     }
 
     /// Resolves if this output hides or is detached. This is independent of GPU retirement.
@@ -1976,4 +1989,54 @@ fn backend_loss_is_visible_to_sibling_devices_during_notification() {
         assert_eq!(second.reason(), Some(DeviceLossReason::DriverInternal));
     });
     backend.report_reason(DeviceLossReason::DriverInternal);
+}
+
+#[cfg(test)]
+#[test]
+fn copy_sequences_batch_in_order_and_survive_nested_submissions() {
+    #[derive(Default)]
+    struct Recorder {
+        sizes: Vec<usize>,
+        offsets: Vec<u32>,
+    }
+    impl Renderer for Recorder {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn copy_image_regions(
+            &mut self,
+            dst: &Image,
+            regions: &[ImageCopy<'_>],
+        ) -> Result<(), RenderError> {
+            self.sizes.push(regions.len());
+            if self.sizes.len() == 1 {
+                self.copy_image_sequence(dst, std::iter::once(regions[1]))?;
+            }
+            self.offsets
+                .extend(regions.iter().map(|r| r.destination[0]));
+            Ok(())
+        }
+    }
+    let src = Image::new(1, 1, PixelFormat::Abgr8888).unwrap();
+    let dst = Image::new(65, 1, PixelFormat::Abgr8888).unwrap();
+    let mut recorder = Recorder::default();
+    recorder
+        .copy_image_sequence(&dst, std::iter::empty())
+        .unwrap();
+    let copies = (0..65).map(|x| ImageCopy {
+        source: &src,
+        region: src.bounds(),
+        destination: [x, 0],
+    });
+    recorder.copy_image_sequence(&dst, copies).unwrap();
+    assert_eq!(recorder.sizes, [32, 1, 32, 1]);
+    assert!(
+        recorder
+            .offsets
+            .into_iter()
+            .eq([1].into_iter().chain(0..65))
+    );
 }

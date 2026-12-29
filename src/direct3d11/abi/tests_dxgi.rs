@@ -1356,16 +1356,21 @@ fn dxgi_flip_created_fullscreen_presents_before_any_explicit_transition() {
     let chain = address(&guest, 24);
     // Reuse dirty storage on TEST calls and validate the last rectangle
     // before the first real frame. No test call advances the sequence.
-    let rects = store_words(&mut guest, 160, [0, 0, 1, 1, 1, 1, 3, 3]);
-    let parameters = store_words(&mut guest, 144, [2, rects as u32, 0, 0]);
+    // Put the last rectangle in a separate read. Check both wire decoding
+    // (negative coordinates) and swap chain bounds before accepting a frame.
+    let rects = guest.base + 160;
+    for i in 0..33 {
+        store_words(&mut guest, 160 + i * 16, [1, 1, 3, 3]);
+    }
+    let parameters = store_words(&mut guest, 144, [33, rects as u32, 0, 0]);
     let mut previous = None;
-    for right in [3, 65, 3] {
-        store_words(&mut guest, 184, [right]);
+    for right in [3, u32::MAX, 3, 65, 3] {
+        store_words(&mut guest, 160 + 32 * 16 + 8, [right]);
         let result =
             ready(process.invoke(&mut guest, &mut renderer, chain, 22, &[0, 1, parameters]));
         assert_eq!(
             result,
-            if right == 65 {
+            if right > 64 {
                 Err(Error::INVALID_CALL)
             } else {
                 Ok(0)

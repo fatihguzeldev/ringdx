@@ -17,6 +17,7 @@ struct Cpu {
     receipt: Option<BlitCompletion>,
     hidden: Option<BlitCompletion>,
     copies: usize,
+    fail_copy: Option<usize>,
 }
 
 impl Renderer for Cpu {
@@ -53,6 +54,9 @@ impl Renderer for Cpu {
         y: u32,
     ) -> std::result::Result<(), RenderError> {
         self.copies += 1;
+        if self.fail_copy == Some(self.copies) {
+            return Err(RenderError::OutOfMemory);
+        }
         source
             .try_read(|bytes| {
                 destination.try_write(|dst| {
@@ -623,6 +627,23 @@ fn flip_partial_uses_the_last_accepted_image_then_scrolls_and_overwrites_dirty_p
         Err(Error::INVALID_CALL)
     );
     assert_eq!(buffer.storage_id(), current);
+
+    // Fail after a whole batch mutated the staging image. Retrying must
+    // still scroll from the first accepted frame and use the same slot.
+    renderer.fail_copy = Some(renderer.copies + 35);
+    let mut dirty = [parameters.dirty[0]; 65];
+    dirty[0] = buffer.image().bounds();
+    let failing = PresentParameters {
+        dirty: &dirty,
+        ..parameters
+    };
+    assert_eq!(
+        ready(chain.present1(&mut renderer, 0, 0, failing)),
+        Err(Error::OUT_OF_MEMORY)
+    );
+    assert_eq!(chain.present_count(), 1);
+    assert_eq!(buffer.storage_id(), current);
+    assert_eq!(chain.offscreen_frame().unwrap().unwrap().serial(), 1);
     ready(chain.present1(&mut renderer, 0, 0, parameters)).unwrap();
     let second = chain.offscreen_frame().unwrap().unwrap();
     let observed = Image::new(4, 2, PixelFormat::Abgr8888).unwrap();

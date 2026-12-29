@@ -750,6 +750,8 @@ mod tests {
             fixture!("bits.cs"),
             fixture!("division.cs"),
             fixture!("paired_ops.cs"),
+            fixture!("return_wave.cs"),
+            fixture!("early_ret.cs"),
             fixture!("wide_buffer.cs"),
             fixture!("wide_bits.cs"),
             fixture!("wide.cs"),

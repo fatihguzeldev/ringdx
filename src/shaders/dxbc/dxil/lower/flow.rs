@@ -97,7 +97,7 @@ impl Graph {
             let allowed = |index| visible(&blocks, &scopes[id], index);
             let exit = match (r.code, r.args.as_slice()) {
                 (19, _) if id != 0 => return Err(bad()),
-                (10, []) if id + 1 == count => Exit::Return,
+                (10, []) => Exit::Return,
                 (11, &[dest]) => Exit::Jump(target(dest)?),
                 (11, &[yes, no, c]) if yes != no => {
                     let test = values.relative(c, at, allowed)?;
@@ -288,10 +288,10 @@ impl Graph {
                         .targets
                         .keys()
                         .fold(switch.default, |a, &b| common(&blocks, a, b)),
-                    Exit::Return => 0,
+                    Exit::Return => count,
                 }
             };
-            if join <= id || join >= count {
+            if join <= id || join > count {
                 return Err(ShaderError::unsupported(
                     body.at,
                     "DXIL unstructured branch",
@@ -431,16 +431,25 @@ impl Graph {
         self.edge(body, values, latch, yes.max(no))
     }
 
-    fn take_loop(&mut self, header: usize, stop: usize, at: usize) -> Result<Option<Loop>> {
+    fn take_latch(&mut self, header: usize, stop: usize, at: usize) -> Result<Option<usize>> {
         let Some(latch) = self.blocks[header].latch.take() else {
             return Ok(None);
         };
         if latch >= stop
-            || self.blocks[latch].join > stop
             || self.blocks[header..=latch]
                 .iter()
                 .any(|block| block.scope[header / 64] & (1 << (header % 64)) == 0)
         {
+            return Err(invalid(at));
+        }
+        Ok(Some(latch))
+    }
+
+    fn take_loop(&mut self, header: usize, stop: usize, at: usize) -> Result<Option<Loop>> {
+        let Some(latch) = self.take_latch(header, stop, at)? else {
+            return Ok(None);
+        };
+        if self.blocks[latch].join > stop {
             return Err(invalid(at));
         }
         let early = self.blocks[header..latch].iter().any(|b| b.join > latch);
@@ -549,7 +558,14 @@ pub(super) fn lower<'a>(
     count: usize,
 ) -> Result<()> {
     let mut graph = Graph::parse(body, values, ops, count)?;
-    graph.region(body, values, 0, count, &mut Vec::new(), 0)?;
+    if graph.blocks[..count - 1]
+        .iter()
+        .any(|b| matches!(b.exit, Exit::Return))
+    {
+        graph.multiple_returns(body, values)?;
+    } else {
+        graph.region(body, values, 0, count, &mut Vec::new(), 0)?;
+    }
     if graph.blocks.iter().any(|b| !b.visited)
         || graph.phis.iter().flatten().any(|p| !p.input.is_empty())
     {

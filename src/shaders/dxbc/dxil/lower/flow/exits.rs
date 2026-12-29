@@ -1,7 +1,7 @@
 //! Loops with exits before the back edge. A lane's next
 //! block identifies both its path through this iteration and its exit edge.
 //! All lanes reach the loop vote before any post-loop exchanges execute.
-use super::{Body, Exit, Graph, Loop, Result, ShaderError, Value, Values, invalid};
+use super::{Body, Exit, Graph, Loop, Result, ShaderError, Value, Values};
 use std::ops::Range;
 
 fn label(id: usize) -> Value {
@@ -9,6 +9,20 @@ fn label(id: usize) -> Value {
 }
 
 impl Graph {
+    // A lane may retire inside a loop while another takes a shared
+    // post-loop tail. Visit that tail once, under its actual participating
+    // mask, keeping retired lanes in the workgroup for later barriers.
+    pub(super) fn multiple_returns(&mut self, body: &mut Body, values: &Values) -> Result<()> {
+        let count = self.blocks.len();
+        let next = body.temp()?;
+        for temp in self.blocks[0].temp_end..next {
+            body.instruction(54, &[0x0010_00f2, temp], &[label(0)])?;
+        }
+        let exit = self.emit_block(body, values, 0, &[])?;
+        self.route(body, values, 0, next, exit)?;
+        self.routed_region(body, values, 1..count, next, &mut Vec::new(), 0)
+    }
+
     pub(super) fn loop_exits(
         &mut self,
         body: &mut Body,
@@ -96,10 +110,12 @@ impl Graph {
     ) -> Result<()> {
         let mut id = range.start;
         while id < range.end {
-            let nested = self.take_loop(id, range.end, body.at)?;
+            // A return may jump past the enclosing loop's end. Only the
+            // back edge must be inside it when routing by the next block.
+            let nested = self.take_latch(id, range.end, body.at)?;
             // An outside branch may enter a tail between the inner latch
             // and its join. Only the loop itself belongs under this guard.
-            let end = nested.as_ref().map_or(id + 1, |inner| inner.latch + 1);
+            let end = nested.map_or(id + 1, |latch| latch + 1);
             // Compute the guard outside divergent control so all lanes can
             // evaluate the participation mask when an exchange closes the arms.
             let wave = self.blocks[id..end].iter().any(|b| !b.waves.is_empty());
@@ -149,7 +165,9 @@ impl Graph {
                 body.code.push(0x0100_0015);
             }
             Exit::Switch(s) => s.emit(body, route)?,
-            Exit::Return => return Err(invalid(body.at)),
+            Exit::Return => {
+                body.instruction(54, &[0x0010_0012, next], &[label(self.blocks.len())])?
+            }
         }
         Ok(())
     }

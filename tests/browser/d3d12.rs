@@ -341,6 +341,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/minshared.cs.dxil"),
     include_bytes!("../support/dxil/minarrays.cs.dxil"),
     include_bytes!("../support/dxil/paired_ops.cs.dxil"),
+    include_bytes!("../support/dxil/return_wave.cs.dxil"),
+    include_bytes!("../support/dxil/early_ret.cs.dxil"),
 ];
 // DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
 const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
@@ -979,6 +981,37 @@ async fn verify_dxil_control_flow(
         let casts = (0x3f80_0000 | x) ^ (0x4000 | x);
         expected.push((s ^ u).wrapping_add(b ^ c) ^ (a / 31) ^ (a % 31) ^ casts);
     }
+    // Compare DXC's merged return with an equivalent direct ret in the loop.
+    let mut sums = [0; 8];
+    let mut alive = input.map(|x| x >= 5);
+    let mut returned = input;
+    for j in 0..4 {
+        let mut participants = [false; 8];
+        let mut total = 0;
+        for (i, x) in input.into_iter().enumerate() {
+            if alive[i] && x == j + 7 {
+                returned[i] = sums[i] + j;
+                alive[i] = false;
+            }
+            if alive[i] && (x + j) % 3 != 2 {
+                participants[i] = true;
+                total += x;
+            }
+        }
+        for i in 0..8 {
+            if participants[i] {
+                sums[i] += total;
+            }
+        }
+    }
+    let count = alive.iter().filter(|v| **v).count() as u32;
+    for i in 0..8 {
+        if alive[i] {
+            returned[i] = sums[i] + count;
+        }
+    }
+    expected.extend(returned);
+    expected.extend(returned);
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }

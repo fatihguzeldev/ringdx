@@ -761,6 +761,12 @@ async function verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter) {
     GPUAdapter.prototype.requestDevice = requestDevice;
   }
   let maps = 0, paged = 0, shared = 0, atomics = 0;
+  let pageCopies = 0;
+  const copy = GPUCommandEncoder.prototype.copyBufferToTexture;
+  GPUCommandEncoder.prototype.copyBufferToTexture = function (src, dst, extent) {
+    if (dst.texture.label === "Direct3D paged buffer SRVs") pageCopies++;
+    return copy.call(this, src, dst, extent);
+  };
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createBuffer = GPUDevice.prototype.createBuffer;
   const createTexture = GPUDevice.prototype.createTexture;
@@ -780,10 +786,12 @@ async function verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter) {
   try {
     await verify(limited, "verify_opaque_shared_attachments_with_paged_pixel_srvs",
       true, () => maps, () => [paged, shared, atomics]);
-    const previous = paged;
+    // Both draws can reuse one texture. Count writes into it, not creations.
+    const previous = pageCopies;
     await verify(limited, "verify_opaque_eight_uav_depth", true, () => maps);
-    if (paged <= previous) throw Error("replay failed to page the two pixel SRVs");
+    if (pageCopies <= previous) throw Error("replay failed to page the two pixel SRVs");
   } finally {
+    GPUCommandEncoder.prototype.copyBufferToTexture = copy;
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUDevice.prototype.createTexture = createTexture;

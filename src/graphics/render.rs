@@ -905,6 +905,22 @@ pub trait Renderer {
         Ok(())
     }
 
+    /// A restartable sequence lets the backend validate every region before
+    /// encoding any copies, without a temporary array of borrowed images.
+    fn copy_image_sequence<'a>(
+        &mut self,
+        destination: &Image,
+        copies: impl Iterator<Item = ImageCopy<'a>> + Clone,
+    ) -> Result<(), RenderError>
+    where
+        Self: Sized,
+    {
+        for copy in copies {
+            self.copy_image_regions(destination, &[copy])?;
+        }
+        Ok(())
+    }
+
     /// Resolves if this output hides or is detached. This is independent of GPU retirement.
     fn output_hidden(&self, _window: u64, _primary: u64) -> Option<BlitCompletion> {
         None

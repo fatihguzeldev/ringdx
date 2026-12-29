@@ -428,22 +428,16 @@ impl SwapChain {
             previous.unwrap()
         } else if let Some(image) = &sealed {
             let copy = if partial && let Some(previous) = previous {
-                let mut copies = Vec::new();
-                copies
-                    .try_reserve_exact(2 + parameters.dirty.len())
-                    .map_err(|_| Error::OUT_OF_MEMORY)?;
-                copies.push(ImageCopy {
+                let copies = std::iter::once(ImageCopy {
                     source: previous,
                     region: previous.bounds(),
                     destination: [0, 0],
-                });
-                if let Some((region, destination)) = scroll {
-                    copies.push(ImageCopy {
-                        source: previous,
-                        region,
-                        destination,
-                    });
-                }
+                })
+                .chain(scroll.map(|(region, destination)| ImageCopy {
+                    source: previous,
+                    region,
+                    destination,
+                }));
                 let dirty_source = if let Some(resolved) = &resolved_partial {
                     renderer
                         .resolve_color(source, resolved)
@@ -452,12 +446,12 @@ impl SwapChain {
                 } else {
                     source
                 };
-                copies.extend(parameters.dirty.iter().map(|region| ImageCopy {
+                let copies = copies.chain(parameters.dirty.iter().map(|region| ImageCopy {
                     source: dirty_source,
                     region: *region,
                     destination: [region.left, region.top],
                 }));
-                renderer.copy_image_regions(image, &copies)
+                renderer.copy_image_sequence(image, copies)
             } else if source.sample_count() == 1 {
                 renderer.copy_rect(source, source.bounds(), image, 0, 0)
             } else {

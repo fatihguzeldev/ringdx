@@ -1903,6 +1903,14 @@ impl Render for Renderer {
         destination: &Image,
         copies: &[crate::graphics::ImageCopy<'_>],
     ) -> Result<()> {
+        self.copy_images_ordered(destination, copies.iter().copied())
+    }
+
+    fn copy_image_sequence<'a>(
+        &mut self,
+        destination: &Image,
+        copies: impl Iterator<Item = crate::graphics::ImageCopy<'a>> + Clone,
+    ) -> Result<()> {
         self.copy_images_ordered(destination, copies)
     }
 

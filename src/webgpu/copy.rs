@@ -165,16 +165,16 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn copy_images_ordered(
+    pub(super) fn copy_images_ordered<'a>(
         &mut self,
         destination: &Image,
-        copies: &[ImageCopy<'_>],
+        copies: impl Iterator<Item = ImageCopy<'a>> + Clone,
     ) -> Result<()> {
-        let Some(first) = copies.first() else {
+        let Some(first) = copies.clone().next() else {
             return Ok(());
         };
         if !copies
-            .iter()
+            .clone()
             .all(|copy| legal_color_copy(copy.source, destination, copy.region, copy.destination))
         {
             return Err(RenderError::InvalidCall);
@@ -189,7 +189,9 @@ impl Renderer {
                 label: Some("DXGI partial composition"),
             });
         let mut resident = None;
+        let mut pixels = 0;
         for copy in copies {
+            pixels += copy_pixels(copy.region);
             if resident
                 .as_ref()
                 .is_none_or(|(id, _)| *id != copy.source.id())
@@ -202,11 +204,8 @@ impl Renderer {
         self.flush()?;
         self.queue.submit([encoder.finish()]);
         self.mark(destination);
-        self.stats.flip_history_copy_bytes += copies
-            .iter()
-            .map(|copy| copy_pixels(copy.region))
-            .sum::<u64>()
-            * u64::from(destination.format().bytes_per_pixel());
+        self.stats.flip_history_copy_bytes +=
+            pixels * u64::from(destination.format().bytes_per_pixel());
         Ok(())
     }
 

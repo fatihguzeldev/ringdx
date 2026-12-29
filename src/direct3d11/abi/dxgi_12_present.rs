@@ -191,7 +191,9 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(3)?;
-        let (dirty, scroll) = decode_present_parameters(host, args[2])?;
+        // The exclusive process borrow keeps the decoded array stable across
+        // queue admission. No guest pointers survive decoding.
+        let scroll = decode_present_parameters(host, args[2], &mut self.present_dirty)?;
         let Object::SwapChain(chain) = &mut self
             .entries
             .get_mut(&reference.id)
@@ -208,7 +210,7 @@ impl Process {
                 args.u32(0),
                 args.u32(1),
                 Some(PresentParameters {
-                    dirty: &dirty,
+                    dirty: &self.present_dirty,
                     scroll,
                 }),
             )
@@ -413,7 +415,8 @@ fn read_swap_chain_desc(
 fn decode_present_parameters(
     host: &impl Host,
     address: u64,
-) -> Result<(Vec<Rect>, Option<PresentScroll>)> {
+    dirty: &mut Vec<Rect>,
+) -> Result<Option<PresentScroll>> {
     let pointer = memory::pointer_bytes(host);
     let mut bytes = [0; 32];
     memory::span(host, address, pointer * 4)?;
@@ -425,7 +428,7 @@ fn decode_present_parameters(
     if (scroll_address != 0) != (offset_address != 0) {
         return Err(Error::INVALID_CALL);
     }
-    let mut dirty = Vec::new();
+    dirty.clear();
     if count != 0 {
         let length = count.checked_mul(16).ok_or(Error::INVALID_CALL)?;
         memory::span(host, dirty_address, length)?;
@@ -449,7 +452,7 @@ fn decode_present_parameters(
             ],
         })
     };
-    Ok((dirty, scroll))
+    Ok(scroll)
 }
 
 fn read_rect(host: &impl Host, address: u64) -> Result<Rect> {

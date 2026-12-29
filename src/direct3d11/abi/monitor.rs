@@ -330,7 +330,7 @@ fn encode_description(host: &impl Host, monitor: &Monitor, bytes: &mut [u8]) -> 
 }
 
 fn output_description(host: &impl Host, monitor: &Monitor) -> Result<MonitorDesc> {
-    if let Some(desc) = monitor.adapter.snapshot_monitor(monitor.handle) {
+    if let Some(desc) = monitor.adapter.monitor_description(monitor.handle) {
         if host.pointer_width() == crate::graphics::PointerWidth::Bits32
             && desc.handle > u32::MAX as u64
         {

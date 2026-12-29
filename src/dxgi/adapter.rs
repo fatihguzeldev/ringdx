@@ -883,6 +883,31 @@ impl Adapter {
         Ok(self.monitor(desc.handle))
     }
 
+    // Enumeration belongs to the factory snapshot. A connected output can
+    // change mode without changing identity. Never follow a recycled handle.
+    pub(crate) fn monitor_description(&self, handle: u64) -> Option<MonitorDesc> {
+        let captured = &self.factory.0.snapshot;
+        if let Some(registry) = &self.factory.0.registry {
+            let current = registry.0.current.borrow();
+            let key = (self.desc().luid, handle);
+            if !Rc::ptr_eq(captured, &current)
+                && let Some(original) = captured.live_outputs.get(&key)
+                && current
+                    .live_outputs
+                    .get(&key)
+                    .is_some_and(|state| Rc::ptr_eq(original, state))
+            {
+                return current.adapters[current.by_luid[&key.0]]
+                    .outputs
+                    .as_ref()?
+                    .iter()
+                    .copied()
+                    .find(|desc| desc.handle == handle);
+            }
+        }
+        self.snapshot_monitor(handle)
+    }
+
     pub(crate) fn snapshot_monitor(&self, handle: u64) -> Option<MonitorDesc> {
         self.snapshot()
             .outputs

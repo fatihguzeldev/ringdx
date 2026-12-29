@@ -1462,9 +1462,22 @@ fn adapter_preference_and_luid_share_guest_budget_and_identity() {
             ready(process.invoke(&mut host, &mut renderer, first, 21, &[3])),
             Err(Error::INVALID_ARGUMENT)
         );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, first, 21, &[2])),
+            Err(Error::UNSUPPORTED)
+        );
+        ready(process.invoke(&mut host, &mut renderer, first, 21, &[0])).unwrap();
+        host.store(128, &[0xa5; 4]);
+        ready(process.invoke(&mut host, &mut renderer, first, 20, &[bytes])).unwrap();
+        assert_eq!(memory::at_u32(&host.memory, 128), 0);
         ready(process.invoke(&mut host, &mut renderer, first, 19, &[bytes])).unwrap();
         let offset = 128 + 272 + 3 * memory::pointer_bytes(&host);
         assert_eq!(&host.memory[offset..offset + 8], &luid.to_le_bytes());
+        assert_eq!(memory::at_u32(&host.memory, offset + 8) & 0x40, 0);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, factory, 28, &[1, bytes, 4])),
+            Err(Error::INVALID_ARGUMENT)
+        );
         assert_eq!(
             ready(process.invoke(&mut host, &mut renderer, factory, 27, &[iid, out])),
             Err(dxgi::Error::NOT_FOUND.into())
@@ -1568,8 +1581,32 @@ fn factory8_publishes_only_compatible_colors_and_preserves_older_descriptor_size
         ready(process.invoke(&mut guest, &mut renderer, output, 27, &[bytes])).unwrap();
         let base = 128 + 88 + memory::pointer_bytes(&guest);
         assert_eq!(memory::at_u32(&guest.memory, base), 8);
-        assert_eq!(memory::at_u32(&guest.memory, base + 8), 0.64f32.to_bits());
-        assert_eq!(memory::at_u32(&guest.memory, base + 48), 80f32.to_bits());
+        assert_eq!(memory::at_u32(&guest.memory, base + 4), 0);
+        for (i, value) in [
+            0.64f32, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290, 0., 80., 80.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                memory::at_u32(&guest.memory, base + 8 + 4 * i),
+                value.to_bits()
+            );
+        }
+        let changed = dxgi::MonitorDesc {
+            desktop_rect: [0, 0, 80, 32],
+            ..monitor
+        };
+        registry
+            .publish(vec![dxgi::AdapterSnapshot::new(
+                dxgi::AdapterDesc::new(7),
+                vec![changed],
+            )])
+            .unwrap();
+        ready(process.invoke(&mut guest, &mut renderer, output, 27, &[bytes])).unwrap();
+        assert_eq!(memory::at_u32(&guest.memory, 128 + 72), 80);
+        assert_eq!(memory::at_u32(&guest.memory, 128 + 76), 32);
+        assert_eq!(memory::pointer(&guest, bytes + 88), Ok(14));
         assert_eq!(
             ready(process.invoke(
                 &mut guest,

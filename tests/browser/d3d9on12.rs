@@ -337,35 +337,39 @@ async fn verify_returned_geometry(
             }
             expected = actual;
         }
-        if wire {
-            continue;
+        if !wire {
+            phase.call1(&JsValue::NULL, &"patch".into())?;
+            let reads = renderer.statistics().readbacks;
+            device.begin_scene().map_err(js)?;
+            device
+                .draw_tri_patch(
+                    renderer,
+                    1,
+                    Some([1.; 3]),
+                    Some(TriPatchInfo {
+                        start: 0,
+                        vertices: 3,
+                        degree: 1,
+                        basis: Basis::Bezier,
+                    }),
+                )
+                .map_err(js)?;
+            device.end_scene().map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("D3D9On12 patch downloaded control points"));
+            }
         }
-        phase.call1(&JsValue::NULL, &"patch".into())?;
-        let reads = renderer.statistics().readbacks;
-        device.begin_scene().map_err(js)?;
-        device
-            .draw_tri_patch(
-                renderer,
-                1,
-                Some([1.; 3]),
-                Some(TriPatchInfo {
-                    start: 0,
-                    vertices: 3,
-                    degree: 1,
-                    basis: Basis::Bezier,
-                }),
-            )
-            .map_err(js)?;
-        device.end_scene().map_err(js)?;
-        if renderer.statistics().readbacks != reads {
-            return Err(js("D3D9On12 patch downloaded control points"));
-        }
+        // The following control rewrites this same vertex buffer. Its CPU
+        // Lock must first observe the returned bytes for both polygon modes.
         // Readback is permitted only now, on explicit application demand.
         phase.call1(&JsValue::NULL, &"lock".into())?;
         vb.synchronize_9on12(renderer).await.map_err(js)?;
         phase.call1(&JsValue::NULL, &JsValue::NULL)?;
         if vb.snapshot().map_err(js)?.as_ref() != vertices {
             return Err(js("D3D9On12 explicit geometry readback"));
+        }
+        if wire {
+            continue;
         }
         phase.call1(&JsValue::NULL, &"patch".into())?;
         // Retessellation must consume the saved control net after a rewrite.

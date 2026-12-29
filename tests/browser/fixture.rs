@@ -362,8 +362,7 @@ mod browser {
             }
             let before = self.renderer.statistics().readbacks;
             primary.present(&mut self.renderer).await.map_err(js)?;
-            if self.renderer.statistics().readbacks != before || image.cpu_is_current()
-            {
+            if self.renderer.statistics().readbacks != before || image.cpu_is_current() {
                 return Err(js("presentation forced GPU readback"));
             }
             Ok(expected)

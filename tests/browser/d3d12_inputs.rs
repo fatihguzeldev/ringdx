@@ -175,3 +175,62 @@ async fn verify_indirect_inputs(
     }
     Ok(())
 }
+
+// A live readback lease must observe each fence without remapping. The third
+// submission uses the same command list after Unmap and must not publish.
+async fn verify_persistent_copy(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    phase: &js_sys::Function,
+) -> Result<(), JsValue> {
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .map_err(js)?;
+    let fence = device.create_fence(0, 0).map_err(js)?;
+    let source = device
+        .create_buffer(HeapType::Upload, 16, S::GENERIC_READ)
+        .map_err(js)?;
+    let result = device
+        .create_buffer(HeapType::Readback, 16, S::COPY_DEST)
+        .map_err(js)?;
+    let bytes = std::rc::Rc::new(Readback::default());
+    let mapping = result
+        .map(renderer, None, bytes.clone())
+        .await
+        .map_err(js)?;
+    let allocator = device
+        .create_command_allocator(QueueType::Direct)
+        .map_err(js)?;
+    let mut list = device.create_command_list(0, &allocator).map_err(js)?;
+    list.copy_buffer_region(&result, 0, &source, 0, 16);
+    list.close().map_err(js)?;
+    for (value, color) in [(1, 0xffff0000u32), (2, 0xff0000ff), (3, 0xff00ff00)] {
+        if value == 3 {
+            mapping.unmap(None).map_err(js)?;
+        }
+        source
+            .write(0, bytemuck::bytes_of(&[color; 4]))
+            .map_err(js)?;
+        let name = if value == 3 { "unmapped" } else { "persistent" };
+        phase.call1(&JsValue::NULL, &name.into())?;
+        queue.execute_command_lists(&[&list]).map_err(js)?;
+        queue.signal(&fence, value).map_err(js)?;
+        device.submit(renderer).map_err(js)?;
+        while device.has_pending_work() {
+            device.queue_progress().await.map_err(js)?;
+            device.submit(renderer).map_err(js)?;
+        }
+        fence.wait(value).map_err(js)?.wait().await.map_err(js)?;
+        phase.call1(&JsValue::NULL, &JsValue::NULL)?;
+        let expected = if value == 3 { 0xff0000ff } else { color };
+        if fence.completed_value() != value
+            || &bytes.0.borrow()[..16] != bytemuck::bytes_of(&[expected; 4])
+        {
+            return Err(js(format!(
+                "persistent map at fence {value}: {:?}",
+                bytes.0.borrow()
+            )));
+        }
+    }
+    Ok(())
+}

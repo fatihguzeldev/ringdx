@@ -72,15 +72,15 @@ export function observeGpu() {
       }
     },
     finish() {
-      for (const [name, count] of [["roots", 1], ["indirect", 8], ["returned", 4], ["cpu", 4], ["handoff", 8], ["patch", 4]]) {
+      for (const [name, count] of [["unmapped", 1], ["roots", 1], ["indirect", 8], ["returned", 4], ["cpu", 4], ["handoff", 8], ["patch", 4]]) {
         const rows = records.filter(r => r.name === name);
         if (rows.length !== count || rows.some(r => !clean(r))) {
           throw Error("Unexpected GPU observation " + JSON.stringify({name, rows}));
         }
       }
-      for (const [name, count] of [["root-read", 1], ["pixels", 18], ["lock", 2]]) {
+      for (const [name, count] of [["persistent", 2], ["root-read", 1], ["pixels", 18], ["lock", 4]]) {
         const rows = records.filter(r => r.name === name);
-        if (rows.length !== count || rows.some(r => r.mapReads !== 1 || !r.readBytes)) {
+        if (rows.length !== count || rows.some(r => r.mapReads !== 1 || !r.readBytes || (name === "persistent" && r.readBytes !== 16))) {
           throw Error("Missing explicit observation " + JSON.stringify({name, rows}));
         }
       }

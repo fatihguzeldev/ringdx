@@ -178,7 +178,7 @@ async function verifyCanvasRange(probe) {
       }
       buffer.unmap();
     }
-    console.info("DXGI canvas formats", samples.map(({ format }) => format));
+    return samples.map(({ format, extended }) => ({ format, extended }));
   } finally {
     delete context.configure;
     for (const { buffer } of samples) buffer.destroy();
@@ -186,7 +186,7 @@ async function verifyCanvasRange(probe) {
 }
 
 async function verifyDxgiD3d11(probe) {
-  await verifyCanvasRange(probe);
+  const ranges = await verifyCanvasRange(probe);
   const canvas = document.createElement("canvas");
   canvas.width = 4;
   canvas.height = 2;
@@ -237,6 +237,7 @@ async function verifyDxgiD3d11(probe) {
       throw Error("DXGI fixture missed a frame or the replacement allocation failure");
     if (navigator.gpu.getPreferredCanvasFormat() === "bgra8unorm" && finalCopies !== 14)
       throw Error(`DXGI BGRA presentation missed the identity copy route (${finalCopies})`);
+    return { ranges, captures, finalCopies, transformedPasses };
   } finally {
     GPUDevice.prototype.createTexture = original;
     GPUCommandEncoder.prototype.copyTextureToTexture = copyTexture;
@@ -969,7 +970,7 @@ async function verifyRuntime(candidate, adapter, setup, timeGpu) {
       throw Error(check + " failed: " + cause);
     }
   }
-  await verifyDxgiD3d11(candidate);
+  const presentation = await verifyDxgiD3d11(candidate);
   await verifyDxgiMedia(candidate);
   await verifyDxgiWaitable(candidate);
   const dxgiMapAsync = GPUBuffer.prototype.mapAsync;
@@ -1447,7 +1448,7 @@ async function verifyRuntime(candidate, adapter, setup, timeGpu) {
           expected[i],
       );
   }
-  return { drawUploads, keyedFlipBlitGpuMs, webCodecs };
+  return { drawUploads, keyedFlipBlitGpuMs, webCodecs, presentation };
 }
 
 async function run() {
@@ -1490,7 +1491,7 @@ async function run() {
   }
   if (!grant) throw Error("Missing device grant for the reference");
   const d3d11Limits = candidate.modern_d3d11_limits();
-  const { drawUploads, keyedFlipBlitGpuMs, webCodecs } = pairedOnly
+  const { drawUploads, keyedFlipBlitGpuMs, webCodecs, presentation } = pairedOnly
     ? {}
     : await verifyRuntime(candidate, adapter, setup, timeGpu);
   const baseline = await reference(
@@ -1626,6 +1627,7 @@ async function run() {
     ],
     keyedFlipBlitGpuMs,
     webCodecs,
+    presentation,
     drawUploads,
     gpuTiming: "sumOfRenderPassDurationsMs",
     scenarios,

@@ -48,7 +48,7 @@ fn layout_access(layout: u32, kind: QueueType) -> Option<u32> {
         Direct => matches!(layout, 0..=10 | 18..=23 | 31 | UNDEFINED),
         Compute => matches!(layout, 0 | 1 | 3 | 6..=8 | 24..=29 | 31 | UNDEFINED),
         Copy => layout == 0,
-        Bundle => false,
+        Bundle | VideoProcess => false,
     };
     compatible.then_some(match layout {
         0 => SHADER | COPY,
@@ -149,7 +149,7 @@ impl Scope {
             QueueType::Direct => (0xbeff, ALL),
             QueueType::Compute => (0xba81, CONSTANT | UAV | SHADER | INDIRECT | COPY),
             QueueType::Copy => (0x201, COPY),
-            QueueType::Bundle => return false,
+            QueueType::Bundle | QueueType::VideoProcess => return false,
         };
         if self.access != NO_ACCESS && self.access & !(mask & allowed) != 0 {
             return false;

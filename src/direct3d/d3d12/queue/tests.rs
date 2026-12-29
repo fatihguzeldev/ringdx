@@ -13,11 +13,25 @@ use std::{
 struct Probe {
     loss: DeviceLoss,
     colors: Vec<f32>,
+    video: Vec<u64>,
     markers: Vec<BlitCompletion>,
     refuse: bool,
 }
 
 impl Renderer for Probe {
+    fn video_support(&self) -> crate::graphics::VideoSupport {
+        crate::graphics::VideoSupport {
+            rgb: true,
+            ..Default::default()
+        }
+    }
+    fn process_video(
+        &mut self,
+        op: &crate::graphics::VideoProcess,
+    ) -> std::result::Result<(), RenderError> {
+        self.video.push(op.transform.frame);
+        Ok(())
+    }
     fn device_loss(&self) -> Option<DeviceLoss> {
         Some(self.loss.clone())
     }
@@ -359,4 +373,70 @@ fn fence_barriers_commit_only_after_group_preflight_and_gpu_retirement() {
     local.signal(1).unwrap();
     device.submit(&mut gpu).unwrap();
     assert_eq!(gpu.colors, [0.5]);
+}
+
+#[test]
+fn video_list_rejects_graphics_and_publishes_frames_before_signals() {
+    use crate::{
+        direct3d::d3d12::Transition,
+        graphics::{Rect, VideoField, VideoTransform},
+    };
+    use ResourceState as S;
+    let (mut gpu, device, graphics) = setup();
+    let video = device
+        .create_command_queue(QueueType::VideoProcess, 0, 0)
+        .unwrap();
+    let alloc = device
+        .create_command_allocator(QueueType::VideoProcess)
+        .unwrap();
+    let src = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let dst = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let mut wrong = device.create_command_list(0, &alloc).unwrap();
+    wrong.clear_render_target(&dst, [0.; 4]);
+    assert_eq!(wrong.close(), Err(Error::INVALID_ARGUMENT));
+    let mut list = device.create_command_list(0, &alloc).unwrap();
+    list.transition_texture(&src, S::COMMON, S::VIDEO_PROCESS_READ, Transition::Full);
+    list.transition_texture(&dst, S::COMMON, S::VIDEO_PROCESS_WRITE, Transition::Full);
+    let rect = Rect {
+        left: 0,
+        top: 0,
+        right: 4,
+        bottom: 4,
+    };
+    for frame in [11, 12] {
+        list.process_video(
+            &src,
+            &dst,
+            VideoTransform {
+                source: rect,
+                destination: rect,
+                frame,
+                field: VideoField::Progressive,
+                bt709: false,
+                limited: false,
+                alpha: 1.,
+                background: [0.; 4],
+            },
+        );
+    }
+    list.transition_texture(&dst, S::VIDEO_PROCESS_WRITE, S::COMMON, Transition::Full);
+    list.close().unwrap();
+    assert_eq!(
+        graphics.execute_command_lists(&[&list]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let done = device.create_fence(0, 0).unwrap();
+    video.execute_command_lists(&[&list]).unwrap();
+    video.signal(&done, 1).unwrap();
+    assert!(gpu.video.is_empty());
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.video, [11, 12]);
+    assert_eq!(dst.state(), S::COMMON);
+    assert_eq!(done.completed_value(), 0);
+    gpu.markers[0].complete();
+    assert_eq!(done.completed_value(), 1);
 }

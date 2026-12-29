@@ -723,6 +723,11 @@ impl Object {
         {
             return Some(requested);
         }
+        if requested == Interface::VideoDevice12
+            && matches!(self,Self::D3d12(d3d12::Object::Device(d)) if d.supports_video_processing())
+        {
+            return Some(requested);
+        }
         if requested.derives(Interface::On12)
             && matches!(self, Self::Device(device) if device.2.on12.is_some())
         {

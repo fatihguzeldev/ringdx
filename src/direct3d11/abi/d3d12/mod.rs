@@ -20,6 +20,7 @@ mod pipeline;
 mod resource;
 mod stream;
 mod tiled;
+mod video;
 use commands::Child;
 
 #[derive(Default)]
@@ -41,6 +42,8 @@ pub(super) enum Object {
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
     Allocator(Rc<Child<api::CommandAllocator>>),
+    Processor(Rc<Child<video::Processor>>),
+    VideoList(Rc<Child<std::cell::RefCell<commands::Recording>>>),
     List(Rc<Child<std::cell::RefCell<commands::Recording>>>),
     Root(Rc<Child<Rc<api::root::Signature>>>),
     Pipeline(Rc<Child<Rc<api::root::Pipeline>>>),
@@ -59,6 +62,8 @@ impl Object {
             Self::Root(_) => Interface::RootSignature12_1,
             Self::Pipeline(_) => Interface::PipelineState12_1,
             Self::List(_) => Interface::GraphicsCommandList12_12,
+            Self::VideoList(_) => Interface::VideoProcessCommandList12,
+            Self::Processor(_) => Interface::VideoProcessor12,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
@@ -83,7 +88,8 @@ impl Object {
             Self::Allocator(a) => (0, super::weak_native(a)),
             Self::Root(r) => (0, super::weak_native(&r.value)),
             Self::Pipeline(p) => (0, super::weak_native(p)),
-            Self::List(l) => (0, super::weak_native(l)),
+            Self::List(l) | Self::VideoList(l) => (0, super::weak_native(l)),
+            Self::Processor(p) => (0, super::weak_native(p)),
             Self::Signature(s) => (0, super::weak_native(s)),
             Self::Buffer(b) => (0, b.weak_native()),
             Self::Texture(t) => t.native_owner(),
@@ -97,7 +103,8 @@ impl Object {
             Self::Allocator(a) => a.device.clone(),
             Self::Root(r) => r.device.clone(),
             Self::Pipeline(p) => p.device.clone(),
-            Self::List(l) => l.device.clone(),
+            Self::List(l) | Self::VideoList(l) => l.device.clone(),
+            Self::Processor(p) => p.device.clone(),
             Self::Signature(s) => s.device.clone(),
             Self::Descriptors(h) => h.device.clone(),
             Self::QueryHeap(h) => h.device.clone(),
@@ -118,7 +125,8 @@ fn kind(value: u32) -> Result<api::QueueType> {
         1 => api::QueueType::Bundle,
         2 => api::QueueType::Compute,
         3 => api::QueueType::Copy,
-        4..=6 => return Err(Error::UNSUPPORTED),
+        5 => api::QueueType::VideoProcess,
+        4 | 6 => return Err(Error::UNSUPPORTED),
         _ => return Err(Error::INVALID_ARGUMENT),
     })
 }
@@ -129,6 +137,7 @@ fn kind_id(kind: api::QueueType) -> u32 {
         api::QueueType::Bundle => 1,
         api::QueueType::Compute => 2,
         api::QueueType::Copy => 3,
+        api::QueueType::VideoProcess => 5,
     }
 }
 
@@ -293,7 +302,10 @@ impl Process {
             | Object::Root(_)
             | Object::Pipeline(_)
             | Object::QueryHeap(_) => Err(Error::UNSUPPORTED),
-            Object::List(list) => self.command_list12(host, &list, slot, args),
+            Object::List(list) | Object::VideoList(list) => {
+                self.command_list12(host, &list, slot, args)
+            }
+            Object::Processor(p) => p.value.get(host, slot, args),
             Object::Device(device) if slot == 45 => {
                 if let Some(wait) = self.multiple_fences(host, &device, args)? {
                     wait.wait().await?;
@@ -551,6 +563,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
+            8 | 9 if q.kind() == api::QueueType::VideoProcess => Err(Error::UNSUPPORTED),
             8 | 9 => {
                 self.tile_mappings12(host, &q, slot, args)?;
                 q.device().submit(renderer)?;
@@ -570,7 +583,11 @@ impl Process {
                 q.device().submit(renderer)?;
                 Ok(0)
             }
-            16 if q.kind() != api::QueueType::Copy => {
+            16 if !matches!(
+                q.kind(),
+                api::QueueType::Copy | api::QueueType::VideoProcess
+            ) =>
+            {
                 let ticks = renderer.timestamp_frequency().ok_or(Error::UNSUPPORTED)?;
                 memory::bytes(host, args[0], &ticks.to_le_bytes())?;
                 Ok(0)

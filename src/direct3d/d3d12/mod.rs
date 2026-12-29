@@ -50,6 +50,7 @@ pub enum QueueType {
     Compute,
     Copy,
     Bundle,
+    VideoProcess,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -6,6 +6,7 @@ use crate::graphics::{
 };
 
 pub(in crate::direct3d::d3d12) struct Capabilities {
+    pub video_processing: bool,
     pub limits: DeviceLimits,
     pub sampled_atlas_extent: u32,
     pub raster: RasterCapabilities,
@@ -121,6 +122,7 @@ impl Capabilities {
         let gather = renderer.supports_texture_gather();
         let depth_views = renderer.supports_depth_shader_views();
         let mut caps = Self {
+            video_processing: renderer.video_support().rgb,
             limits,
             sampled_atlas_extent: renderer.sampled_atlas_extent(),
             raster,

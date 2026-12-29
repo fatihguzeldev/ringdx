@@ -121,7 +121,8 @@ impl Device {
         if kind == QueueType::Bundle || node_mask > 1 || !matches!(priority, 0 | 100 | 10000) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if priority == 10000 {
+        if priority == 10000 || kind == QueueType::VideoProcess && !self.supports_video_processing()
+        {
             return Err(Error::UNSUPPORTED);
         }
         Ok(CommandQueue {

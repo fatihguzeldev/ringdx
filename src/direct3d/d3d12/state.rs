@@ -12,6 +12,8 @@ use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
 pub struct ResourceState(pub u32);
 
 impl ResourceState {
+    pub const VIDEO_PROCESS_READ: Self = Self(0x40000);
+    pub const VIDEO_PROCESS_WRITE: Self = Self(0x80000);
     pub const COMMON: Self = Self(0);
     pub const PRESENT: Self = Self::COMMON;
     pub const VERTEX_AND_CONSTANT_BUFFER: Self = Self(1);
@@ -39,7 +41,11 @@ impl ResourceState {
     }
 
     pub(super) fn valid_on(self, kind: QueueType) -> bool {
+        if matches!(self, Self::VIDEO_PROCESS_READ | Self::VIDEO_PROCESS_WRITE) {
+            return kind == QueueType::VideoProcess;
+        }
         match kind {
+            QueueType::VideoProcess => self == Self::COMMON,
             QueueType::Direct => true,
             QueueType::Compute => {
                 self.0
@@ -109,6 +115,7 @@ impl Class {
                     S::RENDER_TARGET => flags & 1 != 0,
                     S::UNORDERED_ACCESS => flags & 4 != 0,
                     S::DEPTH_WRITE => depth,
+                    S::VIDEO_PROCESS_READ | S::VIDEO_PROCESS_WRITE => !depth,
                     // DECOMPRESS permits equal sample counts, including 1×.
                     S::RESOLVE_DEST => true,
                     _ => {

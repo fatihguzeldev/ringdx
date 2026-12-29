@@ -125,3 +125,119 @@ fn video_iids_share_identity_and_blt_snapshots_only_valid_progressive_or_bob_str
         assert_eq!(op.chroma.as_ref().unwrap().height(), 2);
     }
 }
+
+#[test]
+fn video12_feature_queries_and_guest_list_use_the_process_queue_only() {
+    use crate::direct3d::d3d12::ResourceState as S;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let w = memory::pointer_bytes(&h);
+        let mut renderer = VideoBackend::default();
+        let mut p = Process::new(factory());
+        let out = h.base + 16;
+        p.bind_d3d12_device(&mut h, &renderer, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let Object::D3d12(d3d12::Object::Device(device)) =
+            p.get(&h, d, Interface::Device12).unwrap()
+        else {
+            panic!()
+        };
+        macro_rules! call {
+            ($obj:expr,$slot:expr,$args:expr) => {
+                ready(p.invoke(&mut h, &mut renderer, $obj, $slot, $args))
+            };
+        }
+        let iid = h.store(32, &Interface::VideoDevice12.iid());
+        call!(d, 0, &[iid, out]).unwrap();
+        let v = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(d).unwrap().id, h.interface(v).unwrap().id);
+        let support = h.store(128, &[0u8; 608]);
+        call!(v, 3, &[19, support, 16]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, support).unwrap().as_slice(),
+            [0u32, 0, 1, 0].map(u32::to_le_bytes).as_flattened()
+        );
+        h.store(
+            128,
+            [0u32, 4, 4, 28, 0, 0, 0, 30, 1, 28, 0, 0, 30, 1]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(v, 3, &[5, support, 608]).unwrap();
+        assert_eq!(memory::at_u32(&h.memory, 128 + 56), 1);
+        h.store(128 + 12, &103u32.to_le_bytes());
+        call!(v, 3, &[5, support, 608]).unwrap();
+        assert_eq!(memory::at_u32(&h.memory, 128 + 56), 0);
+        let q_desc = h.store(64, [5u32, 0, 0, 0].map(u32::to_le_bytes).as_flattened());
+        let iid = h.store(32, &Interface::CommandQueue12.iid());
+        call!(d, 8, &[q_desc, iid, out]).unwrap();
+        let queue = memory::pointer(&h, out).unwrap();
+        h.store(32, &Interface::CommandAllocator12.iid());
+        assert_eq!(call!(d, 9, &[4, iid, out]), Err(Error::UNSUPPORTED));
+        assert_eq!(call!(d, 9, &[6, iid, out]), Err(Error::UNSUPPORTED));
+        call!(d, 9, &[5, iid, out]).unwrap();
+        let allocator = memory::pointer(&h, out).unwrap();
+        h.store(32, &Interface::VideoProcessCommandList12.iid());
+        call!(d, 12, &[0, 5, allocator, 0, iid, out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(list, 8, &[]), Ok(5));
+        h.store(32, &Interface::VideoProcessor12.iid());
+        let desc = h.store(
+            128,
+            [
+                28u32, 0, 1, 1, 1, 1, 30, 1, 4, 4, 1, 1, 4, 4, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+                0, 0,
+            ]
+            .map(u32::to_le_bytes)
+            .as_flattened(),
+        );
+        let od = h.store(
+            256,
+            [28u32, 0, 0, 0, 0, 0, 0, 0, 30, 1, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(v, 6, &[0, od, 1, desc, iid, out]).unwrap();
+        let processor = memory::pointer(&h, out).unwrap();
+        let mut texture = |state| {
+            let t = device
+                .create_render_target(4, 4, PixelFormat::Abgr8888, state)
+                .unwrap();
+            p.output(
+                &mut h,
+                out,
+                Object::D3d12(d3d12::Object::Texture(t)),
+                Interface::Resource12,
+            )
+            .unwrap();
+            memory::pointer(&h, out).unwrap()
+        };
+        let src = texture(S::VIDEO_PROCESS_READ);
+        let dst = texture(S::VIDEO_PROCESS_WRITE);
+        let input = h.store(320, &[0; 312]);
+        let output = h.store(720, &[0; 48]);
+        h.store(320, &src.to_le_bytes()[..w]);
+        h.store(720, &dst.to_le_bytes()[..w]);
+        h.store(
+            320 + 16 * w,
+            [0u32, 0, 4, 4, 0, 0, 4, 4, 0, 0, 0, 77]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        h.store(
+            720 + 4 * w,
+            [0u32, 0, 4, 4].map(u32::to_le_bytes).as_flattened(),
+        );
+        call!(list, 21, &[processor, output, 1, input]).unwrap();
+        h.store(320, &[0; 312]);
+        call!(list, 9, &[]).unwrap();
+        assert!(renderer.0.is_empty());
+        let lists = h.store(128, &list.to_le_bytes()[..w]);
+        call!(queue, 10, &[1, lists]).unwrap();
+        assert_eq!(renderer.0.len(), 1);
+        assert_eq!(renderer.0[0].transform.frame, 77);
+        call!(list, 10, &[allocator]).unwrap();
+        call!(list, 21, &[processor, output, 2, input]).unwrap();
+        assert_eq!(call!(list, 9, &[]), Err(Error::UNSUPPORTED));
+    }
+}

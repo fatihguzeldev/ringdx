@@ -54,8 +54,101 @@ impl Probe {
                 .await
                 .map_err(|error| js(format!("Video format {format} RTV/SRV: {error:?}")))?;
         }
-        Ok(())
+        verify_video12_output(guest.renderer).await
     }
+}
+
+async fn verify_video12_output(renderer: &mut Renderer) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d::d3d12::{Devices, QueueType, ResourceState as S, Transition},
+        dxgi::{AdapterDesc, Factory},
+        graphics::{PixelFormat, Rect, VideoField, VideoTransform},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(321)]).map_err(js)?;
+    let d = Devices::default()
+        .create(7, factory.enum_adapter(0).map_err(js)?, renderer)
+        .map_err(js)?;
+    let input = d
+        .create_render_target(4, 2, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .map_err(js)?;
+    let output = d
+        .create_render_target(6, 4, PixelFormat::Abgr8888, S::COMMON)
+        .map_err(js)?;
+    let direct = d
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .map_err(js)?;
+    let video = d
+        .create_command_queue(QueueType::VideoProcess, 0, 0)
+        .map_err(js)?;
+    let done = d.create_fence(0, 0).map_err(js)?;
+    let alloc = d.create_command_allocator(QueueType::Direct).map_err(js)?;
+    let mut list = d.create_command_list(0, &alloc).map_err(js)?;
+    list.clear_render_target(&input, [1., 0., 0., 1.]);
+    list.transition_texture(&input, S::RENDER_TARGET, S::COMMON, Transition::Full);
+    list.close().map_err(js)?;
+    direct.execute_command_lists(&[&list]).map_err(js)?;
+    direct.signal(&done, 1).map_err(js)?;
+    d.submit(renderer).map_err(js)?;
+    done.wait(1).map_err(js)?.wait().await.map_err(js)?;
+    let reads = renderer.statistics().readbacks;
+    let alloc = d
+        .create_command_allocator(QueueType::VideoProcess)
+        .map_err(js)?;
+    let mut list = d.create_command_list(0, &alloc).map_err(js)?;
+    list.transition_texture(&input, S::COMMON, S::VIDEO_PROCESS_READ, Transition::Full);
+    list.transition_texture(&output, S::COMMON, S::VIDEO_PROCESS_WRITE, Transition::Full);
+    list.process_video(
+        &input,
+        &output,
+        VideoTransform {
+            source: Rect {
+                left: 0,
+                top: 0,
+                right: 4,
+                bottom: 2,
+            },
+            destination: Rect {
+                left: 1,
+                top: 0,
+                right: 5,
+                bottom: 4,
+            },
+            background: [0., 0., 1., 1.],
+            alpha: 1.,
+            limited: false,
+            bt709: false,
+            field: VideoField::Progressive,
+            frame: 1,
+        },
+    );
+    list.transition_texture(&output, S::VIDEO_PROCESS_WRITE, S::COMMON, Transition::Full);
+    list.close().map_err(js)?;
+    video.execute_command_lists(&[&list]).map_err(js)?;
+    video.signal(&done, 2).map_err(js)?;
+    d.submit(renderer).map_err(js)?;
+    done.wait(2).map_err(js)?.wait().await.map_err(js)?;
+    if renderer.statistics().readbacks != reads {
+        return Err(js("Video queue performed hidden readback"));
+    }
+    for (i, rgba) in output
+        .read_pixels(renderer)
+        .await
+        .map_err(js)?
+        .chunks_exact(4)
+        .enumerate()
+    {
+        let expected = if matches!(i % 6, 0 | 5) {
+            [0, 0, 255, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
+        if rgba != expected {
+            return Err(js(format!(
+                "Video queue pixel {i} after signal was {rgba:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 struct VideoTextureGuest<'a> {

@@ -89,6 +89,15 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
+        let recording = |device, recording: Recording| {
+            let video = recording.list.kind() == api::QueueType::VideoProcess;
+            let child = Child::new(device, RefCell::new(recording));
+            if video {
+                Object::VideoList(child)
+            } else {
+                Object::List(child)
+            }
+        };
         let (object, index) = match slot {
             9 => {
                 let allocator = d.create_command_allocator(kind(a.u32(0))?)?;
@@ -99,12 +108,12 @@ impl Process {
                 if kind(a.u32(1))? != allocator.value.kind() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
+                if allocator.value.kind() == api::QueueType::VideoProcess && a[3] != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let state = self.initial_pipeline12(h, &d, allocator.value.kind(), a[3])?;
                 let list = d.create_command_list(a.u32(0), &allocator.value)?;
-                (
-                    Object::List(Child::new(d, RefCell::new(Recording { list, state }))),
-                    4,
-                )
+                (recording(d, Recording { list, state }), 4)
             }
             51 => {
                 if a.u32(2) != 0 {
@@ -115,11 +124,11 @@ impl Process {
                 let allocator = d.create_command_allocator(kind(a.u32(1))?)?;
                 let mut list = d.create_command_list(a.u32(0), &allocator)?;
                 list.close()?;
-                let recording = Recording {
+                let body = Recording {
                     list,
                     state: Default::default(),
                 };
-                (Object::List(Child::new(d, RefCell::new(recording))), 3)
+                (recording(d, body), 3)
             }
             39 => {
                 let desc = memory::read::<12>(h, a[0])?;
@@ -221,7 +230,8 @@ impl Process {
         held.try_reserve_exact(a.u32(0) as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for ptr in pointers {
-            let Object::List(list) = self.explicit_object(h, ptr?, Interface::CommandList12)?
+            let (Object::List(list) | Object::VideoList(list)) =
+                self.explicit_object(h, ptr?, Interface::CommandList12)?
             else {
                 return Err(Error::INVALID_ARGUMENT);
             };
@@ -250,6 +260,24 @@ impl Process {
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
         let Recording { list, state } = &mut *recording;
+        if list.kind() == api::QueueType::VideoProcess && slot >= 10 {
+            match slot {
+                10 => list.reset(&self.allocator12(h, a[0])?.value)?,
+                11 => list.clear_state(),
+                12 => self.record_barriers(h, list, a.u32(0), a[1])?,
+                18..=20 => {}
+                21 => {
+                    if let Err(e) = self.process_frames12(h, &child.device, list, a) {
+                        if e == super::super::POINTER {
+                            return Err(e);
+                        }
+                        list.defer_error(api::Error(e.0))
+                    }
+                }
+                _ => list.defer_error(api::Error::UNSUPPORTED),
+            }
+            return Ok(0);
+        }
         if matches!(slot, 12..=14 | 79) {
             // A mesh PSO shares the graphics root but cannot consume IA draws.
             if state.mesh_stage() != (slot == 79) {

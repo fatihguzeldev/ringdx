@@ -37,6 +37,9 @@ pub struct CommandAllocator(Rc<Allocator>);
 impl Device {
     pub fn create_command_allocator(&self, kind: QueueType) -> Result<CommandAllocator> {
         self.check_live()?;
+        if kind == QueueType::VideoProcess && !self.supports_video_processing() {
+            return Err(Error::UNSUPPORTED);
+        }
         Ok(CommandAllocator(Rc::new(Allocator {
             device: self.owner(),
             kind,
@@ -166,6 +169,7 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Video(Rc<Color>, Rc<Color>, Box<crate::graphics::VideoProcess>),
     Query(super::queries::Operation),
     Bundle(Rc<Stream>),
     ClearState,
@@ -310,9 +314,45 @@ impl CommandList {
 
     pub fn clear_state(&mut self) {
         self.record(match self.kind() {
-            QueueType::Direct | QueueType::Compute => Ok(Command::ClearState),
+            QueueType::Direct | QueueType::Compute | QueueType::VideoProcess => {
+                Ok(Command::ClearState)
+            }
             QueueType::Bundle => Err(Error::FAIL),
             QueueType::Copy => Err(Error::INVALID_ARGUMENT),
+        });
+    }
+
+    /// The list owns both subresources. A later overwrite on the producing
+    /// lane is visible when this command reaches the video queue.
+    pub fn process_video(
+        &mut self,
+        input: &Texture,
+        output: &Texture,
+        transform: crate::graphics::VideoTransform,
+    ) {
+        let op = crate::graphics::VideoProcess {
+            luma_or_rgb: input.color.image.clone(),
+            chroma: None,
+            output: output.color.image.clone(),
+            transform,
+        };
+        let valid = self.kind() == QueueType::VideoProcess
+            && input.dxgi_device().same_device(self.device())
+            && output.dxgi_device().same_device(self.device())
+            && op
+                .validate(crate::graphics::VideoSupport {
+                    rgb: true,
+                    ..Default::default()
+                })
+                .is_ok();
+        self.record(if valid {
+            Ok(Command::Video(
+                input.color.clone(),
+                output.color.clone(),
+                Box::new(op),
+            ))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
         });
     }
 
@@ -337,6 +377,13 @@ impl CommandList {
 
     // D3D12's void record calls defer the first validation failure to Close.
     pub(super) fn record(&mut self, command: Result<Command>) {
+        let command = if self.kind() == QueueType::VideoProcess
+            && matches!(&command,Ok(c) if !matches!(c,Command::Video(..)|Command::Barrier(..)|Command::ClearState))
+        {
+            Err(Error::INVALID_ARGUMENT)
+        } else {
+            command
+        };
         if let Phase::Recording(commands, error @ None) = &mut self.phase {
             match command {
                 Err(e) => *error = Some(e),

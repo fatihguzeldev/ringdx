@@ -227,6 +227,46 @@ impl Interface {
                     ]
                 }
             }
+            Self::VideoDevice12 => {
+                const {
+                    &[
+                        h(4), // 3 CheckFeatureSupport
+                        h(4), // 4 CreateVideoDecoder
+                        h(4), // 5 CreateVideoDecoderHeap
+                        h(7), // 6 CreateVideoProcessor
+                    ]
+                }
+            }
+            Self::VideoProcessor12 => {
+                const {
+                    &[
+                        u(1),                                   // 8 GetNodeMask
+                        u(1),                                   // 9 GetNumInputStreamDescs
+                        h(3),                                   // 10 GetInputStreamDescs
+                        Signature::new(2, ReturnKind::Pointer), // 11 GetOutputStreamDesc
+                    ]
+                }
+            }
+            Self::VideoProcessCommandList12 => {
+                const {
+                    &[
+                        h(1),                       // 9 Close
+                        h(2),                       // 10 Reset
+                        v(1),                       // 11 ClearState
+                        v(3),                       // 12 ResourceBarrier
+                        v(3),                       // 13 DiscardResource
+                        v(4),                       // 14 BeginQuery
+                        v(4),                       // 15 EndQuery
+                        v(7).with_wide_argument(6), // 16 ResolveQueryData
+                        v(4).with_wide_argument(2), // 17 SetPredication
+                        v(4),                       // 18 SetMarker
+                        v(4),                       // 19 BeginEvent
+                        v(1),                       // 20 EndEvent
+                        v(5),                       // 21 ProcessFrames
+                        v(4),                       // 22 WriteBufferImmediate
+                    ]
+                }
+            }
             Self::D2dResource => const { &[v(2)] },
             Self::D2dMultithread => const { &[u(1), v(1), v(1)] },
             Self::D2dFactory => {

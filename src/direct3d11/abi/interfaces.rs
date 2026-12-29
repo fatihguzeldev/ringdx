@@ -55,6 +55,9 @@ macro_rules! interfaces {
 }
 
 interfaces! {
+    VideoDevice12 = ("ID3D12VideoDevice", 0x1f052807_0b46_4acc_8a89_364f793718a4, 7, Unknown),
+    VideoProcessor12 = ("ID3D12VideoProcessor", 0x304fdb32_bede_410a_8545_943ac6a46138, 12, Pageable12),
+    VideoProcessCommandList12 = ("ID3D12VideoProcessCommandList", 0xaeb2543a_167f_4682_acc8_d159ed4a6209, 23, CommandList12),
     VideoProcessorEnumerator = ("ID3D11VideoProcessorEnumerator", 0x31627037_53ab_4200_9061_05faa9ab45f9, 13, DeviceChild),
     VideoProcessor = ("ID3D11VideoProcessor", 0x1d7b0652_185f_41c6_85ce_0c5be3d4ae6c, 9, DeviceChild),
     VideoProcessorInputView = ("ID3D11VideoProcessorInputView", 0x11ec5a5f_51dc_4945_ab34_6e8c21300ea5, 9, View),

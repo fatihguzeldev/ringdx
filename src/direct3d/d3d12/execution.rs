@@ -367,6 +367,11 @@ impl Command {
                     .graphics
                     .validate_mesh(states, renderer, *groups, bindings.predicated)
             }
+            Self::Video(input, output, op) => {
+                op.validate(renderer.video_support())?;
+                states.access(&input.tracking, S::VIDEO_PROCESS_READ)?;
+                states.access(&output.tracking, S::VIDEO_PROCESS_WRITE)
+            }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::Transcode(request) => request.preflight(renderer, states),
             Self::FeedbackCopy(dst, src) => {
@@ -532,6 +537,7 @@ impl Command {
                     .graphics
                     .mesh(renderer, *groups, bindings.queries.for_mesh())?
             }
+            Self::Video(_, _, op) => renderer.process_video(op)?,
             Self::Dispatch(groups) => bindings.compute()?.dispatch(
                 renderer,
                 DispatchGroups::Direct(*groups),

@@ -80,6 +80,11 @@ impl Process {
                 self.canvas_method(host, renderer, reference.id, value, slot, args)
                     .await
             }
+            Object::D3d12(super::d3d12::Object::Device(d))
+                if reference.interface == Interface::VideoDevice12 =>
+            {
+                self.video_device12(host, d, slot, args)
+            }
             Object::D3d12(value) => {
                 self.explicit_call(host, renderer, reference.id, value, slot, args)
                     .await

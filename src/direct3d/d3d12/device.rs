@@ -225,6 +225,10 @@ impl Device {
     pub fn feature_level(&self) -> Option<u32> {
         self.qualification().feature_level()
     }
+    pub fn supports_video_processing(&self) -> bool {
+        self.capabilities().video_processing
+    }
+
     pub fn supports_mesh_statistics(&self) -> bool {
         self.capabilities().mesh_statistics
     }

@@ -19,11 +19,12 @@ fn batch(
 ) -> Result<()> {
     let mut times = vec![];
     let mut samples = vec![];
-    for n in 0..iterations + 5 {
+    const WARM: usize = 120;
+    for n in 0..iterations + WARM {
         let start = Instant::now();
         let s = sample(n)?;
         let ns = start.elapsed().as_nanos();
-        if n >= 5 {
+        if n >= WARM {
             times.push(ns);
             samples.push(s)
         }
@@ -104,7 +105,15 @@ fn retained_cpu() -> Result<()> {
                 max: [2.; 3],
             },
         };
+        // Retain a real large base across cancellation. A late completion
+        // for the old generation must leave the reload untouched.
+        let aborted = mesh.begin_load(header, || {})?;
+        mesh.commit_base(aborted, &base)?;
+        mesh.abort(0)?;
+        root.add_visual(Visual::Progressive(mesh.clone()))?;
+        assert_eq!(viewport.render(&mut Sink, &root)?.triangles, 49_999);
         let generation = mesh.begin_load(header, || {})?;
+        assert_eq!(mesh.complete(aborted, Vec::new()), Err(Error::LOAD_ABORTED));
         let start = Instant::now();
         mesh.commit_base(generation, &base)?;
         mesh.complete(
@@ -120,7 +129,6 @@ fn retained_cpu() -> Result<()> {
             }],
         )?;
         println!("RMload,50000,{}", start.elapsed().as_nanos());
-        root.add_visual(Visual::Progressive(mesh.clone()))?;
         batch("pm_50000", 1000, |n| {
             mesh.set_detail((n % 2) as f32)?;
             let s = viewport.render(&mut Sink, &root)?;
@@ -162,5 +170,32 @@ fn retained_cpu() -> Result<()> {
         Ok(Default::default())
     })?;
     assert_eq!(a.keys().len(), 10000);
+    let material = f.create_material(Default::default())?;
+    root.set_appearance(
+        Appearance {
+            material: Some(material.clone()),
+            texture: None,
+        },
+        true,
+    )?;
+    for change in [true, false] {
+        let name = if change {
+            "mesh_100000_material"
+        } else {
+            "mesh_100000_static"
+        };
+        batch(name, 30, |n| {
+            if change {
+                let mut v = material.material();
+                v.diffuse[0] = (n % 2) as f32;
+                material.set_material(v)?;
+            }
+            let s = viewport.render(&mut Sink, &root)?;
+            assert_eq!(s.triangles, 33333);
+            assert_eq!(s.prepared_bytes, 0);
+            assert_eq!(s.reused, s.draws);
+            Ok(s)
+        })?;
+    }
     Ok(())
 }

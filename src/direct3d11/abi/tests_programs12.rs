@@ -402,6 +402,9 @@ fn cached_blob_rechecks_source_and_backend_before_publication() {
         patch(&mut h, desc + 4 * w, ptr);
         patch(&mut h, desc + 5 * w, len);
         build!().unwrap();
+        // With and without cached data these are identical live keys.
+        assert_eq!(p.pipeline_compilations(), 1);
+        assert_ne!(memory::pointer(&h, out).unwrap(), pso);
         let count = h.interfaces.len();
         for (offset, error) in [
             (7, Error(0x887e0002)),
@@ -418,6 +421,7 @@ fn cached_blob_rechecks_source_and_backend_before_publication() {
         patch(&mut h, desc + w, 0);
         assert_eq!(build!(), Err(POINTER));
         assert_eq!(count, h.interfaces.len());
+        assert_eq!(p.pipeline_compilations(), 1);
         ready(p.invoke(&mut h, &mut Backend, blob, 2, &[])).unwrap();
         assert!(!h.mapped);
         assert_eq!(store.writes.get(), 1);

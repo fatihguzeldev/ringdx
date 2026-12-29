@@ -37,6 +37,8 @@ pub trait ShaderCache {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    #[cfg(test)]
+    compilations: usize,
     resident: HashMap<u64, Weak<Compiled>>,
     transaction: Option<Transaction>,
 }
@@ -89,6 +91,10 @@ impl Cache {
             && compiled.pipeline.root_signature() == root
         {
             return Ok(Linked { root, compiled });
+        }
+        #[cfg(test)]
+        {
+            self.compilations += 1;
         }
         let pipeline = source.compile(device, root.clone())?;
         if self.resident.len() == self.resident.capacity() {
@@ -152,6 +158,11 @@ impl Cache {
 }
 
 impl Process {
+    #[cfg(test)]
+    pub(in crate::direct3d11::abi) fn pipeline_compilations(&self) -> usize {
+        self.explicit.cache.compilations
+    }
+
     /// Group subsequent PSO and state-object creations for one atomic write.
     /// Without an explicit transaction each complete creation is a batch.
     pub fn begin_shader_cache_transaction(&mut self, h: &impl Host) -> Result<()> {

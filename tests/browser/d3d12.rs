@@ -208,6 +208,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         (true, RasterPath::Tessellation),
         (false, RasterPath::WaveVertex),
         (false, RasterPath::WaveAtomic),
+        (false, RasterPath::WaveVertexAtomic),
         (false, RasterPath::WaveGeometry),
         (false, RasterPath::WaveTessellation),
     ] {
@@ -218,8 +219,12 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         let pixels = raster(renderer, &device, indexed, path)
             .await
             .map_err(|e| js(format!("D3D12 raster {path:?} failed with {e:?}")))?;
-        if matches!(path, RasterPath::PlacedUav | RasterPath::WaveAtomic) {
-            let expected = if matches!(path, RasterPath::WaveAtomic) {
+        if path.placed_uav() {
+            let expected = if matches!(path, RasterPath::WaveVertexAtomic) {
+                // The three active vertices publish sum(vertex + 1), then
+                // reduce the three old values returned by their atomics.
+                [6, 6, 6, 3, 3, 3, 0, 0]
+            } else if matches!(path, RasterPath::WaveAtomic) {
                 // One sample touches each first-row pixel, and the pixel
                 // wave reads back the pre-add values before publishing VS blue.
                 let mut words = [1; 8];
@@ -241,9 +246,10 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
             if i % 8 < 4 {
                 match path {
                     RasterPath::Dxbc => [0, 255, 0, 255],
-                    RasterPath::Dxil | RasterPath::PlacedUav | RasterPath::WaveAtomic => {
-                        [128, 64, 255, 255]
-                    }
+                    RasterPath::Dxil
+                    | RasterPath::PlacedUav
+                    | RasterPath::WaveAtomic
+                    | RasterPath::WaveVertexAtomic => [128, 64, 255, 255],
                     RasterPath::Geometry | RasterPath::WaveGeometry => [128, 64, 64, 255],
                     RasterPath::Tessellation | RasterPath::WaveTessellation => [64, 64, 128, 255],
                     RasterPath::WaveVertex => [128, 64, 128, 255],
@@ -1332,15 +1338,27 @@ enum RasterPath {
     Tessellation,
     WaveVertex,
     WaveAtomic,
+    WaveVertexAtomic,
     WaveGeometry,
     WaveTessellation,
 }
 
 impl RasterPath {
+    fn placed_uav(self) -> bool {
+        matches!(
+            self,
+            Self::PlacedUav | Self::WaveAtomic | Self::WaveVertexAtomic
+        )
+    }
+
     fn waves(self) -> bool {
         matches!(
             self,
-            Self::WaveVertex | Self::WaveAtomic | Self::WaveGeometry | Self::WaveTessellation
+            Self::WaveVertex
+                | Self::WaveAtomic
+                | Self::WaveVertexAtomic
+                | Self::WaveGeometry
+                | Self::WaveTessellation
         )
     }
 }
@@ -1388,7 +1406,7 @@ async fn raster(
     )?;
     // The argument records start four bytes into a placed sibling of the
     // writable pixel range. Count and data are produced on the same list.
-    let (args, placed) = if matches!(path, RasterPath::PlacedUav | RasterPath::WaveAtomic) {
+    let (args, placed) = if path.placed_uav() {
         let heap = device.create_buffer_heap(HeapType::Default, 2 * 65536)?;
         let output = device.create_placed_buffer(&heap, 0, 32, S::UNORDERED_ACCESS)?;
         let args = device.create_placed_buffer(&heap, 65536, 84, S::COMMON)?;
@@ -1406,7 +1424,9 @@ async fn raster(
             pixel: include_bytes!("../support/dxil/tint.ps.dxil"),
             ..Default::default()
         };
-        if placed.is_some() {
+        if matches!(path, RasterPath::WaveVertexAtomic) {
+            shaders.vertex = include_bytes!("../support/dxil/wave_vertex_atomic.vs.dxil");
+        } else if placed.is_some() {
             shaders.pixel = include_bytes!("../support/dxil/mesh_write.ps.dxil");
         }
         if matches!(path, RasterPath::WaveAtomic) {
@@ -1481,7 +1501,12 @@ async fn raster(
     list.set_vertex_buffer(&triangle, 0, stride);
     if let Some((output, _)) = &placed {
         let table = pipeline.create_table()?;
-        table.pixel().write_uav(0, Some((output, 0..32)))?;
+        let stage = if matches!(path, RasterPath::WaveVertexAtomic) {
+            table.vertex()
+        } else {
+            table.pixel()
+        };
+        stage.write_uav(0, Some((output, 0..32)))?;
         list.set_graphics_table(&table);
     } else {
         list.set_graphics_pipeline(&pipeline);
@@ -1494,7 +1519,9 @@ async fn raster(
     } else {
         IndirectOperation::Draw
     };
-    if path.waves() {
+    if matches!(path, RasterPath::WaveVertexAtomic) {
+        list.draw_instanced(0..3, 0..1);
+    } else if path.waves() {
         // A single batch exposes the six VS and two GS/patch invocations
         // to the corresponding stage collective.
         list.draw_instanced(0..6, 0..1);

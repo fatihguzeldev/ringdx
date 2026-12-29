@@ -10,8 +10,8 @@ use crate::{
     graphics::{
         Cull, Image, Rect, RenderError, StencilState,
         modern::{
-            BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
-            SoftwareStages, SoftwareVertex, StorageView, TessellationDraw,
+            BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, SoftwareStages,
+            SoftwareVertex, TessellationDraw,
         },
         programmable::{Assembly, Blend, FillMode},
     },
@@ -29,7 +29,7 @@ use crate::{
         geometry::{Page, PrimitiveAssembly, stream_output::ordered as ordered_stream},
         modern::{
             CapturedPrimitiveIds, InlineArena, InlineArenaMode,
-            textures::{SamplerSettings, SoftwareSampledBindings, raster_samples},
+            textures::{SamplerSettings, SoftwareSampledBindings},
             uniforms,
         },
     },
@@ -3362,36 +3362,19 @@ impl Renderer {
                     [primitives_on_page, capture_start],
                     &buffers.input,
                 )?;
-                let view = |buffer: &BufferMemory, bytes| {
-                    Some(StorageView {
-                        counter: None,
-                        components: Default::default(),
-                        typed_format: None,
-                        buffer: buffer.clone(),
-                        offset: 0,
-                        size: vertices * bytes,
-                    })
-                };
-                let input = [view(&buffers.input_memory, (capture.registers + 1) * 16)];
-                let shader_resources = crate::webgpu::compute::capture_inputs(
+                self.prepare_vertex_capture(
+                    draw,
                     &capture.shader,
-                    draw.buffer_srvs[0],
-                    &input,
-                );
-                self.prepare_compute(
-                    raster_samples(draw),
-                    &Dispatch {
-                        pipeline_statistics: &[],
-                        textures: draw.textures[0],
-                        samplers: draw.samplers[0],
-                        predicate: None,
-                        shader: &capture.shader,
-                        groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
-                        constants: &constants,
-                        shader_resources: &shader_resources,
-                        unordered_access: &[view(&buffers.output_memory, output_bytes)],
-                        storage_textures: &[],
-                    },
+                    &constants,
+                    [
+                        (
+                            &buffers.input_memory,
+                            vertices * (capture.registers + 1) * 16,
+                        ),
+                        (&buffers.output_memory, vertices * output_bytes),
+                    ],
+                    [vertices.div_ceil(64), 1, 1],
+                    None,
                 )?
                 .encode(&mut encoder);
                 (&buffers.output, vertex_count, 0)

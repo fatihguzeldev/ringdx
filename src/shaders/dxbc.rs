@@ -243,7 +243,12 @@ pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 
 const CAPTURE_INPUT_SLOT: u32 = BUFFER_SRV_SLOTS as u32;
 const CAPTURE_INPUT_BOUNDS: u32 = (BUFFER_SRV_SLOTS + UAV_SLOTS) as u32;
-pub(crate) const COMPUTE_BOUNDS_COUNT: usize = CAPTURE_INPUT_BOUNDS as usize + 1;
+// A vertex shader may consume the entire guest UAV namespace. Keep
+// register capture outside that namespace, just as for the input stream.
+const CAPTURE_OUTPUT_SLOT: u32 = UAV_SLOTS as u32;
+const CAPTURE_OUTPUT_BOUNDS: u32 = CAPTURE_INPUT_BOUNDS + 1;
+const CAPTURE_OUTPUT_BINDING: u32 = 155;
+pub(crate) const COMPUTE_BOUNDS_COUNT: usize = CAPTURE_OUTPUT_BOUNDS as usize + 1;
 const CAPTURE_INPUT_BINDING: u32 = 153;
 pub(crate) const CAPTURE_SRV_ARENA_BINDING: u32 = 152;
 
@@ -295,6 +300,7 @@ impl StorageUse {
         match self.access {
             StorageAccess::ReadOnly if self.slot == CAPTURE_INPUT_SLOT => CAPTURE_INPUT_BOUNDS,
             StorageAccess::ReadOnly => self.slot,
+            StorageAccess::ReadWrite if self.slot == CAPTURE_OUTPUT_SLOT => CAPTURE_OUTPUT_BOUNDS,
             StorageAccess::ReadWrite => BUFFER_SRV_SLOTS as u32 + self.slot,
         }
     }
@@ -302,6 +308,7 @@ impl StorageUse {
     pub const fn binding(self) -> u32 {
         match self.bounds_index() {
             CAPTURE_INPUT_BOUNDS => CAPTURE_INPUT_BINDING,
+            CAPTURE_OUTPUT_BOUNDS => CAPTURE_OUTPUT_BINDING,
             index if index >= (BUFFER_SRV_SLOTS + LEGACY_UAV_SLOTS) as u32 => {
                 160 + index - (BUFFER_SRV_SLOTS + LEGACY_UAV_SLOTS) as u32
             }
@@ -635,6 +642,14 @@ impl ComputeShader {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn buffer_uavs(&self) -> impl Iterator<Item = StorageUse> + Clone + '_ {
+        self.storage[self.buffer_srvs.first..]
+            .iter()
+            .copied()
+            .filter(|buffer| buffer.access == StorageAccess::ReadWrite)
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn physical_storage(
         &self,
         packed_srvs: bool,
@@ -645,10 +660,11 @@ impl ComputeShader {
             .copied()
             .enumerate()
             .filter_map(move |(index, buffer)| {
-                let packed = match buffer.access {
-                    StorageAccess::ReadOnly => packed_srvs && index >= self.buffer_srvs.first,
-                    StorageAccess::ReadWrite => packed_uavs,
-                };
+                let packed = index >= self.buffer_srvs.first
+                    && match buffer.access {
+                        StorageAccess::ReadOnly => packed_srvs,
+                        StorageAccess::ReadWrite => packed_uavs,
+                    };
                 (!packed).then_some(buffer)
             })
     }
@@ -669,7 +685,17 @@ impl ComputeShader {
             .as_deref()
             .filter(|_| ordered_atomics || packed_uavs.is_some())
             .map(|shader| {
-                wgsl::emit_compute(shader, ordered_atomics, packed_uavs, self.dispatch_stream)
+                if shader.stage == Stage::Vertex {
+                    let (source, range) = wgsl::emit_vertex_capture(
+                        shader,
+                        self.storage[0],
+                        self.storage[1],
+                        packed_uavs,
+                    );
+                    (source, range, None)
+                } else {
+                    wgsl::emit_compute(shader, ordered_atomics, packed_uavs, self.dispatch_stream)
+                }
             });
         let (shader_body, srv_range, entry) = match &variant {
             Some((body, srv, entry)) => (body.as_str(), srv, entry),
@@ -765,6 +791,7 @@ impl ComputeShader {
         } else {
             self.variant_program
                 .as_deref()
+                .filter(|shader| shader.stage == Stage::Compute)
                 .map(wgsl::ordered_compute_storage_bytes)
         }
     }
@@ -1208,13 +1235,7 @@ impl Shader {
         )
     }
 
-    pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {
-        if self.stage != Stage::Vertex {
-            return Err(ShaderError::invalid(
-                0,
-                "vertex capture requires a DXBC vertex shader",
-            ));
-        }
+    fn capture_registers(&self) -> (usize, usize) {
         let input_registers = self
             .program
             .input_read
@@ -1227,6 +1248,17 @@ impl Shader {
             .iter()
             .rposition(|&mask| mask != 0)
             .map_or(0, |slot| slot + 1);
+        (input_registers, output_registers)
+    }
+
+    pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {
+        if self.stage != Stage::Vertex {
+            return Err(ShaderError::invalid(
+                0,
+                "vertex capture requires a DXBC vertex shader",
+            ));
+        }
+        let (input_registers, output_registers) = self.capture_registers();
         if output_registers == 0 {
             return Err(ShaderError::invalid(0, "vertex capture has no outputs"));
         }
@@ -1262,21 +1294,36 @@ impl Shader {
         } else {
             self
         };
-        let input_slot = (0..BUFFER_SRV_SLOTS as u32)
-            .find(|slot| {
-                !self
-                    .program
-                    .storage
-                    .iter()
-                    .any(|buffer| buffer.slot == *slot)
-            })
-            .unwrap_or(CAPTURE_INPUT_SLOT);
+        let input_slot =
+            (0..BUFFER_SRV_SLOTS as u32)
+                .find(|slot| {
+                    !self.program.storage.iter().any(|buffer| {
+                        buffer.access == StorageAccess::ReadOnly && buffer.slot == *slot
+                    })
+                })
+                .unwrap_or(CAPTURE_INPUT_SLOT);
         let input = StorageUse {
             slot: input_slot,
             ..wgsl::CAPTURE_INPUT
         };
-        let (source, _srv_source) =
-            wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
+        let output = StorageUse {
+            slot: if self.has_unordered_access() {
+                CAPTURE_OUTPUT_SLOT
+            } else {
+                0
+            },
+            ..wgsl::CAPTURE_OUTPUT
+        };
+        let (mut source, _srv_source) = wgsl::emit_vertex_capture(shader, input, output, None);
+        #[cfg(target_arch = "wasm32")]
+        let storage_suffix = source.len();
+        wgsl::emit_storage_textures(
+            &mut source,
+            shader.texture_uavs(),
+            &[None; UAV_SLOTS],
+            &[None; UAV_SLOTS],
+            [STORAGE_TEXTURE_GROUP, 0],
+        );
         Ok(VertexCapture {
             program: ComputeShader {
                 roots: None,
@@ -1292,17 +1339,22 @@ impl Shader {
                 buffer_srvs: ComputeBufferSrvs {
                     source: _srv_source,
                     first: 2, // Capture input and output precede the guest SRVs.
-                    count: self.program.storage.len(),
+                    count: self
+                        .program
+                        .storage
+                        .iter()
+                        .filter(|view| view.access == StorageAccess::ReadOnly)
+                        .count(),
                     stage: Stage::Vertex,
                 },
                 workgroup_size: [64, 1, 1],
                 workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),
-                storage: [input, wgsl::CAPTURE_OUTPUT]
+                storage: [input, output]
                     .into_iter()
                     .chain(self.program.storage.iter().copied())
                     .collect(),
-                counters: Vec::new(),
+                counters: self.program.counters.clone(),
                 textures: shader.program.textures.clone(),
                 samplers: self.program.samplers.clone(),
                 pairs: self.program.sample_pairs.clone(),
@@ -1311,12 +1363,15 @@ impl Shader {
                 #[cfg(any(test, target_arch = "wasm32"))]
                 indirect_write: None,
                 #[cfg(target_arch = "wasm32")]
-                storage_suffix: 0,
+                storage_suffix,
                 #[cfg(target_arch = "wasm32")]
                 compute_entry: None,
                 #[cfg(any(test, target_arch = "wasm32"))]
-                variant_program: None,
-                storage_textures: Vec::new(),
+                variant_program: shader
+                    .buffer_uavs()
+                    .next()
+                    .map(|_| Box::new(shader.clone())),
+                storage_textures: shader.texture_uavs().to_vec(),
             },
             input_registers: input_registers as u32,
             output_registers: output_registers as u32,
@@ -2215,6 +2270,46 @@ impl Pipeline {
 mod extended_uav_tests {
     use super::*;
     use crate::direct3d11::test_dxbc::extended_uav_shader;
+
+    #[test]
+    fn vertex_capture_keeps_internal_buffers_outside_packed_guest_uavs() {
+        let vertex = Shader::parse_with_bindings(
+            &crate::direct3d11::test_dxbc::wide_atomic_vertex_shader(),
+            ShaderStage::Vertex,
+            BindingModel::Linked,
+        )
+        .unwrap();
+        let program = vertex.vertex_capture().unwrap().program;
+        let storage = program.storage_buffers();
+        assert_eq!(storage.len(), UAV_SLOTS + 2);
+        for (index, view) in storage.iter().enumerate() {
+            assert!(storage[..index].iter().all(|other| {
+                view.binding() != other.binding() && view.bounds_index() != other.bounds_index()
+            }));
+        }
+        let (source, srvs) = wgsl::emit_vertex_capture(
+            &vertex,
+            storage[0],
+            storage[1],
+            Some(&PackedUavs {
+                banks: [0; UAV_SLOTS],
+                count: 1,
+                tiled: 0,
+                tiled_banks: 0,
+            }),
+        );
+        assert!(srvs.is_empty());
+        for body in [program.source(), &source] {
+            let module = naga::front::wgsl::parse_str(body)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(body)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+    }
 
     #[test]
     fn a_graphics_counter_uses_bounds_and_counter_storage_without_a_data_bank() {

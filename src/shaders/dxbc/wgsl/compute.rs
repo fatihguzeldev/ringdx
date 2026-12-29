@@ -163,7 +163,7 @@ fn emit_storage_buffer(
         result,
         storage,
         atomic,
-        &binding.to_string(),
+        &shader_storage_label(stage, Storage::External(storage)),
         [group, physical, index],
         "cs_bounds",
     );
@@ -318,17 +318,17 @@ pub(super) fn emit_raster_buffer_srvs_for_stage(
     }
 }
 
-pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
-    for &buffer in &vertex.program.storage {
-        emit_buffer_at(
-            result,
-            buffer,
-            false,
-            &shader_storage_label(vertex.stage, Storage::External(buffer)),
-            [0, buffer.binding(), buffer.slot],
-            "cs_bounds",
-        );
+pub(super) fn emit_capture_storage(
+    result: &mut String,
+    vertex: &Shader,
+    packed_uavs: Option<&PackedUavs>,
+) -> std::ops::Range<usize> {
+    let range =
+        emit_storage_bindings_with_atomics(result, vertex, 0, &atomic::uses(vertex), packed_uavs);
+    if uses_counters(vertex) {
+        emit_counter_bindings(result, 0, STORAGE_COUNTERS_BINDING, BUFFER_SRV_SLOTS as u32);
     }
+    range
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1145,7 +1145,7 @@ fn emit_storage_bindings_with_atomics(
 ) -> std::ops::Range<usize> {
     let program = &shader.program;
     let mut srv_source_start = None;
-    if !program.storage.is_empty() {
+    if !program.storage.is_empty() || shader.stage == Stage::Vertex {
         let (group, binding, slots) = if shader.stage == Stage::Pixel {
             (
                 pixel_group,
@@ -1185,6 +1185,7 @@ fn emit_storage_bindings_with_atomics(
                 srv_source_start.get_or_insert(result.len());
             }
             let binding = storage.binding();
+            let label = shader_storage_label(shader.stage, Storage::External(storage));
             let operations = atomics.get(&Some(binding));
             let (data, resolver) = if let Some(packed) =
                 packed_uavs.filter(|_| storage.access == StorageAccess::ReadWrite)
@@ -1193,7 +1194,7 @@ fn emit_storage_bindings_with_atomics(
                 let data = format!("cs_uav_arena{bank}");
                 let resolver = emit_packed_access(
                     result,
-                    &binding.to_string(),
+                    &label,
                     &data,
                     &format!("cs_bounds[{}]", storage.bounds_index()),
                     storage.kind,
@@ -1208,12 +1209,12 @@ fn emit_storage_bindings_with_atomics(
                     shader.stage,
                     pixel_group,
                 );
-                (format!("cs_buffer{binding}"), None)
+                (format!("cs_buffer{label}"), None)
             };
             if let Some(operations) = operations {
                 atomic::emit_resolved(
                     result,
-                    &binding.to_string(),
+                    &label,
                     &data,
                     resolver.as_ref(),
                     operations.iter().copied(),

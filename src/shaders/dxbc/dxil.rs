@@ -382,6 +382,24 @@ mod tests {
     }
 
     #[test]
+    fn vertex_wave_capture_keeps_atomic_uav_separate_from_capture_output() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{BindingModel::Linked, Shader, registers},
+        };
+        let (vs, _) = registers(fixture!("wave_vertex_atomic.vs")).unwrap();
+        let vertex = Shader::parse_with_bindings(&vs, ShaderStage::Vertex, Linked).unwrap();
+        let capture = vertex.vertex_capture().unwrap();
+        let storage = &capture.program.storage;
+        assert_eq!(storage.len(), 3);
+        assert_ne!(storage[1].binding(), storage[2].binding());
+        assert_eq!(storage[2].slot, 0);
+        let source = capture.program.source();
+        assert!(source.contains("atomicAdd("));
+        assert!(source.contains("subgroupAdd("));
+    }
+
+    #[test]
     fn pre_raster_waves_use_capture_and_stage_subgroups() {
         use crate::shaders::{
             ShaderStage,

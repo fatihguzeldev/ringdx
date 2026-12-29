@@ -11,8 +11,8 @@ use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, InputTopology, StorageView,
-            TessellationDraw, TessellationPipeline, VertexStream,
+            BufferData, BufferMemory, Draw, InputTopology, TessellationDraw, TessellationPipeline,
+            VertexStream,
         },
     },
     shaders::dxbc::{
@@ -516,37 +516,20 @@ impl Renderer {
             &capture_page,
             &scratch.ia,
         )?;
-        let view = |buffer: &BufferMemory| {
-            Some(StorageView {
-                size: buffer.size(),
-                buffer: buffer.clone(),
-                offset: 0,
-                counter: None,
-                components: Default::default(),
-                typed_format: None,
-            })
-        };
         let groups = grid(
             count * corners,
             self.limits.max_compute_workgroups_per_dimension,
         )?;
-        let input = [view(&scratch.capture_input)];
-        let shader_resources =
-            crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
-        self.prepare_compute(
-            textures::raster_samples(draw),
-            &Dispatch {
-                pipeline_statistics: &[],
-                textures: draw.textures[0],
-                samplers: draw.samplers[0],
-                predicate: None,
-                shader: &plan.capture,
-                groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
-                constants: pass.vertex_constants,
-                shader_resources: &shader_resources,
-                unordered_access: &[view(&scratch.capture_output)],
-                storage_textures: &[],
-            },
+        self.prepare_vertex_capture(
+            draw,
+            &plan.capture,
+            pass.vertex_constants,
+            [
+                (&scratch.capture_input, scratch.capture_input.size()),
+                (&scratch.capture_output, scratch.capture_output.size()),
+            ],
+            [groups[0], groups[1], 1],
+            None,
         )?
         .encode(&mut encoder);
 

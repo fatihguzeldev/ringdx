@@ -6,7 +6,9 @@ use super::{
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
+        modern::{
+            BufferMemory, Dispatch, DispatchGroups, Draw, Predicate, StorageView, TextureBindings,
+        },
         tiled::{TILE_BYTES, TileAccesses},
     },
     shaders::dxbc::{
@@ -267,6 +269,60 @@ impl Renderer {
             self.mark_buffer_memory_written(counter);
         }
         Ok(())
+    }
+
+    /// Bind the two internal register streams and the vertex stage's guest
+    /// resources. All capture routes share the graphics UAV table.
+    pub(super) fn prepare_vertex_capture(
+        &mut self,
+        draw: &Draw<'_>,
+        shader: &Rc<ComputeShader>,
+        constants: &[Option<BufferMemory>],
+        streams: [(&BufferMemory, u32); 2],
+        groups: [u32; 3],
+        predicate: Option<&Predicate>,
+    ) -> Result<Command> {
+        let [input, output] = streams.map(|(buffer, size)| {
+            [Some(StorageView {
+                counter: None,
+                components: Default::default(),
+                typed_format: None,
+                size,
+                buffer: buffer.clone(),
+                offset: 0,
+            })]
+        });
+        let storage = shader.storage_buffers();
+        let shader_resources = capture_views(storage[0], draw.buffer_srvs[0], &input);
+        let uavs = if shader.buffer_uavs().next().is_some() {
+            draw.pixel_uavs
+        } else {
+            &[]
+        };
+        let unordered_access = capture_views(storage[1], uavs, &output);
+        let storage_textures = if shader.storage_textures().is_empty() {
+            Vec::new()
+        } else {
+            draw.pixel_storage_textures
+                .iter()
+                .map(|view| view.as_ref().map(|view| view.as_storage_texture()))
+                .collect()
+        };
+        self.prepare_compute(
+            sampled::raster_samples(draw),
+            &Dispatch {
+                pipeline_statistics: &[],
+                textures: draw.textures[0],
+                samplers: draw.samplers[0],
+                predicate,
+                shader,
+                groups: DispatchGroups::Direct(groups),
+                constants,
+                shader_resources: &shader_resources,
+                unordered_access: &unordered_access,
+                storage_textures: &storage_textures,
+            },
+        )
     }
 
     pub(super) fn prepare_compute(
@@ -1067,17 +1123,14 @@ fn compute_binding_plan(
     } else {
         (0, spill.bindings)
     };
-    let uavs = shader
-        .storage_buffers()
-        .iter()
-        .filter(|view| view.access == StorageAccess::ReadWrite);
+    let uavs = shader.buffer_uavs();
     let extra_storage =
         fixed_storage + spilled.count_ones() + u32::from(packed_constants != 0 && !packed_srvs);
     let needs_packing = physical_storage_count + extra_storage > max_storage
-        || uav_arena::shared_storage(uavs.clone().copied(), dispatch.unordered_access)
+        || uav_arena::shared_storage(uavs.clone(), dispatch.unordered_access)
         || uavs.clone().any(|view| {
             view.binding() >= limits.max_bindings_per_bind_group
-                || storage_view(dispatch, *view).is_some_and(|storage| {
+                || storage_view(dispatch, view).is_some_and(|storage| {
                     storage.buffer.tiled_resource().is_some()
                         || storage.buffer.shares_indirect_uavs()
                         || storage_range(storage, view.access, limits).is_err()
@@ -1096,12 +1149,8 @@ fn compute_binding_plan(
                     .max_bindings_per_bind_group
                     .saturating_sub(COMPUTE_UAV_ARENA_BASE),
             );
-        let plan = uav_arena::WritablePlan::prepare(
-            uavs.copied(),
-            dispatch.unordered_access,
-            limits,
-            available,
-        )?;
+        let plan =
+            uav_arena::WritablePlan::prepare(uavs, dispatch.unordered_access, limits, available)?;
         (without_uavs + u32::from(plan.layout.count), Some(plan))
     } else {
         (physical_storage_count, None)
@@ -1365,12 +1414,12 @@ pub(super) fn buffer_layout(
     }
 }
 
-pub(super) fn capture_inputs<'a>(
-    shader: &ComputeShader,
+fn capture_views<'a>(
+    storage: StorageUse,
     views: &[Option<StorageView>],
     capture: &'a [Option<StorageView>; 1],
 ) -> std::borrow::Cow<'a, [Option<StorageView>]> {
-    let slot = shader.storage_buffers()[0].slot as usize;
+    let slot = storage.slot as usize;
     if views.is_empty() && slot == 0 {
         return std::borrow::Cow::Borrowed(capture);
     }

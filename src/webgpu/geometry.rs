@@ -7,8 +7,7 @@ use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
-            VertexFormat, VertexInput, VertexStream,
+            BufferData, BufferMemory, Draw, GeometryDraw, VertexFormat, VertexInput, VertexStream,
         },
         programmable::IndexWidth,
     },
@@ -672,34 +671,17 @@ impl Renderer {
             page,
             input,
         )?;
-        let view = |buffer: BufferMemory| {
-            Some(StorageView {
-                counter: None,
-                components: Default::default(),
-                typed_format: None,
-                size: buffer.size(),
-                buffer,
-                offset: 0,
-            })
-        };
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
-        let input = [view(capture_input.clone())];
-        let shader_resources =
-            crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
-        self.prepare_compute(
-            textures::raster_samples(draw),
-            &Dispatch {
-                pipeline_statistics: &[],
-                textures: draw.textures[0],
-                samplers: draw.samplers[0],
-                predicate: draw.predicate,
-                shader: &plan.capture,
-                groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
-                constants: geometry.vertex_constants,
-                shader_resources: &shader_resources,
-                unordered_access: &[view(capture_output.clone())],
-                storage_textures: &[],
-            },
+        self.prepare_vertex_capture(
+            draw,
+            &plan.capture,
+            geometry.vertex_constants,
+            [
+                (capture_input, capture_input.size()),
+                (capture_output, capture_output.size()),
+            ],
+            [dispatch[0], dispatch[1], 1],
+            draw.predicate,
         )?
         .encode(encoder);
         Ok(())

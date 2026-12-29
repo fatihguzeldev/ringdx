@@ -14,7 +14,7 @@ mod memory;
 pub(crate) mod typed_format;
 pub use typed_format::TypedFormat;
 mod video;
-pub use video::{VideoField, VideoProcess, VideoSupport, VideoTransform};
+pub use video::{ChromaLayout, VideoField, VideoProcess, VideoSupport, VideoTransform};
 pub mod video_format;
 pub use video_format::{VideoFormat, VideoView};
 pub mod modern;

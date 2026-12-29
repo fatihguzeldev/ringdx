@@ -81,3 +81,109 @@ impl VideoProcess {
         Ok(())
     }
 }
+
+/// Plane layout returned by the whole-access-unit codec worker. The supplied
+/// bytes remain observable in their original layout by the host. Only the
+/// private sampled copy interleaves planar U and V.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChromaLayout {
+    I420,
+    Nv12,
+}
+
+impl VideoProcess {
+    pub fn import_420(
+        [width, height]: [u32; 2],
+        pitch: u32,
+        layout: ChromaLayout,
+        mut data: Vec<u8>,
+        output: Image,
+        transform: VideoTransform,
+    ) -> Result<Self, super::ImageError> {
+        use super::ImageError;
+        let size = (pitch as usize)
+            .checked_mul(height as usize)
+            .ok_or(ImageError::InvalidLayout)?;
+        if width == 0
+            || height == 0
+            || (width | height | pitch) & 1 != 0
+            || pitch < width
+            || size.checked_add(size / 2) != Some(data.len())
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        let mut chroma = Vec::new();
+        chroma
+            .try_reserve_exact(size / 2)
+            .map_err(|_| ImageError::OutOfMemory)?;
+        match layout {
+            ChromaLayout::Nv12 => chroma.extend_from_slice(&data[size..]),
+            ChromaLayout::I420 => {
+                let (u, v) = data[size..].split_at(size / 4);
+                for (&a, &b) in u.iter().zip(v) {
+                    chroma.extend_from_slice(&[a, b])
+                }
+            }
+        }
+        data.truncate(size);
+        Ok(Self {
+            luma_or_rgb: Image::from_bytes(
+                width,
+                height,
+                PixelFormat::Typed(T::R8Unorm),
+                pitch,
+                data,
+            )?,
+            chroma: Some(Image::from_bytes(
+                width / 2,
+                height / 2,
+                PixelFormat::Typed(T::Rg8Unorm),
+                pitch,
+                chroma,
+            )?),
+            output,
+            transform,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn codec_import_preserves_pitch_and_never_consumes_a_truncated_chroma_plane() {
+        let output = Image::new(2, 2, PixelFormat::Argb8888).unwrap();
+        let create = |layout, data| {
+            VideoProcess::import_420(
+                [2, 2],
+                4,
+                layout,
+                data,
+                output.clone(),
+                VideoTransform {
+                    source: output.bounds(),
+                    destination: output.bounds(),
+                    field: VideoField::Progressive,
+                    bt709: false,
+                    limited: true,
+                    alpha: 1.,
+                    background: [0.; 4],
+                    frame: 77,
+                },
+            )
+        };
+        assert!(create(ChromaLayout::Nv12, vec![0; 11]).is_err());
+        for (layout, uv) in [
+            (ChromaLayout::I420, [31, 0, 51, 0]),
+            (ChromaLayout::Nv12, [31, 51, 0, 0]),
+        ] {
+            let mut data = vec![1, 2, 0, 0, 3, 4, 0, 0];
+            data.extend(uv);
+            let op = create(layout, data).unwrap();
+            assert_eq!(op.luma_or_rgb.pitch(), 4);
+            let c = op.chroma.unwrap();
+            assert_eq!(c.pitch(), 4);
+            c.try_read(|p| assert_eq!(p, [31, 51, 0, 0])).unwrap();
+        }
+    }
+}

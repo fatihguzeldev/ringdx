@@ -820,3 +820,73 @@ fn expect_video_sample(observed: [f32; 4], expected: [f32; 4]) -> Result<(), JsV
     }
     Ok(())
 }
+
+#[wasm_bindgen]
+impl Probe {
+    // The callback takes a VideoFrame snapshot before the canvas lease is
+    // released. Keep both decoded planes alive through queue completion.
+    pub async fn verify_webcodecs_frame(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        data: Vec<u8>,
+        pitch: u32,
+        flags: u32,
+        timestamp: u32,
+        capture: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::graphics::{ChromaLayout, VideoField, VideoProcess, VideoTransform};
+        let width = canvas.width();
+        let height = canvas.height();
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        let op = VideoProcess::import_420(
+            [width, height],
+            pitch,
+            if flags & 1 == 0 {
+                ChromaLayout::I420
+            } else {
+                ChromaLayout::Nv12
+            },
+            data,
+            Image::new(width, height, PixelFormat::Abgr8888).map_err(js)?,
+            VideoTransform {
+                source: rect,
+                destination: rect,
+                field: VideoField::Progressive,
+                bt709: flags & 2 != 0,
+                limited: flags & 4 == 0,
+                alpha: 0.5,
+                background: [0., 0., 0., 1.],
+                frame: timestamp.into(),
+            },
+        )
+        .map_err(js)?;
+        let r = &mut self.renderer;
+        let before = r.statistics();
+        r.process_video(&op).map_err(js)?;
+        let window = 1731;
+        r.register_present_window(window, canvas).map_err(js)?;
+        let result = (|| {
+            r.with_present_window(window, 0, |r| r.present(&op.output))
+                .map_err(js)?;
+            capture.call1(&JsValue::UNDEFINED, &JsValue::from(timestamp))?;
+            Ok::<(), JsValue>(())
+        })();
+        r.unregister_present_window(window).map_err(js)?;
+        result?;
+        r.wait().await.map_err(js)?;
+        let after = r.statistics();
+        if after.readbacks != before.readbacks
+            || after.texture_uploads - before.texture_uploads != 2
+        {
+            return Err(js(
+                "Decoded frame import must upload each plane once without readback",
+            ));
+        }
+        Ok(())
+    }
+}

@@ -1122,6 +1122,8 @@ async function verifyRuntime(candidate, adapter, setup, timeGpu) {
   await verify(candidate, "verify_d3d11_mapped_texture");
   if (tiledTier >= 3) await verify(candidate, "verify_d3d11_tiled_guest");
   await verify(candidate, "verify_d3d11_shared_video_planes");
+  const { verifyWebCodecs } = await import("./webcodecs.mjs");
+  const webCodecs = await verifyWebCodecs(candidate);
   await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
   await verify(candidate, "verify_d3d11_typed_texture_uav");
@@ -1623,6 +1625,7 @@ async function run() {
       "cpuThroughSubmitMs",
     ],
     keyedFlipBlitGpuMs,
+    webCodecs,
     drawUploads,
     gpuTiming: "sumOfRenderPassDurationsMs",
     scenarios,

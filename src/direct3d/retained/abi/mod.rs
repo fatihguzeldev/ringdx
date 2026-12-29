@@ -7,6 +7,7 @@ mod callbacks;
 pub use callbacks::{Destruction, Movement};
 mod drawing;
 mod frames;
+mod geometry;
 mod load;
 mod picks;
 mod progressive;
@@ -380,6 +381,9 @@ impl Process {
         match view.class {
             Class::Animation => self.animation(h, &lease.typed()?, slot, args),
             Class::AnimationSet => self.animation_set(h, &lease.typed()?, slot, args),
+            Class::MeshBuilder => self.builder(h, &lease.typed()?, slot, args),
+            Class::Face => self.face(h, &lease.typed()?, slot, args),
+            Class::Material => self.material(h, &lease.typed()?, slot, args),
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
             Class::ProgressiveMesh => self.progressive(h, &lease.typed()?, slot, args),
             Class::Device => self.device(h, &lease.typed()?, slot, args),
@@ -408,6 +412,16 @@ impl Process {
             (6, &[out]) => return self.give(h, out, &f.create_mesh_builder()?),
             (8, &[out]) => return self.give(h, out, &f.create_animation(None)?),
             (9, &[out]) => return self.give(h, out, &f.create_animation_set()?),
+            (13, &[power, out]) => {
+                return self.give(
+                    h,
+                    out,
+                    &f.create_material(crate::direct3d::Material {
+                        power: float(power),
+                        ..Default::default()
+                    })?,
+                );
+            }
             (14, &[w, height, out]) => {
                 return self.give(h, out, &f.create_device(w as u32, height as u32)?);
             }

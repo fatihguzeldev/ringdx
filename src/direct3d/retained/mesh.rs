@@ -379,6 +379,71 @@ impl Mesh {
         self.set_vertices(start, points)?;
         Ok(start)
     }
+    // A batch owns a separate vertex range. Prepare its topology before
+    // publishing any face handles. Only infallible moves follow publication.
+    pub(super) fn append_batch(
+        &self,
+        batch: Mesh,
+        publish: impl FnOnce(&[Face]) -> Result<()>,
+    ) -> Result<()> {
+        self.factory().owns(&batch)?;
+        if self == &batch {
+            return Err(Error::BAD_OBJECT);
+        }
+        let mut d = self.edit();
+        let mut new = batch.edit();
+        let v = d.positions.len();
+        let f = d.faces.len();
+        let end = v.checked_add(new.positions.len()).ok_or(Error::BAD_VALUE)?;
+        let last = f.checked_add(new.faces.len()).ok_or(Error::BAD_VALUE)?;
+        if end > u32::MAX as usize || last > u32::MAX as usize {
+            return Err(Error::BAD_VALUE);
+        }
+        d.positions.try_reserve(new.positions.len())?;
+        d.incident.try_reserve(new.incident.len())?;
+        d.faces.try_reserve(new.faces.len())?;
+        publish(&new.faces)?;
+        for index in new.incident.iter_mut().flatten() {
+            *index += f;
+        }
+        for face in &new.faces {
+            let mut b = face.edit();
+            b.owner = Rc::downgrade(&self.0);
+            for c in &mut b.corners {
+                c.vertex += v;
+            }
+        }
+        d.positions.append(&mut new.positions);
+        d.incident.append(&mut new.incident);
+        d.faces.append(&mut new.faces);
+        d.bounds = None;
+        d.invalidate(f);
+        merge(&mut d.changes.vertices, v..end);
+        merge(&mut d.changes.faces, f..last);
+        self.changed(&mut d);
+        Ok(())
+    }
+
+    pub(super) fn set_uv(&self, index: usize, uv: [f32; 2]) -> Result<()> {
+        if !uv.into_iter().all(f32::is_finite) {
+            return Err(Error::BAD_VALUE);
+        }
+        let mut d = self.edit();
+        let faces = d.incident.get(index).ok_or(Error::BAD_VALUE)?.clone();
+        for fi in faces {
+            let face = &d.faces[fi];
+            for c in &mut face.edit().corners {
+                if c.vertex == index {
+                    c.uv = uv;
+                }
+            }
+            face.touch();
+            d.invalidate(fi);
+        }
+        merge(&mut d.changes.vertices, index..index + 1);
+        self.changed(&mut d);
+        Ok(())
+    }
     pub fn set_vertices_strided(
         &self,
         start: usize,

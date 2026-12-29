@@ -177,9 +177,12 @@ impl Probe {
         }
         let expected = expected.unwrap();
         use ringdx::graphics::PointerWidth::{Bits32, Bits64};
-        for (width, mode) in [(Bits32, 2), (Bits64, 0), (Bits32, 1), (Bits64, 4)] {
+        for (width, mode) in [
+            (Bits32, Some(2)), (Bits64, Some(0)), (Bits32, Some(1)), (Bits64, Some(4)),
+            (Bits32, None), (Bits64, None),
+        ] {
             let reads = self.renderer.statistics().readbacks;
-            retained_guest::draw_file(
+            retained_guest::draw_scene(
                 &mut self.renderer,
                 &front,
                 &back,
@@ -205,7 +208,7 @@ impl Probe {
                     .map_err(js)?;
                 if !equal {
                     return Err(js(format!(
-                        "Retained guest {width:?} source {mode} mismatch"
+                        "Retained guest {width:?} source {mode:?} mismatch"
                     )));
                 }
             }

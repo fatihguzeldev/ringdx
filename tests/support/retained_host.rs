@@ -214,13 +214,13 @@ impl Host for Guest {
 
 // A second device view wraps the same Immediate device. Draw through it after
 // releasing the original retained device and retiring the guest's source span.
-pub fn draw_file(
+pub fn draw_scene(
     renderer: &mut impl ringdx::graphics::Renderer,
     front: &ringdx::directdraw::Surface,
     back: &ringdx::directdraw::Surface,
     bytes: &[u8],
     width: PointerWidth,
-    mode: u64,
+    source: Option<u64>,
 ) -> Result<()> {
     let mut h = Guest::new(width);
     let p = ringdx::direct3d::retained::abi::Process::default();
@@ -252,29 +252,85 @@ pub fn draw_file(
     let view = get!(factory, 20, device, camera, 0, 0, 32, 32);
     assert_eq!(get!(view, 26,), device);
     assert_eq!(get!(view, 25,), camera);
-    h.memory[96..107].copy_from_slice(b"triangle.x\0");
-    let n = h.size();
-    h.memory[120..120 + n].copy_from_slice(&1024u64.to_le_bytes()[..n]);
-    h.memory[120 + n..124 + n].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    h.memory.resize(1024 + bytes.len(), 0);
-    h.memory[1024..].copy_from_slice(bytes);
-    h.file = Some(bytes.to_vec());
-    let source = match mode {
-        0 => 96,
-        1 => 592,
-        2 => 120,
-        4 => 576,
-        _ => return Err(Error::BAD_VALUE),
-    };
-    if mode == 2 {
-        h.memory[120 + n..124 + n].copy_from_slice(&12u32.to_le_bytes());
-        assert!(call!(model, 34, &[source, 0, 2, 0, 0]).is_err());
-        let children = get!(model, 19,);
-        assert_eq!(call!(children, 3, &[])?, 0);
-        call!(children, 2, &[])?;
+    if let Some(mode) = source {
+        h.memory[96..107].copy_from_slice(b"triangle.x\0");
+        let n = h.size();
+        h.memory[120..120 + n].copy_from_slice(&1024u64.to_le_bytes()[..n]);
         h.memory[120 + n..124 + n].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        h.memory.resize(1024 + bytes.len(), 0);
+        h.memory[1024..].copy_from_slice(bytes);
+        h.file = Some(bytes.to_vec());
+        let source = match mode {
+            0 => 96,
+            1 => 592,
+            2 => 120,
+            4 => 576,
+            _ => return Err(Error::BAD_VALUE),
+        };
+        if mode == 2 {
+            h.memory[120 + n..124 + n].copy_from_slice(&12u32.to_le_bytes());
+            assert!(call!(model, 34, &[source, 0, 2, 0, 0]).is_err());
+            let children = get!(model, 19,);
+            assert_eq!(call!(children, 3, &[])?, 0);
+            call!(children, 2, &[])?;
+            h.memory[120 + n..124 + n].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        }
+        call!(model, 34, &[source, 0, mode, 0, 0])?;
+    } else {
+        let builder = get!(factory, 6,);
+        h.memory[320..356].copy_from_slice(
+            [-1f32, -1., 2., 0., 1., 2., 1., -1., 2.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        h.memory[360..372].copy_from_slice([0f32, 0., -1.].map(f32::to_le_bytes).as_flattened());
+        h.memory[380..412].copy_from_slice(
+            [3u32, 0, 0, 1, 0, 2, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        // Invalid normal index and invalid output must both leave the builder empty.
+        h.memory[404] = 2;
+        assert!(call!(builder, 23, &[3, 320, 1, 360, 380, 64]).is_err());
+        h.memory[404] = 0;
+        assert!(call!(builder, 23, &[3, 320, 1, 360, 380, 4095]).is_err());
+        assert_eq!(call!(builder, 45, &[])?, 0);
+        assert_eq!(call!(builder, 46, &[])?, 0);
+        let faces = get!(builder, 23, 3, 320, 1, 360, 380);
+        assert_eq!(call!(faces, 3, &[])?, 1);
+        let old = get!(faces, 4, 0);
+        let face = get!(builder, 49, 0);
+        assert_eq!(h.interface(face)?.object, h.interface(old)?.object);
+        assert_eq!(call!(face, 27, &[2])?, 2);
+        call!(builder, 26, &[0xffff0000])?;
+        for (i, [u, v]) in [[0f32, 0.], [0.5, 1.], [1., 0.]].into_iter().enumerate() {
+            call!(
+                builder,
+                34,
+                &[i as u64, u.to_bits().into(), v.to_bits().into()]
+            )?;
+        }
+        call!(face, 21, &[1, 420, 424])?;
+        assert_eq!(
+            &h.memory[420..428],
+            [0.5f32, 1.].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(builder, 66, &[1, 432, 0])?;
+        assert_eq!(&h.memory[432..436], &2u32.to_le_bytes());
+        call!(builder, 66, &[1, 432, 440])?;
+        assert_eq!(&h.memory[440..464], &h.memory[332..356]);
+        assert!(call!(builder, 65, &[1, 2, 320]).is_err());
+        call!(builder, 65, &[1, 2, 440])?;
+        call!(builder, 17, &[0, 2])?;
+        let mesh = get!(builder, 48,);
+        call!(builder, 54, &[face])?;
+        assert_eq!(call!(builder, 45, &[])?, 0);
+        assert_eq!(call!(old, 26, &[])?, 3);
+        call!(model, 18, &[mesh])?;
+        for o in [mesh, faces, face, old, builder] {
+            call!(o, 2, &[])?;
+        }
     }
-    call!(model, 34, &[source, 0, mode, 0, 0])?;
     h.memory[96..].fill(0xcd);
     h.file = None;
     for (i, bg) in [0xff00_ff00, 0xff00_00ff].into_iter().enumerate() {

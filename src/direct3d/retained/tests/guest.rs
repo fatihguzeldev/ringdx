@@ -94,7 +94,7 @@ fn frame_views_keep_identity_and_children_on_failed_publication() -> Result<()> 
 }
 
 #[test]
-fn guest_x_sources_render_two_storage_generations_through_immediate2() -> Result<()> {
+fn guest_builders_and_x_sources_render_two_storage_generations_through_immediate2() -> Result<()> {
     use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc, Version as V};
     use crate::graphics::PixelFormat;
     let dd = DirectDraw::new(V::V7);
@@ -107,10 +107,10 @@ fn guest_x_sources_render_two_storage_generations_through_immediate2() -> Result
     MeshMaterialList {1;1;0;; Material Red {1;0;0;1;;1;0;0;0;;0;0;0;;} }
     } }";
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-        for mode in [0, 1, 2, 4] {
+        for mode in [None, Some(0), Some(1), Some(2), Some(4)] {
             let mut r = Recorder::default();
             let first = back.render_image()?.id();
-            draw_file(&mut r, &front, &back, bytes, width, mode)?;
+            draw_scene(&mut r, &front, &back, bytes, width, mode)?;
             let second = back.render_image()?.id();
             assert_ne!(first, second);
             assert_eq!(r.clears, [first, second]);

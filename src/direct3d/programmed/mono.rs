@@ -465,12 +465,125 @@ mod tests {
             Err(Error::INVALID_CALL)
         );
         assert_eq!(dst.backing.snapshot().unwrap()[0], 0);
+        let both = dev
+            .create_mono_surface(9, 1, Pool::Default, true, true)
+            .unwrap();
+        assert_eq!(
+            dev.compose_rects(&both, &both, &s, 1, &d, ComposeOp::Copy, [0, 0]),
+            Err(Error::INVALID_CALL)
+        );
+        for kernel in [1, 3] {
+            dev.set_convolution_mono_kernel(kernel, 1, None, None)
+                .unwrap();
+            let mut l = dst.lock(LockFlags(0)).unwrap();
+            l.bytes_mut().unwrap()[0] = 0b0101_0001;
+            l.unlock().unwrap();
+            // The clipped source selects the low three bits of 1011.
+            dev.compose_rects(&src, &dst, &s, 1, &d, ComposeOp::Or, [0, 0])
+                .unwrap();
+            assert_eq!(dst.backing.snapshot().unwrap()[0], 0b0111_0001);
+            dev.compose_rects(&src, &dst, &s, 1, &d, ComposeOp::And, [0, 0])
+                .unwrap();
+            assert_eq!(dst.backing.snapshot().unwrap()[0], 0b0111_0001);
+            dev.color_fill_mono(&dst, None, true).unwrap();
+            dev.compose_rects(&src, &dst, &s, 1, &d, ComposeOp::And, [0, 0])
+                .unwrap();
+            assert_eq!(dst.backing.snapshot().unwrap()[0], 0b0111_1111);
+        }
         let held = dst.lock(LockFlags(0)).unwrap();
         assert_eq!(
             dev.compose_rects(&src, &dst, &s, 1, &d, ComposeOp::Or, [0, 0]),
             Err(Error::INVALID_CALL)
         );
         drop(held);
+    }
+    #[test]
+    fn a1_admission_matches_extent_usage_and_sampler_rules() {
+        use crate::direct3d::programmed::{
+            DeviceLimits, SdkProfile, SharedResources, Surface9, SurfaceFormatEx,
+        };
+        for max in [4096, 8192] {
+            let factory = Factory::with_limits(
+                SdkProfile::D3d9Ex,
+                Default::default(),
+                DeviceLimits {
+                    texture_2d: max,
+                    ..Default::default()
+                },
+            );
+            let mut d = factory
+                .create_device(
+                    1,
+                    1,
+                    PresentationParameters::windowed(8, 8, PixelFormat::Xrgb8888),
+                )
+                .unwrap();
+            let check = |usage| {
+                factory.check_device_format(0, 1, PixelFormat::Xrgb8888, Usage(usage), 3, 118)
+            };
+            let mut registry = SharedResources::new();
+            let desc = SurfaceFormatEx {
+                width: 2048,
+                height: 8192,
+                format: 118,
+                usage: Usage(0),
+            };
+            let created =
+                d.create_offscreen_plain_surface_ex(&mut registry, desc, Pool::Default, None);
+            if max < 8192 {
+                assert_eq!(check(0), Err(Error::NOT_AVAILABLE));
+                assert!(matches!(created, Err(Error::NOT_AVAILABLE)));
+                continue;
+            }
+            assert_eq!(check(0), Ok(()));
+            let Surface9::Mono(mask) = created.unwrap() else {
+                panic!("missing A1 surface")
+            };
+            assert_eq!(mask.dimensions(), [2048, 8192]);
+            assert_eq!(mask.pitch(), 256);
+            assert_eq!(mask.backing.snapshot().unwrap().len(), 2 * 1024 * 1024);
+            for usage in [
+                0x400,
+                0x10000,
+                0x40000,
+                0x100000,
+                0x200000,
+                Usage::RENDER_TARGET,
+            ] {
+                assert_eq!(check(usage), Err(Error::NOT_AVAILABLE));
+                assert!(matches!(
+                    d.create_offscreen_plain_surface_ex(
+                        &mut registry,
+                        SurfaceFormatEx {
+                            usage: Usage(usage),
+                            ..desc
+                        },
+                        Pool::Default,
+                        None
+                    ),
+                    Err(Error::INVALID_CALL)
+                ));
+            }
+            assert!(matches!(
+                d.create_render_target_ex(&mut registry, desc, 4, 0, false, None),
+                Err(Error::NOT_AVAILABLE)
+            ));
+            let tex = d
+                .create_mono_surface(2048, 8192, Pool::Default, false, true)
+                .unwrap();
+            assert_eq!(
+                d.set_mono_texture(257, Some(&tex)),
+                Err(Error::INVALID_CALL)
+            );
+            d.set_mono_texture(0, Some(&tex)).unwrap();
+            assert_eq!(d.validate_device(), Ok(1));
+            for key in [7, 11] {
+                d.set_sampler_state(0, key, 1).unwrap();
+                assert_eq!(d.validate_device(), Err(Error::UNSUPPORTED_TEXTURE_FILTER));
+                d.set_sampler_state(0, key, 0).unwrap();
+                assert_eq!(d.validate_device(), Ok(1));
+            }
+        }
     }
     #[test]
     fn packed_updates_preserve_bits_beside_an_unaligned_rectangle() {

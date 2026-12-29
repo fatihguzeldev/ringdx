@@ -428,8 +428,12 @@ mod tests {
     struct Readback {
         reads: usize,
         pause: bool,
+        loss: crate::graphics::DeviceLoss,
     }
     impl Renderer for Readback {
+        fn device_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+            Some(self.loss.clone())
+        }
         fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
             unreachable!()
         }
@@ -524,6 +528,62 @@ mod tests {
                 Err(Error::DEVICE_LOST)
             );
             d.notify_status(DeviceStatus::Ready);
+        }
+    }
+
+    #[test]
+    fn paused_front_and_target_reads_do_not_publish_after_loss_or_replacement() {
+        for front in [false, true] {
+            for lost in [false, true] {
+                let mut backend = Readback {
+                    pause: true,
+                    ..Default::default()
+                };
+                let loss = backend.loss.clone();
+                let mut d = Factory::for_renderer(SdkProfile::D3d9, Default::default(), &backend)
+                    .create_device(
+                        1,
+                        1,
+                        PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+                    )
+                    .unwrap();
+                let src = d.back_buffer(0).unwrap();
+                let dest = d
+                    .create_surface(
+                        2,
+                        2,
+                        PixelFormat::Argb8888,
+                        SurfaceKind::Plain,
+                        Pool::SystemMemory,
+                        true,
+                    )
+                    .unwrap();
+                dest.image.try_write(|b| b.fill(55)).unwrap();
+                src.image.mark_gpu_write();
+                let mut read = pin!(async {
+                    if front {
+                        d.get_front_buffer_data(&mut backend, &src.image, &dest)
+                            .await
+                    } else {
+                        d.get_render_target_data(&mut backend, &src, &dest).await
+                    }
+                });
+                let mut cx = Context::from_waker(Waker::noop());
+                assert_eq!(read.as_mut().poll(&mut cx), Poll::Pending);
+                let expected = if lost {
+                    loss.report();
+                    Error::DEVICE_LOST
+                } else {
+                    dest.image.try_write(|b| b.fill(99)).unwrap();
+                    Error::WAS_STILL_DRAWING
+                };
+                assert_eq!(read.as_mut().poll(&mut cx), Poll::Ready(Err(expected)));
+                assert!(
+                    dest.image
+                        .try_read(|b| b.iter().all(|&v| v == if lost { 55 } else { 99 }))
+                        .unwrap()
+                );
+            }
         }
     }
 

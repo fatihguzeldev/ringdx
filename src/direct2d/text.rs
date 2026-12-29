@@ -19,8 +19,15 @@ struct Key {
     size: u32,
     sideways: bool,
     transform: [u32; 6],
-    aliased: bool,
+    coverage: Coverage,
     hinted: bool,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Coverage {
+    Aliased,
+    Gray,
+    Subpixel(u32),
 }
 #[derive(Clone)]
 struct Entry {
@@ -103,7 +110,7 @@ impl Atlas {
         run: &GlyphRun,
         id: u16,
         transform: Matrix,
-        aliased: bool,
+        coverage: Coverage,
         hinted: bool,
         limit: u32,
     ) -> Result<Option<Entry>> {
@@ -113,7 +120,7 @@ impl Atlas {
             size: run.em_size.to_bits(),
             sideways: run.sideways,
             transform: transform.0.map(f32::to_bits),
-            aliased,
+            coverage,
             hinted,
         };
         if let Some(entry) = self.cached.get(&key) {
@@ -132,10 +139,10 @@ impl Atlas {
         let settings = RasterSettings {
             transform: transform.0,
             hinted,
-            texture: if aliased {
-                TextureType::Aliased
-            } else {
-                TextureType::Grayscale
+            texture: match coverage {
+                Coverage::Aliased => TextureType::Aliased,
+                Coverage::Gray => TextureType::Grayscale,
+                Coverage::Subpixel(_) => TextureType::ClearType,
             },
             ..Default::default()
         };
@@ -144,7 +151,28 @@ impl Atlas {
         if l.abs_diff(r) > limit || t.abs_diff(b) > limit {
             return Err(Error::UNSUPPORTED);
         }
-        let mask = analysis.mask()?;
+        let mut mask = analysis.mask()?;
+        if let Coverage::Subpixel(level) = coverage {
+            // DirectWrite supplies RGB samples in pixel order. Stack three
+            // R8 planes so the existing atlas can supply each channel's alpha.
+            mask.height = mask
+                .height
+                .checked_mul(3)
+                .filter(|h| *h <= limit)
+                .ok_or(Error::UNSUPPORTED)?;
+            let mut planes = Vec::new();
+            planes
+                .try_reserve_exact(mask.alpha.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            let level = f32::from_bits(level);
+            for channel in 0..3 {
+                for rgb in mask.alpha.chunks_exact(3) {
+                    let gray = (rgb[0] as f32 + rgb[1] as f32 + rgb[2] as f32) / 3.;
+                    planes.push((gray + (rgb[channel] as f32 - gray) * level).round() as u8);
+                }
+            }
+            mask.alpha = planes;
+        }
         let entry = self.put(mask, limit)?;
         if self.cached.len() >= 8192 {
             self.cached.clear();
@@ -179,40 +207,80 @@ impl RenderTarget {
             Ok(i) => i,
             Err(e) => return self.fail(e),
         };
+        let [xx, xy, yx, yy, _, _] = transform.0;
+        let coverage = if aliased {
+            Coverage::Aliased
+        } else if self.state.text_antialias != TextAntialias::Grayscale
+            && self.state.blend == PrimitiveBlend::SourceOver
+            && self.opaque()
+            && !run.sideways
+            && xy == 0.
+            && yx == 0.
+            && xx > 0.
+            && yy > 0.
+            && params.pixel_geometry != 0
+            && params.clear_type_level > 0.
+        {
+            Coverage::Subpixel(params.clear_type_level.to_bits())
+        } else {
+            Coverage::Gray
+        };
+        // For opaque source-over the three destination components are
+        // independent. Draw each plane in glyph order to retain batching.
+        let mut components = [
+            PrimitiveBlend::SubpixelRed,
+            PrimitiveBlend::SubpixelGreen,
+            PrimitiveBlend::SubpixelBlue,
+        ];
+        if params.pixel_geometry == 2 {
+            components.reverse();
+        }
+        let original = self.state.blend;
+        let blends = if matches!(coverage, Coverage::Subpixel(_)) {
+            &components[..]
+        } else {
+            std::slice::from_ref(&original)
+        };
+        let first_x = x;
         let rtl = run.bidi_level & 1 != 0;
         let limit = self.device().maximum_bitmap_size();
-        for glyph in &run.glyphs {
-            if rtl {
-                x -= glyph.advance;
+        for (plane, &blend) in blends.iter().enumerate() {
+            x = first_x;
+            for glyph in &run.glyphs {
+                if rtl {
+                    x -= glyph.advance;
+                }
+                let delta = glyph.offset.advance_offset;
+                let pos = transform.point([
+                    x + if rtl { -delta } else { delta },
+                    y - glyph.offset.ascender_offset,
+                ]);
+                if !rtl {
+                    x += glyph.advance;
+                }
+                if !pos.into_iter().all(f32::is_finite) {
+                    return self.fail(Error::INVALID_ARGUMENT);
+                }
+                let [px, py] = pos.map(f32::floor);
+                let mut phase = transform;
+                phase.0[4] = pos[0] - px;
+                phase.0[5] = pos[1] - py;
+                let glyph = self
+                    .glyphs
+                    .glyph(run, glyph.id, phase, coverage, hinted, limit);
+                let entry = match glyph {
+                    Ok(Some(e)) => e,
+                    Ok(None) => continue,
+                    Err(e) => return self.fail(e),
+                };
+                let [l, t, r, b] = entry.source;
+                let left = px + entry.offset[0];
+                let top = py + entry.offset[1];
+                let h = (b - t) / blends.len() as f32;
+                let row = t + plane as f32 * h;
+                let bounds = [left, top, left + (r - l), top + h];
+                self.emit_mask_with_blend(bounds, entry.image, [l, row, r, row + h], &ink, blend);
             }
-            let delta = glyph.offset.advance_offset;
-            let pos = transform.point([
-                x + if rtl { -delta } else { delta },
-                y - glyph.offset.ascender_offset,
-            ]);
-            if !rtl {
-                x += glyph.advance;
-            }
-            if !pos.into_iter().all(f32::is_finite) {
-                return self.fail(Error::INVALID_ARGUMENT);
-            }
-            let [px, py] = pos.map(f32::floor);
-            let mut phase = transform;
-            phase.0[4] = pos[0] - px;
-            phase.0[5] = pos[1] - py;
-            let glyph = self
-                .glyphs
-                .glyph(run, glyph.id, phase, aliased, hinted, limit);
-            let entry = match glyph {
-                Ok(Some(e)) => e,
-                Ok(None) => continue,
-                Err(e) => return self.fail(e),
-            };
-            let [l, t, r, b] = entry.source;
-            let left = px + entry.offset[0];
-            let top = py + entry.offset[1];
-            let bounds = [left, top, left + (r - l), top + (b - t)];
-            self.emit_mask(bounds, entry.image, entry.source, &ink);
         }
     }
 }

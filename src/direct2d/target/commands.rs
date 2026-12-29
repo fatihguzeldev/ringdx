@@ -640,3 +640,50 @@ fn list_only_flush_and_end_observe_loss_and_release_the_writer() {
     list.close().unwrap();
     assert!(gpu.frames.is_empty());
 }
+
+#[test]
+fn extended_blends_reach_only_capable_sinks_in_order() {
+    struct Sink {
+        extended: bool,
+        modes: Vec<PrimitiveBlend>,
+    }
+    impl CommandSink for Sink {
+        fn extended_blend(&self) -> bool {
+            self.extended
+        }
+        fn command(&mut self, command: &Command) -> Result<()> {
+            if let Command::Blend(mode) = command {
+                self.modes.push(*mode);
+            }
+            Ok(())
+        }
+    }
+    let (_, device, _) = crate::direct2d::tests::setup();
+    for mode in [PrimitiveBlend::Min, PrimitiveBlend::Add] {
+        let mut list = device.create_command_list();
+        list.record(Command::Blend(PrimitiveBlend::Copy)).unwrap();
+        list.record(Command::Blend(mode)).unwrap();
+        list.record(Command::Blend(PrimitiveBlend::SourceOver))
+            .unwrap();
+        list.close().unwrap();
+        let mut sink = Sink {
+            extended: false,
+            modes: vec![],
+        };
+        assert_eq!(
+            list.stream(&mut sink),
+            Err(StreamError {
+                index: 1,
+                error: Error::UNSUPPORTED
+            })
+        );
+        assert_eq!(sink.modes, [PrimitiveBlend::Copy]);
+        sink.modes.clear();
+        sink.extended = true;
+        list.stream(&mut sink).unwrap();
+        assert_eq!(
+            sink.modes,
+            [PrimitiveBlend::Copy, mode, PrimitiveBlend::SourceOver]
+        );
+    }
+}

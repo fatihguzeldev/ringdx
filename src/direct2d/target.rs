@@ -340,7 +340,7 @@ impl RenderTarget {
             tags: self.state.tags,
         });
     }
-    fn opaque(&self) -> bool {
+    pub(super) fn opaque(&self) -> bool {
         self.layers.last().map_or_else(
             || self.bound().alpha_mode() == AlphaMode::Ignore,
             |layer| layer.ignore_alpha,
@@ -558,9 +558,20 @@ impl RenderTarget {
     // Coverage lives in device pixels. A solid tint uses the ordinary
     // single-source path. Gradients keep their own coordinates and ramp.
     pub(super) fn emit_mask(&mut self, bounds: Rect, image: Image, coords: Rect, ink: &Ink) {
+        self.emit_mask_with_blend(bounds, image, coords, ink, self.state.blend);
+    }
+
+    pub(super) fn emit_mask_with_blend(
+        &mut self,
+        bounds: Rect,
+        image: Image,
+        coords: Rect,
+        ink: &Ink,
+        blend: PrimitiveBlend,
+    ) {
         // Masked COPY = (1 - coverage) * destination + coverage * source.
         // Reserve both draws before attenuating the destination.
-        let blend = if self.state.blend == PrimitiveBlend::Copy {
+        let blend = if blend == PrimitiveBlend::Copy {
             if self.frame.quads.len() > u32::MAX as usize - 2
                 || self.frame.quads.try_reserve(2).is_err()
                 || self.frame.spans.try_reserve(2).is_err()
@@ -581,7 +592,7 @@ impl RenderTarget {
             );
             PrimitiveBlend::Add
         } else {
-            self.state.blend
+            blend
         };
         let Some(ramp) = &ink.source else {
             let fill = Ink {

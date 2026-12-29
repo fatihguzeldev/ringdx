@@ -44,7 +44,10 @@ fn pipeline(
         operation: wgpu::BlendOperation::Add,
     };
     let blend = match op {
-        Composite::SourceOver => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        Composite::SourceOver
+        | Composite::SubpixelRed
+        | Composite::SubpixelGreen
+        | Composite::SubpixelBlue => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         Composite::Copy => None,
         Composite::DestinationIn | Composite::DestinationOut => {
             let component = wgpu::BlendComponent {
@@ -291,7 +294,12 @@ impl Renderer {
                 let write_mask = if span.target.format() == PixelFormat::A8Unorm {
                     wgpu::ColorWrites::ALPHA
                 } else if span.opaque {
-                    wgpu::ColorWrites::COLOR
+                    match span.composite {
+                        Composite::SubpixelRed => wgpu::ColorWrites::RED,
+                        Composite::SubpixelGreen => wgpu::ColorWrites::GREEN,
+                        Composite::SubpixelBlue => wgpu::ColorWrites::BLUE,
+                        _ => wgpu::ColorWrites::COLOR,
+                    }
                 } else {
                     wgpu::ColorWrites::ALL
                 };

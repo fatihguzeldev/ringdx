@@ -36,9 +36,11 @@ pub(super) fn blend_code(mode: PrimitiveBlend) -> Result<u32> {
         PrimitiveBlend::Min => Ok(2),
         PrimitiveBlend::Add => Ok(3),
         PrimitiveBlend::Max => Ok(4),
-        PrimitiveBlend::DestinationIn | PrimitiveBlend::DestinationOut => {
-            Err(d2::Error::UNSUPPORTED.into())
-        }
+        PrimitiveBlend::DestinationIn
+        | PrimitiveBlend::DestinationOut
+        | PrimitiveBlend::SubpixelRed
+        | PrimitiveBlend::SubpixelGreen
+        | PrimitiveBlend::SubpixelBlue => Err(d2::Error::UNSUPPORTED.into()),
     }
 }
 pub(super) fn units(code: u32) -> Result<d2::UnitMode> {

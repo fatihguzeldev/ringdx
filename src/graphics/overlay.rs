@@ -41,6 +41,10 @@ pub enum Composite {
     Max,
     DestinationIn,
     DestinationOut,
+    /// Source-over for one component of an opaque subpixel text target.
+    SubpixelRed,
+    SubpixelGreen,
+    SubpixelBlue,
 }
 
 /// A video span's primary image contains luma or a pair of packed pixels.

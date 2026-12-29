@@ -894,3 +894,186 @@ fn bitmap_flush_orders_independent_readers_and_promotes_low_after_eight() {
         assert_eq!(gpu.frames.len(), count + 1);
     }
 }
+
+#[test]
+fn every_bitmap_format_family_checks_its_own_alpha_contract() {
+    use crate::graphics::{CompressedFormat, PackedRgbFormat, TypedFormat, VideoFormat};
+    use AlphaMode::*;
+    use PixelFormat::*;
+    let (_, d, _) = setup();
+    for (format, modes) in [(Argb8888, 3), (Abgr8888, 3), (A8Unorm, 5)]
+        .into_iter()
+        .chain(
+            [
+                Index8,
+                Rgb555,
+                Rgb565,
+                Bgr24,
+                Xrgb8888,
+                Xrgb8888Srgb,
+                Argb8888Srgb,
+                Abgr8888Srgb,
+                R8Unorm,
+                Rg8Unorm,
+                Compressed(CompressedFormat::Bc1Unorm),
+                PackedRgb(PackedRgbFormat::R8G8B8G8Unorm),
+                Typed(TypedFormat::R8Unorm),
+                Video(VideoFormat::Nv12),
+                V8U8,
+                L6V5U5,
+                Z16Lockable,
+                Z32FloatLockable,
+                Z32Lockable,
+                Stencil8Lockable,
+                Z16,
+                Z24S8,
+                Z32Float,
+                Z32FloatS8,
+            ]
+            .into_iter()
+            .map(|format| (format, 0)),
+        )
+    {
+        for (bit, alpha) in [(1, Premultiplied), (2, Ignore), (4, Straight)] {
+            let result = d.create_bitmap([4, 4], format, alpha, [120., 144.], None);
+            if modes & bit == 0 {
+                assert_eq!(
+                    result.err(),
+                    Some(Error::UNSUPPORTED_PIXEL_FORMAT),
+                    "{format:?} {alpha:?}"
+                );
+            } else {
+                let bitmap = result.unwrap();
+                assert_eq!(
+                    (bitmap.pixel_format(), bitmap.alpha_mode(), bitmap.dpi()),
+                    (format, alpha, [120., 144.])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn natural_and_both_gdi_modes_use_independent_positions_on_the_same_analyzer() {
+    use crate::directwrite::{self as dw, MeasuringMode::*};
+    let f = dw::Factories::default()
+        .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)
+        .unwrap();
+    let face = dw::FontFace::from_bytes(
+        include_bytes!("../../tests/support/fonts/probe.ttf").as_slice(),
+        0,
+    )
+    .unwrap();
+    let mut fmt = dw::TextFormat::new(face, 13., "en").unwrap();
+    let transform = [1., 0., 0., 1.];
+    let advance = 503f32 * 13. / 1000.;
+    for (mode, x) in [
+        (Natural, advance),
+        (
+            GdiClassic {
+                pixels_per_dip: 1.,
+                transform,
+            },
+            7.,
+        ),
+        (
+            GdiNatural {
+                pixels_per_dip: 1.,
+                transform,
+            },
+            (advance * 64.).round() / 64.,
+        ),
+        (Natural, advance),
+    ] {
+        fmt.measuring_mode = mode;
+        let layout = f.text_layout(&[65, 65], &fmt, 32., 24.).unwrap();
+        assert!((layout.hit_test_position(1, false).unwrap().0[0] - x).abs() < 0.0001);
+    }
+}
+
+#[test]
+fn component_text_requires_an_opaque_axis_aligned_source_over_target() {
+    use crate::directwrite::{FontFace, Glyph, GlyphRun, RenderingParams};
+    use PrimitiveBlend::*;
+    let (mut gpu, d, mut alpha) = setup();
+    let bitmap = d
+        .create_bitmap(
+            [32, 32],
+            PixelFormat::Argb8888,
+            AlphaMode::Ignore,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    let mut opaque = d.create_render_target(&bitmap).unwrap();
+    let run = GlyphRun {
+        face: FontFace::from_bytes(
+            include_bytes!("../../tests/support/fonts/probe.ttf").as_slice(),
+            0,
+        )
+        .unwrap(),
+        em_size: 13.,
+        bidi_level: 0,
+        sideways: false,
+        glyphs: vec![
+            Glyph {
+                id: 2,
+                advance: 7.,
+                ..Default::default()
+            };
+            2
+        ],
+    };
+    let brush = d.create_solid_color_brush([1.; 4]);
+    let mut draw = |t: &mut RenderTarget, transform, geometry, expected: &[PrimitiveBlend]| {
+        t.begin_draw();
+        t.set_transform(transform);
+        t.set_text_antialias_mode(TextAntialias::ClearType);
+        t.set_text_rendering_params(Some(RenderingParams {
+            pixel_geometry: geometry,
+            ..Default::default()
+        }));
+        t.draw_glyph_run([4.25, 18.], &run, &brush);
+        t.end_draw(&mut gpu).unwrap();
+        let frame = gpu.frames.last().unwrap();
+        assert_eq!(
+            frame.spans.iter().map(|s| s.composite).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(frame.spans.iter().all(|s| s.instances.len() == 2));
+    };
+    draw(&mut alpha, Matrix::IDENTITY, 1, &[SourceOver]);
+    draw(
+        &mut opaque,
+        Matrix::IDENTITY,
+        1,
+        &[SubpixelRed, SubpixelGreen, SubpixelBlue],
+    );
+    draw(
+        &mut opaque,
+        Matrix::IDENTITY,
+        2,
+        &[SubpixelBlue, SubpixelGreen, SubpixelRed],
+    );
+    assert_eq!(opaque.glyph_cache_misses(), 1);
+    draw(&mut opaque, Matrix::IDENTITY, 0, &[SourceOver]);
+    assert_eq!(opaque.glyph_cache_misses(), 2);
+    draw(&mut opaque, Matrix::rotate(5., [12.; 2]), 1, &[SourceOver]);
+    for mode in [Min, Add] {
+        opaque.begin_draw();
+        opaque.set_primitive_blend(mode);
+        opaque.set_text_antialias_mode(TextAntialias::ClearType);
+        opaque.draw_glyph_run([1., 16.], &run, &brush);
+        assert_eq!(
+            opaque.end_draw(&mut gpu).unwrap_err().error,
+            Error::WRONG_STATE
+        );
+        opaque.begin_draw();
+        opaque.set_text_antialias_mode(TextAntialias::Default);
+        opaque.draw_glyph_run([1., 16.], &run, &brush);
+        opaque.end_draw(&mut gpu).unwrap();
+        let spans = &gpu.frames.last().unwrap().spans;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].composite, mode);
+    }
+}

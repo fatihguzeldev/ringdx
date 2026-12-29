@@ -230,6 +230,60 @@ fn internal_chain_bindings_allow_reset_after_all_guest_chain_and_back_buffer_ref
 }
 
 #[test]
+fn create_query_occlusion_rejects_probe_and_creation_without_publishing() {
+    use crate::graphics::{Clear, Draw, RenderError, Renderer};
+    // WebGPU's boolean visibility guarantee is insufficient for a count.
+    struct Predicates;
+    impl Renderer for Predicates {
+        fn supports_occlusion_predicates(&self) -> bool {
+            true
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    assert_eq!(QueryType::Occlusion as u32, 9);
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for version in [Version::D3d9, Version::D3d9Ex] {
+            let mut objects = Objects::new(6);
+            let (factory, device) = create(&mut objects, version, width);
+            let entries = objects.entries.len();
+            let refs = objects.entry(device).unwrap().count;
+            let mut output = factory;
+            for probe in [true, false] {
+                let result = objects.create_query_into(
+                    device,
+                    &Predicates,
+                    QueryType::Occlusion,
+                    (!probe).then_some(&mut output),
+                );
+                assert_eq!(result, Err(Error::NOT_AVAILABLE));
+                assert_eq!(result.unwrap_err().0, 0x8876_086a);
+                assert_eq!(output, factory);
+                assert_eq!(objects.entries.len(), entries);
+                assert_eq!(objects.entry(device).unwrap().count, refs);
+            }
+            // A supported null probe also has no allocation or refcount effect.
+            objects
+                .create_query_into(device, &Predicates, QueryType::Event, None)
+                .unwrap();
+            assert_eq!(objects.entries.len(), entries);
+            assert_eq!(objects.entry(device).unwrap().count, refs);
+            objects
+                .create_query_into(device, &Predicates, QueryType::Event, Some(&mut output))
+                .unwrap();
+            assert_eq!(objects.query_type(output), Ok(QueryType::Event));
+            assert_eq!(objects.release(output), Ok(0));
+            assert_eq!(objects.release(device), Ok(0));
+            assert_eq!(objects.release(factory), Ok(0));
+        }
+    }
+}
+
+#[test]
 fn pending_query_flushes_only_when_requested_and_preserves_result_until_ready() {
     use crate::graphics::{BlitCompletion, Clear, Draw, RenderError, Renderer};
     #[derive(Default)]

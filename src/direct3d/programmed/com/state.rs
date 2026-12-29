@@ -76,6 +76,28 @@ impl Objects {
             _ => Err(Error::INVALID_CALL),
         }
     }
+    /// IDirect3DDevice9::CreateQuery accepts a null output for a support
+    /// probe. Only successful creations publish a logical COM reference.
+    pub fn create_query_into(
+        &mut self,
+        device: ObjectId,
+        r: &impl Renderer,
+        kind: QueryType,
+        output: Option<&mut ObjectId>,
+    ) -> Result<()> {
+        if let Some(out) = output {
+            *out = self.create_query(device, r, kind)?;
+            return Ok(());
+        }
+        let d = self.device(device)?;
+        d.live()?;
+        if d.query_supported(r, kind) {
+            Ok(())
+        } else {
+            Err(Error::NOT_AVAILABLE)
+        }
+    }
+
     pub fn create_query(
         &mut self,
         device: ObjectId,

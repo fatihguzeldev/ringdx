@@ -4,7 +4,9 @@ use super::*;
 fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extents() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut h = Guest::new(width);
-        let mut process = Process::new(factory());
+        let factory = factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let mut process = Process::new(factory);
         let out = h.base + 64;
         process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
         let dev = memory::pointer(&h, out).unwrap();
@@ -79,7 +81,27 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
             assert_eq!(call!(fence, 8, &[]), Ok(3));
             assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
         }
+        let pid = process.process_id();
+        let usage = || {
+            adapter
+                .query_video_memory_info(pid, 0, 0)
+                .unwrap()
+                .current_usage
+        };
+        assert_eq!(usage(), 0);
+        adapter.set_memory_budget(131071).unwrap();
+        assert_eq!(
+            call!(extended, 50, &[1, 1, list, fence, target]),
+            Err(Error::OUT_OF_MEMORY)
+        );
+        assert_eq!(call!(fence, 8, &[]), Ok(3));
+        assert_eq!(usage(), 0);
+        assert_eq!(call!(first, 11, &[]), Ok(address));
+        adapter.set_memory_budget(131072).unwrap();
         assert_eq!(call!(extended, 50, &[1, 1, list, fence, target]), Ok(0));
+        assert_eq!(usage(), 131072);
+        assert_eq!(call!(first, 11, &[]), Ok(address));
+        adapter.set_memory_budget(16 << 20).unwrap();
         assert_eq!(call!(fence, 8, &[]), Ok(target));
         assert_eq!(call!(owner, 2, &[]), Ok(0));
         assert_eq!(

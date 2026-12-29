@@ -821,6 +821,8 @@ fn expect_video_sample(observed: [f32; 4], expected: [f32; 4]) -> Result<(), JsV
     Ok(())
 }
 
+const VIDEO_WINDOW: u64 = 1731;
+
 #[wasm_bindgen]
 impl Probe {
     // All frames share the same renderer, wrapper, explicit queue and DXGI
@@ -834,19 +836,17 @@ impl Probe {
         timestamps: Vec<u32>,
         capture: &js_sys::Function,
     ) -> Result<(), JsValue> {
-        let window = 1731;
         let extent = [canvas.width(), canvas.height()];
         let r = &mut self.renderer;
         r.register_present_window_with_range(
-            window,
+            VIDEO_WINDOW,
             canvas,
             ringdx::webgpu::CanvasRange::ExtendedSrgb,
         )
         .map_err(js)?;
-        let result =
-            run_video_batch(r, window, extent, data, pitch, flags, &timestamps, capture).await;
-        let unregister = r.unregister_present_window(window).map_err(js);
-        if r.canvas_range(Some(window)).is_some() {
+        let result = run_video_batch(r, extent, data, pitch, flags, &timestamps, capture).await;
+        let unregister = r.unregister_present_window(VIDEO_WINDOW).map_err(js);
+        if r.canvas_range(Some(VIDEO_WINDOW)).is_some() {
             return Err(js("video canvas survived reset"));
         }
         result.and(unregister)
@@ -855,7 +855,6 @@ impl Probe {
 
 async fn run_video_batch(
     r: &mut Renderer,
-    window: u64,
     [width, height]: [u32; 2],
     mut data: Vec<u8>,
     pitch: u32,
@@ -904,7 +903,7 @@ async fn run_video_batch(
                 buffer_count: 2,
                 effect: dxgi::SwapEffect::FlipSequential,
                 output: dxgi::Output::Window {
-                    handle: window,
+                    handle: VIDEO_WINDOW,
                     extent: [width, height],
                 },
             },
@@ -1076,7 +1075,7 @@ async fn run_video_batch(
             return Err(js("test or rejected video present advanced history"));
         }
         chain.present1(r, 1, 0, params).await.map_err(js)?;
-        wait_for_flip_canvas(r, window).await?;
+        wait_for_flip_canvas(r, VIDEO_WINDOW).await?;
         let after = r.statistics();
         if after.readbacks != before.readbacks
             || after.texture_uploads - before.texture_uploads != 2
@@ -1089,7 +1088,7 @@ async fn run_video_batch(
             )));
         }
         let range = r
-            .canvas_range(Some(window))
+            .canvas_range(Some(VIDEO_WINDOW))
             .ok_or_else(|| js("no selected video canvas range"))?;
         capture.call4(
             &JsValue::UNDEFINED,

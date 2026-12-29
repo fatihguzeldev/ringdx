@@ -1358,14 +1358,21 @@ fn indirect_views_capture_live_allocations_once_and_clear_only_written_state() {
     let id = vertices.memory().id();
     drop(vertices);
     group.execute(&mut gpu).unwrap();
-    // 36 header words, one five-word address row, 48 vertex bytes,
-    // then the 16-byte VBV before the first draw.
-    assert_eq!(
-        gpu.counted,
-        [(false, 65537, 16, 32, 36 * 4 + 5 * 4 + 48 + 16)]
-    );
+    // After the preceding group the argument buffer has decayed to COMMON.
+    // Both live buffers are eligible views. Reuse the argument allocation
+    // for the records, starting just after the four-byte count.
+    let directory = (36 + 2 * 5) * 4;
+    let records = directory + 48;
+    assert_eq!(gpu.counted, [(false, 65537, 16, 32, records + 4)]);
     assert_eq!(gpu.copies.len(), 3);
-    assert_eq!(gpu.copies[0].0, id);
+    let packed = gpu.copies[0].2;
+    assert_eq!(gpu.copies[0], (id, 0, packed, directory, 48));
+    assert_eq!(
+        gpu.copies[1],
+        (args.memory().id(), 0, packed, records, args.size())
+    );
+    assert_eq!(gpu.copies[2].3, 0);
+    assert_eq!(gpu.copies[2].4, directory);
     assert!(args.memory().cpu_contents().is_none());
 }
 

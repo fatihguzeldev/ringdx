@@ -109,9 +109,10 @@ async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12
             }],
         )?
         .create_table()?;
-    table.pixel().write_uav(1, Some((&storage, 0..4)))?;
-    table.pixel().write_uav(2, Some((&structured, 0..4)))?;
-    table.pixel().write_texture_uav(3, Some(&texture))?;
+    // This linked table addresses the compact slots for guest u1, u2, u3.
+    table.pixel().write_uav(0, Some((&storage, 0..4)))?;
+    table.pixel().write_uav(1, Some((&structured, 0..4)))?;
+    table.pixel().write_texture_uav(2, Some(&texture))?;
     list.transition_buffer(
         &storage,
         S::COPY_SOURCE,

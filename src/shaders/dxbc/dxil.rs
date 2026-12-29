@@ -364,9 +364,8 @@ mod tests {
         let pixel = Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
         // The linker compacts guest u1..u3 into the first three backend slots.
         assert_eq!(pixel.rasterizer_ordered_uavs(), 0b111);
-        let mut locations =
+        let locations =
             [0, 1, 2].map(|slot| bindings.location(crate::shaders::dxbc::BindingFile::Uav, slot));
-        locations.sort_unstable();
         assert_eq!(locations, [(1, 0), (2, 0), (3, 0)]);
         let (tokens, _) = registers(fixture!("coherent.cs")).unwrap();
         let compute = ComputeShader::parse(&tokens).unwrap();

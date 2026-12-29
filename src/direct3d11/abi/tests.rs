@@ -545,6 +545,35 @@ impl Host for Guest {
             .ok_or(Error::INVALID_ARGUMENT)
     }
 
+    fn dxgi_retain_core_window(
+        &mut self,
+        reference: u64,
+    ) -> Result<Box<dyn dxgi::CoreWindowLease>> {
+        if reference != self.base + 400 {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(Box::new(dxgi_surfaces::WindowLease(
+            self.dxgi13.target.clone(),
+        )))
+    }
+    fn dxgi_publish_core_window(&mut self, window: u64, iid: [u8; 16], output: u64) -> Result<()> {
+        if window != 91 || iid != Interface::Unknown.iid() {
+            return Err(NO_INTERFACE);
+        }
+        let address = (self.base + 400).to_le_bytes();
+        memory::bytes(self, output, &address[..memory::pointer_bytes(self)])?;
+        self.dxgi13.published += 1;
+        Ok(())
+    }
+    fn dxgi_composition_surface(&mut self, handle: u64) -> Result<Box<dyn dxgi::CoreWindowLease>> {
+        if handle != 550 {
+            return Err(Error(0x8007_0006));
+        }
+        Ok(Box::new(dxgi_surfaces::WindowLease(
+            self.dxgi13.target.clone(),
+        )))
+    }
+
     fn dxgi_debug_available(&self) -> bool {
         self.dxgi13.debug
     }

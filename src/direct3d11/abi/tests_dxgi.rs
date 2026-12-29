@@ -338,6 +338,55 @@ impl dxgi::CaptureSource for Rc<TestDesktop> {
 }
 
 #[test]
+fn duplicate_output1_falls_back_to_desktop_and_shares_legacy_claim() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut r) = (Guest::new(width), Backend);
+        let f = factory();
+        let mut p = Process::new(f.clone());
+        let dst = h.base + 24;
+        let a = f.enum_adapter(0).unwrap();
+        let mut publish = |object, interface| {
+            p.output(&mut h, dst, object, interface).unwrap();
+            address(&h, 24)
+        };
+        let output = publish(Object::Monitor(a.monitor(19)), Interface::DxgiOutput5);
+        let d = publish(Object::Device(Device::new(a, &r)), Interface::Device);
+        let foreign = publish(
+            Object::Device(Device::new(factory().enum_adapter(0).unwrap(), &r)),
+            Interface::Device,
+        );
+        let list = store_words(&mut h, 64, [10, 28, 87]);
+        let desc = h.base + 96;
+        for (device, err) in [(foreign, Error::INVALID_ARGUMENT), (d, Error::UNSUPPORTED)] {
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, output, 26, &[device, 0, 3, list, dst])),
+                Err(err)
+            );
+        }
+        h.desktop = Some(Rc::new(TestDesktop::default()));
+        for count in [2, 3] {
+            let args = [d, 0, count, list, dst];
+            ready(p.invoke(&mut h, &mut r, output, 26, &args)).unwrap();
+            let dup = address(&h, 24);
+            ready(p.invoke(&mut h, &mut r, dup, 7, &[desc])).unwrap();
+            assert_eq!(memory::at_u32(&h.memory, 112), 87);
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, output, 22, &[d, dst])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(ready(p.invoke(&mut h, &mut r, dup, 2, &[])), Ok(0));
+            ready(p.invoke(&mut h, &mut r, output, 22, &[d, dst])).unwrap();
+            let legacy = address(&h, 24);
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, output, 26, &args)),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(ready(p.invoke(&mut h, &mut r, legacy, 2, &[])), Ok(0));
+        }
+    }
+}
+
+#[test]
 fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let (mut host, mut backend) = (Guest::new(width), Backend);
@@ -1489,6 +1538,110 @@ fn adapter_preference_and_luid_share_guest_budget_and_identity() {
             ready(process.invoke(&mut host, &mut renderer, factory, 28, &[0, bytes, 1])),
             Err(Error::INVALID_ARGUMENT)
         );
+    }
+}
+
+pub(super) struct WindowLease(pub Rc<()>);
+impl dxgi::CoreWindowLease for WindowLease {
+    fn window(&self) -> u64 {
+        assert!(Rc::strong_count(&self.0) > 1);
+        91
+    }
+}
+
+#[test]
+fn factory8_checks_target_ownership_before_publishing_chains() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut r) = (Guest::new(width), WindowBackend::default());
+        let f = factory();
+        let other = factory().enum_adapter(0).unwrap().monitor(13);
+        let mut p = Process::new(f.clone());
+        let d = Device::new(f.enum_adapter(0).unwrap(), &r);
+        let dst = h.base + 24;
+        let mut publish = |object, interface| {
+            p.output(&mut h, dst, object, interface).unwrap();
+            address(&h, 24)
+        };
+        let device = publish(Object::Device(d), Interface::Device);
+        let fac = publish(Object::Factory(f.clone()), Interface::DxgiFactory8);
+        let media = publish(Object::Factory(f), Interface::DxgiFactoryMedia2);
+        let foreign = publish(Object::Monitor(other), Interface::DxgiOutput);
+        let window = h.base + 400;
+        let iid = h.store(152, &Interface::Unknown.iid());
+        let desc = store_words(&mut h, 64, [1, 1, 28, 0, 1, 0, 0x20, 2, 0, 3, 3, 0, 0]);
+        let params = h.store(192, &[0; 32]);
+        for bad in [0, 551, 999] {
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, media, 5, &[device, bad, desc, 0, dst])),
+                Err(if bad == 0 {
+                    Error::INVALID_CALL
+                } else {
+                    Error(0x8007_0006)
+                })
+            );
+        }
+        for (obj, slot, args) in [
+            (fac, 32, &[device, 92, desc, 0, 0, dst][..]),
+            (fac, 33, &[device, window, desc, 0, dst][..]),
+            (fac, 34, &[device, desc, 0, dst][..]),
+            (media, 5, &[device, 550, desc, 0, dst][..]),
+        ] {
+            let mut restricted = args.to_vec();
+            restricted[args.len() - 2] = foreign;
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, obj, slot, &restricted)),
+                Err(Error::INVALID_CALL)
+            );
+            for (at, value, err) in [
+                (112, 1, Error::UNSUPPORTED),
+                (112, 100, Error::INVALID_ARGUMENT),
+                (108, 0x800, Error::UNSUPPORTED),
+            ] {
+                h.store(at, &u32::to_le_bytes(value));
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut r, obj, slot, args)),
+                    Err(err),
+                    "slot {slot}, {value}"
+                );
+                assert_eq!(Rc::strong_count(&h.dxgi13.target), 1);
+                h.store(at, &[0; 4]);
+            }
+            ready(p.invoke(&mut h, &mut r, obj, slot, args)).unwrap();
+            let chain = address(&h, 24);
+            assert_eq!(
+                Rc::strong_count(&h.dxgi13.target),
+                if matches!(slot, 5 | 33) { 2 } else { 1 }
+            );
+            let hwnd = ready(p.invoke(&mut h, &mut r, chain, 20, &[dst]));
+            if slot == 32 {
+                assert_eq!(hwnd, Ok(0));
+                assert_eq!(address(&h, 24), 92);
+            } else {
+                assert_eq!(hwnd, Err(Error::INVALID_CALL));
+            }
+            for _ in 0..2 {
+                let core = ready(p.invoke(&mut h, &mut r, chain, 21, &[iid, dst]));
+                if slot == 33 {
+                    assert_eq!(core, Ok(0));
+                    assert_eq!(address(&h, 24), window);
+                } else {
+                    assert_eq!(core, Err(NO_INTERFACE));
+                }
+            }
+            assert_eq!(ready(p.invoke(&mut h, &mut r, chain, 42, &[])), Ok(0));
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, chain, 8, &[0, 0x200])),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut r, chain, 22, &[0, 0x200, params])),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!((r.media_refresh, r.presented_rotation), (0, None));
+            assert_eq!(ready(p.invoke(&mut h, &mut r, chain, 2, &[])), Ok(0));
+            assert_eq!(Rc::strong_count(&h.dxgi13.target), 1);
+        }
+        assert_eq!(h.dxgi13.published, 2);
     }
 }
 

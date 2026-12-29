@@ -8,6 +8,8 @@ use std::cell::Cell;
 #[derive(Default)]
 pub(super) struct Broker {
     pub(super) debug: bool,
+    pub(super) target: Rc<()>,
+    pub(super) published: usize,
     pub(super) debug_factory: Option<dxgi::Factory>,
     pub(super) event: Option<dxgi::FrameLatencyEvent>,
 }

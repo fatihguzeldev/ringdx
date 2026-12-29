@@ -1208,6 +1208,44 @@ async fn verify_dxbc_texture(
         }
         map.unmap().map_err(js)?;
     }
+    // Sample one texture on either side of UpdateSubresource. Reuse the
+    // caller's bytes before submitting either the immediate or recorded draws.
+    macro_rules! draw_halves {
+        ($ctx:ident $(, $gpu:ident)?) => {{
+            use ringdx::graphics::{modern::Viewport, programmable::Assembly};
+            $ctx.clear_state().map_err(js)?;
+            $ctx.set_render_target(Some(target)).map_err(js)?;
+            $ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+            $ctx.set_cull_mode(Cull::None).map_err(js)?;
+            $ctx.set_viewport(Some(Viewport {
+                x: 0., y: 0., width: width as f32, height: height as f32, near: 0., far: 1.,
+            })).map_err(js)?;
+            $ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            $ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            $ctx.set_input_layout(Some(&layout)).map_err(js)?;
+            $ctx.set_vertex_buffer(0, Some(&geometry), 36, 0).map_err(js)?;
+            $ctx.set_constant_buffer(ShaderStage::Vertex, 0, Some(&transforms)).map_err(js)?;
+            $ctx.set_shader_resource(ShaderStage::Pixel, 0, Some(&both_levels)).map_err(js)?;
+            $ctx.set_sampler(ShaderStage::Pixel, 0, Some(&sampler)).map_err(js)?;
+            $ctx.clear_render_target_view($($gpu,)? target, [0., 0., 0., 1.]).map_err(js)?;
+            $ctx.update_texture_2d($($gpu,)? &texture, 0, None, data(&red, 8)).map_err(js)?;
+            $ctx.draw($($gpu,)? 3, 0).map_err(js)?;
+            let mut upload = [0, 0, 255, 255].repeat(4);
+            $ctx.update_texture_2d($($gpu,)? &texture, 0, None, TextureData { bytes: &upload, row_pitch: 8 }).map_err(js)?;
+            upload.fill(0x5a);
+            $ctx.draw($($gpu,)? 3, 3).map_err(js)?;
+        }};
+    }
+    draw_halves!(context, renderer);
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    capture.call0(&JsValue::NULL)?;
+    let mut recording = device.create_deferred_context().map_err(js)?;
+    draw_halves!(recording);
+    let commands = recording.finish_command_list().map_err(js)?;
+    context.execute_command_list(renderer, &commands).map_err(js)?;
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    capture.call0(&JsValue::NULL)?;
+
     let event = device.create_event_query().map_err(js)?;
     context.end_event(renderer, &event).map_err(js)?;
     renderer.wait().await.map_err(js)?;

@@ -321,6 +321,8 @@ async function verifyModernD3d11(probe) {
     [[255, 255, 0, 255], background],
     [background, [0, 255, 255, 255]],
     [[55, 128, 0, 255], [0, 0, 128, 255]],
+    [[255, 0, 0, 255], [0, 0, 255, 255]],
+    [[255, 0, 0, 255], [0, 0, 255, 255]],
   ];
   let checks = 0;
   try {
@@ -334,7 +336,7 @@ async function verifyModernD3d11(probe) {
       for (const [x, y, expected] of [
         [1, 6, left],
         [10, 6, right],
-        [5, 0, background],
+        [5, 0, checks >= 10 ? [0, 0, 0, 255] : background],
       ]) {
         const got = context.getImageData(x, y, 1, 1).data;
         if (expected.some((channel, index) => channel !== got[index]))

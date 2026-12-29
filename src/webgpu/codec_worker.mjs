@@ -29,18 +29,21 @@ function packet(chunk) {
 
 async function planes(frame, { width, height }) {
   const { format, timestamp, visibleRect: rect, colorSpace } = frame;
-  if ((format !== "I420" && format !== "NV12") ||
-      rect.width !== width || rect.height !== height ||
-      ![null, "bt709", "bt470bg", "smpte170m"].includes(colorSpace.matrix)) {
-    throw new DOMException("No exact 8-bit 4:2:0 plane import", "NotSupportedError");
+  // Firefox can expose the decoded surface as opaque BGRX. Keep those
+  // native RGB bytes and their pitch, without synthesizing a YUV image.
+  const packed = format === "BGRX";
+  if (rect.width !== width || rect.height !== height ||
+      (!packed && ((format !== "I420" && format !== "NV12") ||
+       ![null, "bt709", "bt470bg", "smpte170m"].includes(colorSpace.matrix)))) {
+    throw new DOMException(`No exact plane import (${format}, ${rect.width}x${rect.height}, ${colorSpace.matrix})`, "NotSupportedError");
   }
-  const pitch = Math.ceil(width / 64) * 64;
+  const pitch = Math.ceil(width * (packed ? 4 : 1) / 64) * 64;
   const yBytes = pitch * height;
   const layout = [{ offset: 0, stride: pitch }];
   if (format === "NV12") layout.push({ offset: yBytes, stride: pitch });
-  else layout.push({ offset: yBytes, stride: pitch / 2 },
-                   { offset: yBytes + yBytes / 4, stride: pitch / 2 });
-  const size = yBytes + yBytes / 2;
+  if (format === "I420") layout.push({ offset: yBytes, stride: pitch / 2 },
+                                      { offset: yBytes + yBytes / 4, stride: pitch / 2 });
+  const size = packed ? yBytes : yBytes + yBytes / 2;
   if (staging.length < size) staging = new Uint8Array(size);
   // Padding must not contain bytes belonging to a previous frame.
   staging.fill(0, 0, size);
@@ -48,9 +51,15 @@ async function planes(frame, { width, height }) {
   if (copied.length !== layout.length ||
       copied.some(({ offset, stride }, i) => offset !== layout[i].offset || stride !== layout[i].stride))
     invalid("The decoder changed the requested plane layout");
+  if (packed) {
+    for (let y = 0; y < height; y++) {
+      const row = y * pitch;
+      for (let x = 3; x < width * 4; x += 4) staging[row + x] = 255;
+    }
+  }
   return {
     format, width, height, timestamp, layout, data: staging.slice(0, size),
-    bt709: colorSpace.matrix === "bt709", fullRange: colorSpace.fullRange === true,
+    bt709: !packed && colorSpace.matrix === "bt709", fullRange: packed || colorSpace.fullRange === true,
   };
 }
 

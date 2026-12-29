@@ -1815,7 +1815,8 @@ fn waitable_fullscreen_preserves_scrgb_history_until_resize() {
     let mut nv12 = vec![128; 64 * 48];
     nv12[..64 * 32].fill(235);
     let frame = fullscreen_flip::VideoFrame {
-        nv12,
+        bytes: nv12,
+        format: 103,
         pitch: 64,
         color_space: 8,
     };

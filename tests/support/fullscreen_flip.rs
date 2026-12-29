@@ -24,7 +24,7 @@ impl FullscreenLease for Lease {
 }
 
 struct Guest {
-    memory: [u8; 4096],
+    memory: [u8; 5120],
     refs: Vec<InterfaceRef>,
     window: u64,
     height: u32,
@@ -131,7 +131,8 @@ impl Host for Guest {
 }
 
 pub struct VideoFrame {
-    pub nv12: Vec<u8>,
+    pub bytes: Vec<u8>,
+    pub format: u32,
     pub pitch: u32,
     pub color_space: u32,
 }
@@ -156,7 +157,7 @@ pub async fn run<R: Renderer>(
         height: 1,
         monitor,
         refs: Vec::new(),
-        memory: [0; 4096],
+        memory: [0; 5120],
         event: None,
     };
     let registry = AdapterRegistry::new(vec![AdapterSnapshot::new(
@@ -282,13 +283,13 @@ pub async fn run<R: Renderer>(
         g.words(64, &[0; 4]);
         let wrapped = get!(on12, 3, &[target, 64, 4, 0, 32, 16]);
 
-        // The worker returns the 32x32 VP8 frame with 64-byte pitch.
-        let size = frame.nv12.len();
+        // Use the actual pitch and plane layout exposed by the VP8 decoder.
+        let size = frame.bytes.len();
         g.memory[512..]
             .get_mut(..size)
             .ok_or(Error::INVALID_ARGUMENT)?
-            .copy_from_slice(&frame.nv12);
-        g.words(64, &[32, 32, 1, 1, 103, 1, 0, 0, 8, 0, 0]);
+            .copy_from_slice(&frame.bytes);
+        g.words(64, &[32, 32, 1, 1, frame.format, 1, 0, 0, 8, 0, 0]);
         g.words(112, &[512, frame.pitch, size as u32]);
         let source = get!(d11, 5, &[64, 112, 16]);
         g.iid(Interface::VideoDevice2);

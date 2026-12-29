@@ -853,6 +853,31 @@ impl Probe {
     }
 }
 
+fn decoded_video_format(
+    extent: [u32; 2],
+    pitch: u32,
+    flags: u32,
+    bytes: &mut [u8],
+) -> Result<PixelFormat, JsValue> {
+    use ringdx::graphics::{ChromaLayout, VideoFormat};
+    if flags & 8 != 0 {
+        if flags != 12
+            || pitch / 4 < extent[0]
+            || u64::from(pitch) * u64::from(extent[1]) != bytes.len() as u64
+        {
+            return Err(js("invalid BGRX pitch or color space"));
+        }
+        return Ok(PixelFormat::Argb8888);
+    }
+    let layout = if flags & 1 == 0 {
+        ChromaLayout::I420
+    } else {
+        ChromaLayout::Nv12
+    };
+    layout.convert_to_nv12(extent, pitch, bytes).map_err(js)?;
+    Ok(PixelFormat::Video(VideoFormat::Nv12))
+}
+
 async fn run_video_batch(
     r: &mut Renderer,
     [width, height]: [u32; 2],
@@ -868,7 +893,7 @@ async fn run_video_batch(
             Device, Texture2DDesc, TextureBind, TextureData, TextureResource, TextureUsage,
         },
         dxgi::{self, AdapterDesc, Factory, PresentParameters, PresentScroll},
-        graphics::{ChromaLayout, VideoField, VideoFormat, VideoTransform},
+        graphics::{VideoField, VideoTransform},
         webgpu::CanvasRange,
     };
     if timestamps.is_empty()
@@ -918,11 +943,6 @@ async fn run_video_batch(
         .map_err(js)?;
     let intermediate = wrapped.video_view(true, 0, 0).map_err(js)?;
     let resources = [TextureResource::Texture2D(wrapped)];
-    let layout = if flags & 1 == 0 {
-        ChromaLayout::I420
-    } else {
-        ChromaLayout::Nv12
-    };
     let full = Rect {
         left: 0,
         top: 0,
@@ -931,9 +951,12 @@ async fn run_video_batch(
     };
     for (index, (bytes, &timestamp)) in data.chunks_exact_mut(stride).zip(timestamps).enumerate() {
         let before = r.statistics();
-        layout
-            .convert_to_nv12([width, height], pitch, bytes)
-            .map_err(js)?;
+        let format = decoded_video_format([width, height], pitch, flags, bytes)?;
+        let planes = if format == PixelFormat::Argb8888 {
+            1
+        } else {
+            2
+        };
         let texture = device
             .create_texture_2d(
                 Texture2DDesc {
@@ -941,7 +964,7 @@ async fn run_video_batch(
                     height,
                     mip_levels: 1,
                     usage: TextureUsage::Default,
-                    format: PixelFormat::Video(VideoFormat::Nv12),
+                    format,
                     bind: TextureBind::SHADER_RESOURCE,
                 },
                 Some(&[TextureData {
@@ -1078,12 +1101,12 @@ async fn run_video_batch(
         wait_for_flip_canvas(r, VIDEO_WINDOW).await?;
         let after = r.statistics();
         if after.readbacks != before.readbacks
-            || after.texture_uploads - before.texture_uploads != 2
+            || after.texture_uploads - before.texture_uploads != planes
             || chain.present_count() != index as u32 + 1
             || chain.current_back_buffer_index() == slot
         {
             return Err(js(format!(
-                "video import {index} expected two planes, no readback and one flip, uploads {}",
+                "video import {index} expected {planes} plane uploads, no readback and one flip, uploads {}",
                 after.texture_uploads - before.texture_uploads
             )));
         }

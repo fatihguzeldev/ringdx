@@ -80,22 +80,21 @@ impl Probe {
         pitch: u32,
         flags: u32,
     ) -> Result<Vec<u8>, JsValue> {
-        use ringdx::{graphics::ChromaLayout, webgpu::CanvasRange};
+        use ringdx::webgpu::CanvasRange;
         let frame = if data.is_empty() {
             None
         } else {
-            let layout = if flags & 1 == 0 {
-                ChromaLayout::I420
-            } else {
-                ChromaLayout::Nv12
-            };
-            layout
-                .convert_to_nv12([32, 32], pitch, &mut data)
-                .map_err(js)?;
+            let format = decoded_video_format([32, 32], pitch, flags, &mut data)?;
+            let packed = format == PixelFormat::Argb8888;
             Some(fullscreen_flip::VideoFrame {
-                nv12: data,
+                bytes: data,
                 pitch,
-                color_space: 6 + (flags & 2) + ((flags & 4) >> 2),
+                format: if packed { 87 } else { 103 },
+                color_space: if packed {
+                    0
+                } else {
+                    6 + (flags & 2) + ((flags & 4) >> 2)
+                },
             })
         };
         let window = 1755;

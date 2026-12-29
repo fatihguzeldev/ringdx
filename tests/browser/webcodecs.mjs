@@ -13,11 +13,12 @@ function source({ width, height }, luma, timestamp) {
   });
 }
 
-function gray({ data, layout, width, height, fullRange }) {
+function gray({ data, layout, width, height, fullRange, format }) {
+  const step = format === "BGRX" ? 4 : 1;
   let sum = 0;
   for (let y = 0; y < height; y++) {
     const start = layout[0].offset + y * layout[0].stride;
-    for (let x = 0; x < width; x++) sum += data[start + x];
+    for (let x = 0; x < width; x++) sum += data[start + x * step];
   }
   const code = sum / (width * height);
   return fullRange ? code : (code - 16) * 255 / 219;
@@ -41,6 +42,10 @@ function expectedPixel(decoded, index, x) {
 function decodedPixel(frame, x, y) {
   const { data, layout, format, bt709, fullRange } = frame;
   const [luma, u, v] = layout;
+  if (format === "BGRX") {
+    const i = luma.offset + y * luma.stride + 4 * x;
+    return [data[i + 2], data[i + 1], data[i]];
+  }
   const code = data[luma.offset + y * luma.stride + x];
   const base = u.offset + (y >> 1) * u.stride;
   const planar = format === "I420";
@@ -77,7 +82,7 @@ function checkPixels(frame, decoded, index, encoded) {
   return maxError;
 }
 
-const flags = frame => Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2);
+const flags = frame => Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2) | (Number(frame.format === "BGRX") << 3);
 
 async function presentBatch(probe, canvas, decoded, frames, fallback) {
   const first = decoded[0];

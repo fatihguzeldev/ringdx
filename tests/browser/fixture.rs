@@ -9,6 +9,7 @@ mod browser {
 
     include!("bump_stages.rs");
     include!("checks.rs");
+    include!("retained.rs");
     mod corpus {
         include!("../../benches/support/shader_corpus.rs");
     }

@@ -69,6 +69,7 @@ async function run() {
     const webCodecs = await check("WebCodecs VP8 round trip", () => verifyWebCodecs(candidate));
     if (webCodecs.status === "unavailable") checks.at(-1).status = "unavailable";
     await check("DirectDraw keys, aliases and flips", () => candidate.verify_flips());
+    await check("Retained scenes, picking and flip backings", () => candidate.verify_retained());
     const raw = await check("D3D profile admission and guest identity", () => candidate.verify_browser_profiles());
     const profiles = {};
     for (let i = 0; i < raw.length; i += 5) {

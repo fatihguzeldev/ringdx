@@ -50,6 +50,7 @@ const chrome =
 const profiles = {
   "browser-profiles": ["browser_profiles.mjs", "browser-profiles.json", 0, 1],
   dense: ["dense-resident.mjs", "dense-samples.json", 0, 8],
+  lifecycle: ["lifecycle.mjs", "lifecycle.json", 0, 1],
   paired: ["measure.mjs", "paired-samples.json", 120, 600],
   standard: ["measure.mjs", "samples.json", 120, 600],
   exact: ["exact-pipeline.mjs", "exact-samples.json", 120, 600],

@@ -127,6 +127,8 @@ pub struct Statistics {
     /// Vertex and index bytes reused at their prior stream offsets without a mirror comparison.
     pub geometry_bytes_reused: u64,
     pub static_draws: u64,
+    /// Entries in the image cache, excluding presentation surfaces and typed buffers.
+    pub resident_images: usize,
     pub cached_pipelines: usize,
     pub cached_indexed_bytes: u64,
 }
@@ -436,6 +438,7 @@ impl Renderer {
 
     pub fn statistics(&self) -> Statistics {
         Statistics {
+            resident_images: self.images.len(),
             cached_pipelines: self.pipelines.len()
                 + self.program.cached_pipelines()
                 + self.modern.cached_pipelines()

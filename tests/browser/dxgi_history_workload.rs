@@ -180,3 +180,5 @@ async fn measure_history(
     ]);
     Ok(rows)
 }
+
+include!("dxgi_lifetime.rs");

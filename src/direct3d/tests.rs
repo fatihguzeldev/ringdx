@@ -1,6 +1,6 @@
 mod immediate_contracts;
-mod legacy_views;
 mod info;
+mod legacy_views;
 mod texture_load;
 use super::*;
 use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};

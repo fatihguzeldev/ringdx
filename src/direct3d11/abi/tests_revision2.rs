@@ -235,6 +235,16 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
                 .id()
         };
         let input = [page(0), page(2)];
+        let before = host.interfaces.len();
+        arguments[4] = tiled;
+        assert_eq!(
+            call!(context, 134, &arguments),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!([page(0), page(2)], input);
+        assert_eq!(host.interfaces.len(), before);
+        assert_eq!(renderer.0, 1);
+        assert_eq!(memory::pointer(&host, pool_out).unwrap(), pool);
         let offsets = host.store(240, [2u32, 1].map(u32::to_le_bytes).as_flattened());
         call!(
             context,

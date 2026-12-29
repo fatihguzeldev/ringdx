@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+pub(super) mod fixture;
 mod native;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -36,7 +38,7 @@ pub struct VertexSplit {
 }
 // Native splits can also move the surviving point and change the UV
 // and normal on either side of a seam. Preserve the exact inverse values.
-struct Refinement {
+pub(super) struct Refinement {
     split: VertexSplit,
     fan: Option<Fan>,
 }
@@ -57,7 +59,7 @@ struct Registration {
 }
 struct Pending {
     generation: LoadGeneration,
-    header: ProgressiveHeader,
+    header: Option<ProgressiveHeader>,
     events: Vec<Registration>,
     cancel: Option<Box<dyn FnOnce()>>,
 }
@@ -71,6 +73,8 @@ impl Drop for Pending {
 #[derive(Default)]
 pub struct ProgressiveData {
     pending: Option<Pending>,
+    armed: Vec<Registration>,
+    quality: Option<u32>,
     status: LoadStatus,
     source: Option<Rc<DetailSource>>,
     active: Option<Mesh>,
@@ -185,34 +189,97 @@ impl ProgressiveMesh {
         cancel: impl FnOnce() + 'static,
     ) -> Result<LoadGeneration> {
         header.validate()?;
-        let generation = LoadGeneration(token()?);
-        let old = self.0.value.replace(ProgressiveData {
-            pending: Some(Pending {
-                generation,
-                header,
-                events: vec![],
-                cancel: Some(Box::new(cancel)),
-            }),
-            status: LoadStatus {
-                total_bytes: header.total_bytes,
-                base_bytes: header.base_bytes,
-                flags: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        self.touch();
-        drop(old);
-        self.header(generation)?;
+        let generation = self.begin_stream(cancel)?;
+        self.describe(generation, header)?;
         Ok(generation)
     }
+    pub(super) fn begin_stream(&self, cancel: impl FnOnce() + 'static) -> Result<LoadGeneration> {
+        let generation = LoadGeneration(token()?);
+        let mut d = self.edit();
+        let events = std::mem::take(&mut d.armed);
+        let next = ProgressiveData {
+            pending: Some(Pending {
+                generation,
+                header: None,
+                events,
+                cancel: Some(Box::new(cancel)),
+            }),
+            quality: d.quality,
+            min_render: d.min_render,
+            ..Default::default()
+        };
+        let old = std::mem::replace(&mut *d, next);
+        self.touch();
+        drop(d);
+        drop(old);
+        self.check_generation(generation)?;
+        Ok(generation)
+    }
+    pub(super) fn check_generation(&self, generation: LoadGeneration) -> Result<()> {
+        if self
+            .data()
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.generation == generation)
+        {
+            Ok(())
+        } else {
+            Err(Error::LOAD_ABORTED)
+        }
+    }
+    fn describe(&self, generation: LoadGeneration, header: ProgressiveHeader) -> Result<()> {
+        self.check_generation(generation)?;
+        let mut d = self.edit();
+        d.pending.as_mut().unwrap().header = Some(header);
+        d.status = LoadStatus {
+            total_bytes: header.total_bytes,
+            base_bytes: header.base_bytes,
+            flags: 1,
+            ..Default::default()
+        };
+        self.touch();
+        Ok(())
+    }
     fn header(&self, generation: LoadGeneration) -> Result<ProgressiveHeader> {
+        self.check_generation(generation)?;
         self.data()
             .pending
             .as_ref()
-            .filter(|p| p.generation == generation)
-            .map(|p| p.header)
-            .ok_or(Error::LOAD_ABORTED)
+            .and_then(|p| p.header)
+            .ok_or(Error::NOT_DONE_YET)
+    }
+    pub(super) fn fail_load(&self, generation: LoadGeneration, error: Error) {
+        if self.check_generation(generation).is_err() {
+            return;
+        }
+        let mut state = self.edit();
+        let pending = state.pending.take();
+        state.status.error = Some(error);
+        state.status.flags |= 2;
+        self.touch();
+        drop(state);
+        drop(pending);
+    }
+    pub(super) fn subscribe(
+        &self,
+        event: EventHandle,
+        flags: u32,
+        signal: Rc<dyn Fn(EventHandle)>,
+    ) -> Result<()> {
+        if flags == 0 || flags & !3 != 0 || event.0 == 0 {
+            return Err(Error::BAD_VALUE);
+        }
+        let generation = self.data().pending.as_ref().map(|p| p.generation);
+        if let Some(generation) = generation {
+            self.register_events(generation, event, flags, 0, move |e| signal(e))
+        } else {
+            self.edit().armed.push(Registration {
+                event,
+                flags,
+                signal,
+            });
+            Ok(())
+        }
     }
     pub fn register_events(
         &self,
@@ -222,7 +289,7 @@ impl ProgressiveMesh {
         reserved: u32,
         signal: impl Fn(EventHandle) + 'static,
     ) -> Result<()> {
-        self.header(generation)?;
+        self.check_generation(generation)?;
         if reserved != 0 || flags == 0 || flags & !3 != 0 || event.0 == 0 {
             return Err(Error::BAD_VALUE);
         }
@@ -306,6 +373,7 @@ impl ProgressiveMesh {
             return Err(Error::BAD_PM_DATA);
         }
         let m = base.create_mesh()?;
+        m.edit().quality = self.data().quality;
         m.take_changes();
         let mut d = self.edit();
         d.status.flags |= 4 | 16;
@@ -327,9 +395,9 @@ impl ProgressiveMesh {
                 .collect(),
         )
     }
-    fn finish(&self, generation: LoadGeneration, splits: Vec<Refinement>) -> Result<()> {
+    pub(super) fn finish(&self, generation: LoadGeneration, splits: Vec<Refinement>) -> Result<()> {
         let h = self.header(generation)?;
-        let base = self.active_mesh()?;
+        let base = self.data().active.clone().ok_or(Error::NOT_DONE_YET)?;
         if self.data().source.is_some() || splits.len() != h.vertices as usize - base.vertex_count()
         {
             return Err(Error::BAD_PM_DATA);
@@ -409,6 +477,8 @@ impl ProgressiveMesh {
             Class::ProgressiveMesh,
             ProgressiveData {
                 pending: None,
+                armed: vec![],
+                quality: self.data().quality,
                 status: self.load_status(),
                 source: Some(source),
                 active: Some(self.create_mesh()?),
@@ -442,6 +512,21 @@ impl ProgressiveMesh {
         } else {
             self.data().detail as f32 / s.splits.len() as f32
         })
+    }
+    pub fn quality(&self) -> u32 {
+        self.data().quality.unwrap_or(0x89)
+    }
+    pub fn set_quality(&self, value: u32) -> Result<()> {
+        if value & 7 > 2 || (value >> 3) & 7 > 1 || value >> 6 > 2 {
+            return Err(Error::BAD_VALUE);
+        }
+        let mut state = self.edit();
+        state.quality = Some(value);
+        if let Some(mesh) = &state.active {
+            mesh.edit().quality = Some(value);
+        }
+        self.touch();
+        Ok(())
     }
     pub fn set_min_render_detail(&self, value: f32) -> Result<()> {
         if !(0. ..=1.).contains(&value) {

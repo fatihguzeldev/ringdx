@@ -235,33 +235,38 @@ impl ProgressiveMesh {
         }
         let data;
         let payload = if bytes.starts_with(b"xof ") {
-            data = xfile::pm_payload(bytes).map_err(pm_error)?;
+            data = xfile::pm_payload(bytes, xfile::Selection::All)?;
             &data[..]
         } else {
             bytes
         };
         let model = decode(payload)?;
         let generation = self.begin_load(model.header, || {})?;
-        let result = started(generation).and_then(|_| self.publish(generation, model, files));
-        if let Err(e) = result
-            && self.header(generation).is_ok()
-        {
-            let mut state = self.edit();
-            let pending = state.pending.take();
-            state.status.error = Some(e);
-            state.status.flags |= 2;
-            self.touch();
-            drop(state);
-            drop(pending);
+        let result = started(generation)
+            .and_then(|_| self.publish(generation, model, files))
+            .and_then(|splits| self.finish(generation, splits));
+        if let Err(e) = result {
+            self.fail_load(generation, e);
         }
         result
+    }
+    pub(in crate::direct3d::retained) fn stream_base(
+        &self,
+        generation: LoadGeneration,
+        payload: &[u8],
+        files: &mut impl xfile::Files,
+    ) -> Result<Vec<Refinement>> {
+        self.check_generation(generation)?;
+        let model = decode(payload)?;
+        self.describe(generation, model.header)?;
+        self.publish(generation, model, files)
     }
     fn publish(
         &self,
         generation: LoadGeneration,
         model: Model<'_>,
         files: &mut impl xfile::Files,
-    ) -> Result<()> {
+    ) -> Result<Vec<Refinement>> {
         self.header(generation)?;
         let factory = self.factory();
         let mut appearances = Vec::new();
@@ -312,6 +317,6 @@ impl ProgressiveMesh {
                 }
             })
             .collect();
-        self.finish(generation, splits)
+        Ok(splits)
     }
 }

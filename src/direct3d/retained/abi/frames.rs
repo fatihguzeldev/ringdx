@@ -167,9 +167,14 @@ impl Process {
                 };
                 return write(h, out, v.map(f32::to_le_bytes).as_flattened());
             }
-            (35, &[source, object, flags, 0, _]) => {
-                load::frame(h, f, source, object, flags as u32)?
-            }
+            (35, &[source, object, flags, callback, context]) => self.load_frame(
+                h,
+                f,
+                source,
+                object,
+                flags as u32,
+                load::Callback::new(callback, context, f.version()),
+            )?,
             (37, &[v]) => f.move_by(float(v))?,
             (38, &[p]) => f.remove_child(&self.get(h, p)?)?,
             (39, &[p]) => f.remove_light(&self.get(h, p)?)?,

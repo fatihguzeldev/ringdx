@@ -10,6 +10,11 @@ pub struct Guest {
     pub surface: Option<ringdx::directdraw::Surface>,
     pub immediate: Option<ImmediateDevice>,
     pub file: Option<Vec<u8>>,
+    pub progressive_jobs:
+        std::collections::VecDeque<ringdx::direct3d::retained::abi::ProgressiveLoad>,
+    pub signals: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+    pub texture_calls: Vec<(u64, u64, String, ringdx::direct3d::retained::Version)>,
+    pub texture_result: Option<u64>,
     width: PointerWidth,
     views: Vec<Option<Interface>>,
     #[cfg(test)]
@@ -31,6 +36,10 @@ impl Guest {
             surface: None,
             immediate: None,
             file: None,
+            progressive_jobs: Default::default(),
+            signals: Default::default(),
+            texture_calls: Vec::new(),
+            texture_result: None,
         }
     }
     fn base(&self) -> u64 {
@@ -73,6 +82,33 @@ impl xfile::Files for Guest {
     }
 }
 impl Host for Guest {
+    fn progressive_event(
+        &mut self,
+        _event: ringdx::direct3d::retained::EventHandle,
+    ) -> Result<std::rc::Rc<dyn Fn(ringdx::direct3d::retained::EventHandle)>> {
+        let signals = self.signals.clone();
+        Ok(std::rc::Rc::new(move |event| {
+            signals.borrow_mut().push(event.0)
+        }))
+    }
+    fn schedule_progressive(
+        &mut self,
+        load: ringdx::direct3d::retained::abi::ProgressiveLoad,
+    ) -> Result<()> {
+        self.progressive_jobs.push_back(load);
+        Ok(())
+    }
+    fn load_texture_callback(
+        &mut self,
+        callback: u64,
+        context: u64,
+        name: &str,
+        version: ringdx::direct3d::retained::Version,
+    ) -> Result<u64> {
+        self.texture_calls
+            .push((callback, context, name.to_owned(), version));
+        self.texture_result.take().ok_or(Error::FILE_NOT_FOUND)
+    }
     fn stream(&mut self, p: u64) -> Result<Box<dyn std::io::Read>> {
         if p != 576 {
             return Err(Error::BAD_FILE);
@@ -82,7 +118,7 @@ impl Host for Guest {
         )))
     }
     fn surface(&self, driver: u64, draw: u64, surface: u64) -> Result<ringdx::directdraw::Surface> {
-        if driver != 0 || draw != 512 || surface != 528 {
+        if driver != 0 || !matches!(draw, 0 | 512) || surface != 528 {
             return Err(Error::BAD_DEVICE);
         }
         self.surface.clone().ok_or(Error::BAD_DEVICE)

@@ -9,6 +9,8 @@ mod drawing;
 mod frames;
 mod load;
 mod picks;
+mod progressive;
+pub use progressive::ProgressiveLoad;
 mod slots;
 pub use slots::Signature;
 
@@ -64,6 +66,25 @@ pub trait Host: xfile::Files {
     }
     fn stream(&mut self, _address: u64) -> Result<Box<dyn std::io::Read>> {
         Err(Error::BAD_FILE)
+    }
+    /// Transfers one live guest texture reference on success.
+    fn load_texture_callback(
+        &mut self,
+        _callback: u64,
+        _context: u64,
+        _name: &str,
+        _version: Version,
+    ) -> Result<u64> {
+        Err(NOT_IMPL)
+    }
+    /// The returned signal owns a stable event registration, even if its
+    /// numeric handle is closed and reused before completion.
+    fn progressive_event(&mut self, _event: EventHandle) -> Result<Rc<dyn Fn(EventHandle)>> {
+        Err(NOT_IMPL)
+    }
+    /// Enqueue a single-use continuation for a later host turn.
+    fn schedule_progressive(&mut self, _load: ProgressiveLoad) -> Result<()> {
+        Err(NOT_IMPL)
     }
     fn pointer_width(&self) -> PointerWidth;
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
@@ -360,6 +381,7 @@ impl Process {
             Class::Animation => self.animation(h, &lease.typed()?, slot, args),
             Class::AnimationSet => self.animation_set(h, &lease.typed()?, slot, args),
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
+            Class::ProgressiveMesh => self.progressive(h, &lease.typed()?, slot, args),
             Class::Device => self.device(h, &lease.typed()?, slot, args),
             Class::Viewport => self.viewport(h, renderer, &lease.typed()?, slot, args),
             _ => Err(NOT_IMPL),
@@ -436,10 +458,19 @@ impl Process {
                 };
                 return self.publish(h, out, lease, Class::Object.iids()[0]);
             }
-            (33, &[source, object, _, 0, flags, 0, _, 0, _, parent]) if parent != 0 => {
+            (33, &[source, object, _, 0, flags, 0, _, callback, context, parent])
+                if parent != 0 =>
+            {
                 let parent: Frame = self.get(h, parent)?;
                 f.owns(&parent)?;
-                load::frame(h, &parent, source, object, flags as u32)?
+                self.load_frame(
+                    h,
+                    &parent,
+                    source,
+                    object,
+                    flags as u32,
+                    load::Callback::new(callback, context, f.version()),
+                )?
             }
             (34, &[delta]) => f.tick(float(delta))?,
             (35, &[out]) => return self.give(h, out, &f.create_progressive_mesh()?),

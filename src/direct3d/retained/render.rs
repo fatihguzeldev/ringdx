@@ -418,7 +418,14 @@ impl Viewport {
                 d.check_texture(&surface)?;
                 state.textures[0] = Some(surface);
             }
-            let lit = g.shadow.is_none() && !scene.lights.is_empty();
+            let quality = g.mesh.data().quality;
+            if let Some(q) = quality {
+                state.render[8] = (q >> 6) + 1;
+                state.render[9] = (q & 7) + 1;
+            }
+            let lit = g.shadow.is_none()
+                && !scene.lights.is_empty()
+                && quality.is_none_or(|q| q & 8 != 0);
             state.render[137] = lit as u32;
             if lit {
                 for (i, (_, l)) in scene.lights.iter().enumerate() {

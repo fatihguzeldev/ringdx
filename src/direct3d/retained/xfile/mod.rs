@@ -38,7 +38,7 @@ pub struct SceneFile {
     pub names: Vec<(String, String)>,
     pub selected: Vec<ObjectId>,
 }
-fn read(stream: &mut dyn Read) -> Result<Vec<u8>> {
+pub(super) fn read(stream: &mut dyn Read) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     stream
         .take((MAX_BYTES + 1) as u64)
@@ -132,13 +132,29 @@ impl Record {
     }
 }
 
-pub(super) fn pm_payload(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut records = decode::parse(bytes)?;
+pub(super) fn pm_payload(bytes: &[u8], selection: Selection<'_>) -> Result<Vec<u8>> {
+    let mut records = decode::parse(bytes).map_err(|e| {
+        if e == Error::BAD_FILE {
+            Error::BAD_PM_DATA
+        } else {
+            e
+        }
+    })?;
     let mut objects = records.iter().filter(|r| r.kind == "ProgressiveMesh");
-    let pm = objects.next().ok_or(Error::BAD_PM_DATA)?;
-    if objects.next().is_some() {
-        return Err(Error::BAD_PM_DATA);
+    let pm = match selection {
+        Selection::Name(name) => objects.find(|r| r.name == name),
+        Selection::Guid(guid) => objects.find(|r| r.guid == Some(guid)),
+        Selection::Position(index) => objects.nth(index),
+        Selection::First => objects.next(),
+        Selection::All => {
+            let first = objects.next().ok_or(Error::BAD_PM_DATA)?;
+            if objects.next().is_some() {
+                return Err(Error::BAD_PM_DATA);
+            }
+            Some(first)
+        }
     }
+    .ok_or(Error::NOT_FOUND)?;
     pm.pm_payload(&records)?;
     let index = pm.children(&records, "InlineData").next().unwrap();
     Ok(records[index].progressive.take().unwrap())

@@ -202,6 +202,7 @@ fn merge(dst: &mut Option<Range<usize>>, range: Range<usize>) {
 #[derive(Default)]
 pub struct MeshData {
     pub(super) positions: Vec<Vec3>,
+    pub(super) quality: Option<u32>,
     pub(super) faces: Vec<Face>,
     incident: Vec<Vec<usize>>,
     bounds: Option<Bounds>,
@@ -585,6 +586,7 @@ impl Mesh {
     pub fn create_mesh(&self) -> Result<Mesh> {
         let mesh = self.factory().create_mesh()?;
         let d = self.data();
+        mesh.edit().quality = d.quality;
         mesh.add_vertices(&d.positions)?;
         for f in &d.faces {
             mesh.add_face(&f.data().corners, f.appearance())?;

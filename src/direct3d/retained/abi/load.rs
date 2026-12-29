@@ -21,49 +21,141 @@ pub(super) fn memory(h: &impl Host, p: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn frame(
-    h: &mut impl Host,
-    f: &Frame,
-    source: u64,
-    object: u64,
-    flags: u32,
-) -> Result<()> {
-    let name;
-    let selection = match flags & 0xf0 {
-        0 if object == 0 => Selection::All,
-        16 => {
-            name = string(h, object)?;
-            Selection::Name(&name)
+pub(super) enum Selector {
+    Name(String),
+    Other(Selection<'static>),
+}
+impl Selector {
+    pub fn read(h: &impl Host, object: u64, flags: u32) -> Result<Self> {
+        if flags & !0x3ff != 0 || flags & 0x300 == 0x300 {
+            return Err(Error::BAD_VALUE);
         }
-        32 => Selection::Position(u32::from_le_bytes(read(h, object)?) as usize),
-        64 => Selection::Guid(read_iid(h, object)?),
-        128 if object == 0 => Selection::First,
-        _ => return Err(Error::BAD_VALUE),
-    };
-    if flags & !0x3ff != 0 || flags & 0x300 == 0x300 {
-        return Err(Error::BAD_VALUE);
+        Ok(Self::Other(match flags & 0xf0 {
+            0 if object == 0 => Selection::All,
+            16 => return Ok(Self::Name(string(h, object)?)),
+            32 => Selection::Position(u32::from_le_bytes(read(h, object)?) as usize),
+            64 => Selection::Guid(read_iid(h, object)?),
+            128 if object == 0 => Selection::First,
+            _ => return Err(Error::BAD_VALUE),
+        }))
     }
-    let (file, bytes, mut stream);
-    let request = match flags & 15 {
-        0 => {
-            file = string(h, source)?;
-            Source::File(&file)
+    pub fn selection(&self) -> Selection<'_> {
+        match self {
+            Self::Name(name) => Selection::Name(name),
+            Self::Other(s) => *s,
         }
-        1 if source != 0 => Source::Resource(source),
-        2 => {
-            bytes = memory(h, source)?;
-            Source::Memory(&bytes)
-        }
-        4 if source != 0 => {
-            stream = h.stream(source)?;
-            Source::Stream(stream.as_mut())
-        }
-        8 => return Err(Error::NO_INTERNET),
-        _ => return Err(Error::BAD_VALUE),
-    };
-    let loaded = f.factory().load(request, selection, flags, h)?;
-    if !loaded.animations.is_empty() && loaded.selected.len() == loaded.animations.len() {
-        return Err(Error::BAD_TYPE);
     }
-    f.adopt_loaded(loaded.root)
+}
+
+pub(super) fn reader(h: &mut impl Host, source: u64, flags: u32) -> Result<Box<dyn std::io::Read>> {
+    match flags & 15 {
+        0 => h.open(Source::File(&string(h, source)?)),
+        1 if source != 0 => h.open(Source::Resource(source)),
+        2 => Ok(Box::new(std::io::Cursor::new(memory(h, source)?))),
+        4 if source != 0 => h.stream(source),
+        8 => Err(Error::NO_INTERNET),
+        _ => Err(Error::BAD_VALUE),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Callback {
+    callback: u64,
+    context: u64,
+    version: Version,
+}
+impl Callback {
+    pub fn new(callback: u64, context: u64, version: Version) -> Self {
+        Self {
+            callback,
+            context,
+            version: if version == Version::V3 {
+                Version::V3
+            } else {
+                Version::V1
+            },
+        }
+    }
+    pub fn files<'a>(
+        &self,
+        process: &'a Process,
+        host: &'a mut impl Host,
+        factory: &'a Factory,
+    ) -> impl xfile::Files + 'a {
+        Files {
+            process,
+            host,
+            factory,
+            callback: *self,
+        }
+    }
+}
+struct Files<'a, H> {
+    process: &'a Process,
+    host: &'a mut H,
+    factory: &'a Factory,
+    callback: Callback,
+}
+impl<H: Host> xfile::Files for Files<'_, H> {
+    fn texture(&mut self, name: &str) -> Result<Pixels> {
+        let Callback {
+            callback,
+            context,
+            version,
+        } = self.callback;
+        if callback == 0 {
+            return self.host.texture(name);
+        }
+        self.process
+            .texture_pixels(self.host, self.factory, callback, context, name, version)
+    }
+}
+
+impl Process {
+    pub(super) fn texture_pixels(
+        &self,
+        h: &mut impl Host,
+        factory: &Factory,
+        callback: u64,
+        context: u64,
+        name: &str,
+        version: Version,
+    ) -> Result<Pixels> {
+        let pointer = h.load_texture_callback(callback, context, name, version)?;
+        let (view, lease) = self.lookup(h, pointer)?;
+        let result = (|| {
+            if view.class != Class::Texture || view.version != version {
+                return Err(Error::BAD_TYPE);
+            }
+            let texture: Texture = lease.typed()?;
+            factory.owns(&texture)?;
+            texture.pixels()
+        })();
+        self.release(h, view.object)?;
+        result
+    }
+
+    pub(super) fn load_frame(
+        &self,
+        h: &mut impl Host,
+        f: &Frame,
+        source: u64,
+        object: u64,
+        flags: u32,
+        callback: Callback,
+    ) -> Result<()> {
+        let selection = Selector::read(h, object, flags)?;
+        let mut stream = reader(h, source, flags)?;
+        let factory = f.factory();
+        let loaded = factory.load(
+            Source::Stream(stream.as_mut()),
+            selection.selection(),
+            (flags & !15) | 4,
+            &mut callback.files(self, h, &factory),
+        )?;
+        if !loaded.animations.is_empty() && loaded.selected.len() == loaded.animations.len() {
+            return Err(Error::BAD_TYPE);
+        }
+        f.adopt_loaded(loaded.root)
+    }
 }

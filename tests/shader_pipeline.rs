@@ -33,6 +33,63 @@ fn sampled_atlas_uploads_validate_for_each_numeric_type() {
 }
 
 #[test]
+fn partial_precision_keeps_the_pixel_shader_arithmetic_path_at_f32() {
+    // At this exponent, 1 + 2^-12 becomes exactly 1 in binary16.
+    // RingDX uses the full-precision option for _pp operations. An early
+    // narrowing at the MOV would turn the final white pixel black.
+    let x = 1. + 1. / 4096.;
+    assert_eq!((x - 1.) * 4096., 1.);
+    assert_eq!(half::f16::from_f32(x).to_f32(), 1.);
+    let layout = VertexLayout::from_fvf(D3d9, 0x104).unwrap();
+    for profile in [0xffff0200, 0xffff0300] {
+        let assemble = |modifier: u32| {
+            let mut code = vec![profile];
+            for (index, value) in [x, 1., 4096.].into_iter().enumerate() {
+                code.extend([0x05000051, 0xa00f0000 | index as u32]);
+                code.extend([value.to_bits(); 4]);
+            }
+            // mov[_pp] r0,c0 / sub r0,r0,c1 / mul r0,r0,c2 / mov oC0,r0
+            code.extend([
+                0x02000001,
+                0x800f0000 | modifier,
+                0xa0e40000,
+                0x03000003,
+                0x800f0000,
+                0x80e40000,
+                0xa0e40001,
+                0x03000005,
+                0x800f0000,
+                0x80e40000,
+                0xa0e40002,
+                0x02000001,
+                0x800f0800,
+                0x80e40000,
+                0xffff,
+            ]);
+            PipelineShader::assemble(None, Some(&module(&code)), &layout).unwrap()
+        };
+        let full = assemble(0);
+        let partial = assemble(0x00200000);
+        validate(&partial);
+        assert_eq!(partial.source(), full.source());
+        assert!(!partial.source().contains("quantizeToF16"));
+    }
+    // _pp is invalid in 1.x pixel shaders and on a vertex MOV.
+    for rejected in [
+        &[0xffff0101, 1, 0x802f0000, 0xa0e40000, 0xffff][..],
+        &[0xfffe0200, 0x02000001, 0xc02f0000, 0xa0e40000, 0xffff],
+    ] {
+        let code: Vec<_> = rejected
+            .iter()
+            .copied()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let error = ShaderModule::parse(D3d9, &code).unwrap_err();
+        assert_eq!(error.reason, "invalid executable destination modifier");
+    }
+}
+
+#[test]
 fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     let layout = VertexLayout::from_fvf(D3d9, 0x0104).unwrap();
     // ps_3_0: dcl_texcoord0 v0; dcl_2d s4; texld r3,v0,s4; mov oC2,r3

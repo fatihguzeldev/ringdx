@@ -1,4 +1,4 @@
-//! Reconstruct branches and loops with one back edge per header.
+//! Reconstruct reducible branches and loops, routing exits and extra back edges by lane.
 //! SSA phi assignments belong to the incoming edge, before the join.
 use super::{Body, Record, Result, ShaderError, Value, Values, invalid};
 use std::collections::BTreeMap;
@@ -249,12 +249,12 @@ impl Graph {
                 _ => None,
             };
             let join = if let Some((header, after)) = back {
-                if header == 0
-                    || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0
-                    || blocks[header].latch.replace(id).is_some()
-                {
+                if header == 0 || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0 {
                     return Err(invalid(body.at));
                 }
+                // Reverse scan: the highest latch bounds the whole loop. Earlier
+                // latches route to this same header and carry their own phi inputs.
+                blocks[header].latch.get_or_insert(id);
                 after
             } else {
                 match blocks[id].exit {
@@ -420,6 +420,13 @@ impl Graph {
         if !early && matches!(self.blocks[latch].exit, Exit::Jump(_)) {
             return Err(invalid(at));
         }
+        // An earlier continue must skip the remaining blocks, even when
+        // its forward successor and the final latch have the same exit.
+        let multiple = self.blocks[header..latch].iter().any(|b| match b.exit {
+            Exit::Jump(target) => target == header,
+            Exit::Branch(_, yes, no) => yes == header || no == header,
+            _ => false,
+        });
         let mut join = header;
         while join <= latch {
             join = self.blocks[join].join;
@@ -431,7 +438,7 @@ impl Graph {
             header,
             latch,
             join,
-            early,
+            early: early || multiple,
         }))
     }
 
@@ -599,5 +606,42 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/dxil/break_wave.cs.dxil"
         )));
+    }
+
+    // Unsigned bitcode fixtures derived from wave_branch_loop and wide_loop.
+    // Split each original latch into two conditional predecessors and duplicate
+    // its incoming phi values. The wave case chooses by the loop parity test.
+    const MULTI_WAVE: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/dxil/wave_branch_loop_latches.cs.dxil"
+    ));
+    const MULTI_WIDE: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/dxil/wide_loop_latches.cs.dxil"
+    ));
+
+    #[test]
+    fn multiple_latches_keep_wide_phi_copies_and_wave_masks() {
+        for bytes in [MULTI_WIDE, MULTI_WAVE] {
+            validate(bytes)
+        }
+    }
+
+    #[test]
+    fn multiple_latches_must_supply_every_header_phi() {
+        use crate::shaders::dxbc::{
+            container::Parts,
+            dxil::{decode, lower},
+        };
+        let parts = Parts::parse(MULTI_WAVE).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        let phi = records
+            .iter_mut()
+            .find(|r| r.block == 12 && r.code == 16)
+            .unwrap();
+        assert_eq!(phi.args.len(), 7);
+        phi.args.truncate(5);
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
     }
 }

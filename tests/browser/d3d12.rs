@@ -259,6 +259,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/branch_loop.cs.dxil"),
     include_bytes!("../support/dxil/wave_branch_loop.cs.dxil"),
+    include_bytes!("../support/dxil/wave_branch_loop_latches.cs.dxil"),
     include_bytes!("../support/dxil/sentinel.cs.dxil"),
     include_bytes!("../support/dxil/nested_exit.cs.dxil"),
     include_bytes!("../support/dxil/nested_wave.cs.dxil"),
@@ -277,6 +278,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wide.cs.dxil"),
     include_bytes!("../support/dxil/wide_div.cs.dxil"),
     include_bytes!("../support/dxil/wide_loop.cs.dxil"),
+    include_bytes!("../support/dxil/wide_loop_latches.cs.dxil"),
     include_bytes!("../support/dxil/wave.cs.dxil"),
     include_bytes!("../support/dxil/predicate.cs.dxil"),
     include_bytes!("../support/dxil/partial.cs.dxil"),
@@ -439,6 +441,9 @@ async fn verify_dxil_control_flow(
         }
         expected.push(sum);
     }
+    // The multi-latch shader has the same lane results with separate
+    // incoming phi edges for odd and even iterations.
+    expected.extend_from_within(expected.len() - 8..);
     for lane in 0..8 {
         let mut value = 0u32;
         for &v in input.iter().cycle().skip(lane).take(8) {
@@ -615,6 +620,7 @@ async fn verify_dxil_control_flow(
         expected.extend([r as u32, (r >> 32) as u32]);
         (a, b) = (b, a.wrapping_add(b.wrapping_mul(u64::from(x))));
     }
+    expected.extend_from_within(expected.len() - 8..);
     for base in [0, 32u32] {
         let wave = std::array::from_fn::<_, 32, _>(|i| input[i % 8] + base + i as u32);
         let sum = wave.iter().sum::<u32>();

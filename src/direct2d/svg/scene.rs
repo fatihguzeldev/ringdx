@@ -339,3 +339,47 @@ fn gradient_strokes_and_smooth_path_segments_use_native_shapes() {
     assert_eq!(gpu.frames[0].quads.len(), 2);
     assert!(gpu.frames[0].spans.iter().all(|s| s.source.is_some()));
 }
+
+#[test]
+fn static_svg_elements_survive_serialization_and_emit_visible_shapes() {
+    for body in [
+        r#"<rect width="6" height="6"/>"#,
+        r#"<circle cx="4" cy="4" r="3"/>"#,
+        r#"<ellipse cx="4" cy="4" rx="2" ry="3"/>"#,
+        r#"<path d="M1 1H7V7Z"/>"#,
+        r#"<line x1="1" y1="1" x2="7" y2="7" stroke="red"/>"#,
+        r#"<polygon points="1,1 7,1 4,6"/>"#,
+        r#"<polyline points="1,1 7,1 4,6" stroke="green"/>"#,
+        r##"<defs><symbol id="s"><path d="M1 1H7V7Z"/></symbol></defs><g><title>t</title><desc>d</desc><use href="#s"/></g>"##,
+        r##"<clipPath id="c"><circle cx="4" cy="4" r="2"/></clipPath><rect width="8" height="8" clip-path="url(#c)"/>"##,
+        r##"<linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="green"/></linearGradient><rect width="8" height="8" fill="url(#g)"/>"##,
+        r##"<radialGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="green"/></radialGradient><rect width="8" height="8" fill="url(#g)"/>"##,
+    ] {
+        let (mut gpu, device, mut target) = crate::direct2d::tests::setup();
+        let input = format!("<svg>{body}</svg>");
+        let doc = device
+            .create_svg_document(input.as_bytes(), [8.; 2])
+            .unwrap();
+        let roundtrip = device
+            .create_svg_document(doc.serialize().as_bytes(), [8.; 2])
+            .unwrap();
+        target.begin_draw();
+        target.draw_svg_document(&roundtrip);
+        target.end_draw(&mut gpu).unwrap();
+        assert!(!gpu.frames[0].quads.is_empty(), "{body}");
+    }
+    let (_, device, _) = crate::direct2d::tests::setup();
+    for name in [
+        "script",
+        "animate",
+        "animateTransform",
+        "set",
+        "foreignObject",
+        "style",
+    ] {
+        let input = format!("<svg><{name}/></svg>");
+        let doc=device.create_svg_document(input.as_bytes(),[8.;2]).unwrap();
+        assert!(doc.children(doc.root().unwrap()).unwrap().is_empty(),"{name}");
+        assert!(!doc.serialize().contains(&format!("<{name}")),"{name}");
+    }
+}

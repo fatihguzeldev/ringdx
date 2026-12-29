@@ -79,6 +79,28 @@ fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 2);
         assert_eq!(gpu.0[1].bounds[..2], [2., 1.5]);
+        // Explicit bitmap calls may never silently choose the available PNG
+        // for another requested format, even when the strike is cached.
+        for mode in 0..=2 {
+            call!(ctx, 48, &[]).unwrap();
+            call!(ctx, 111, &[16, point, run, mode, 1]).unwrap();
+            call!(ctx, 49, &[0, 0]).unwrap();
+            assert_eq!(gpu.0.last().unwrap().bounds[..2], [2., 1.5]);
+            for format in [32, 64, 128] {
+                let before = gpu.0.len();
+                call!(ctx, 48, &[]).unwrap();
+                call!(ctx, 111, &[format, point, run, mode, 1]).unwrap();
+                assert_eq!(call!(ctx, 49, &[0, 0]), Err(dw::Error::NO_COLOR.into()));
+                assert_eq!(gpu.0.len(), before);
+                assert_eq!(
+                    call!(ctx, 113, &get(format, out)),
+                    Err(dw::Error::NO_COLOR.into())
+                );
+            }
+        }
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 111, &[16, point, run, 3, 1]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
         call!(ctx, 48, &[]).unwrap();
         call!(ctx, 111, &[8, point, run, 0, 1]).unwrap();
         assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));

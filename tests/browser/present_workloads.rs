@@ -260,6 +260,32 @@ impl PresentWorkload {
         }
         Ok(())
     }
+    pub async fn verify_resize_retirement(&mut self) -> Result<u32, JsValue> {
+        let mut params = self.device.presentation_parameters();
+        let old = (0..params.back_buffer_count)
+            .map(|i| {
+                self.device
+                    .back_buffer(i)
+                    .map(|s| s.image().downgrade())
+                    .map_err(js)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.last = None;
+        params.width = 64;
+        params.height = 32;
+        self.device.reset(1, params).map_err(js)?;
+        self.gpu.compact().map_err(js)?;
+        self.gpu.wait().await.map_err(js)?;
+        let new = self.device.back_buffer(0).map_err(js)?;
+        if old.iter().any(|image| image.upgrade().is_some())
+            || (new.image().width(), new.image().height()) != (64, 32)
+        {
+            return Err(js(
+                "ResetEx retained an expired back buffer or failed to resize",
+            ));
+        }
+        Ok(old.len() as u32)
+    }
     pub fn counters(&self) -> Vec<u64> {
         let s = self.gpu.statistics();
         vec![
@@ -385,7 +411,42 @@ pub async fn verify_copy_rectangles(
         .present_when_ready(&mut gpu, region)
         .await
         .map_err(js)?;
-    capture.call0(&JsValue::UNDEFINED)?;
+    // The host supplies the last compositor snapshot, including desktop pixels
+    // outside the client. A later clear of the back buffer must not leak into it.
+    let desktop = js_sys::Uint8Array::new(&capture.call0(&JsValue::UNDEFINED)?).to_vec();
+    let display =
+        Image::from_bytes(10, 6, PixelFormat::Abgr8888, 40, desktop.clone()).map_err(js)?;
+    device
+        .clear(&mut gpu, &[], rgba([0, 0, 0]), None, None)
+        .map_err(js)?;
+    let output = device
+        .create_surface(
+            10,
+            6,
+            PixelFormat::Argb8888,
+            SurfaceKind::Plain,
+            Pool::SystemMemory,
+            true,
+        )
+        .map_err(js)?;
+    device
+        .get_front_buffer_data(&mut gpu, &display, &output)
+        .await
+        .map_err(js)?;
+    if !output
+        .image()
+        .try_read(|bytes| {
+            bytes
+                .chunks_exact(4)
+                .zip(desktop.chunks_exact(4))
+                .all(|(bgra, rgba)| bgra == [rgba[2], rgba[1], rgba[0], rgba[3]])
+        })
+        .map_err(js)?
+    {
+        return Err(js(
+            "front buffer ignored host desktop or returned the wrong channels",
+        ));
+    }
     if device.back_buffer(0).map_err(js)?.id() != back.id() || device.last_present_count() != 2 {
         return Err(js("copy effect rotated back buffer or lost receipt"));
     }

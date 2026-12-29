@@ -111,6 +111,8 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
           JSON.stringify({ copied, canvasBytes, expectedCopy, uploaded: stats[0] }),
       );
     await fixture.verify(warm + samples - 1);
+    const retiredBackBuffers = await fixture.verify_resize_retirement();
+    if (retiredBackBuffers !== (copy ? 1 : 3)) throw Error("retired back buffer count");
     return {
       name: [
         width + "x" + height,
@@ -123,6 +125,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
         presentationInterval: "immediate",
         accepted: stats[4],
         peakQueueBacklog: maxBacklog,
+        retiredBackBuffers,
         blockedAttempts: waits,
         textureUploadBytes: stats[0],
         explicitReadbacks: stats[1],
@@ -308,7 +311,15 @@ async function copyRectangles() {
   canvas.height = 4;
   for (const eight of [false, true]) {
     let rgba;
-    await verify_copy_rectangles(canvas, eight, () => { rgba = canvasPixels(canvas); });
+    await verify_copy_rectangles(canvas, eight, () => {
+      rgba = canvasPixels(canvas);
+      const desktop = new Uint8Array(10 * 6 * 4);
+      for (let i = 0; i < desktop.length; i += 4)
+        desktop.set([22, 44, 88, 255], i);
+      for (let y = 0; y < 4; ++y)
+        desktop.set(rgba.subarray(y * 32, (y + 1) * 32), 4 * (11 + y * 10));
+      return desktop;
+    });
     for (let y = 0; y < 4; y++)
       for (let x = 0; x < 8; x++) {
         let expected = [176, 32, 48, 255];

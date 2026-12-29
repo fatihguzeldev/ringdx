@@ -32,15 +32,14 @@ guard CommandLine.arguments.count == 2,
 }
 
 let app = NSApplication.shared
-guard app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibited) else {
-    FileHandle.standardError.write(Data("Could not disable application activation\n".utf8))
+guard app.activationPolicy() == .accessory || app.setActivationPolicy(.accessory) else {
+    FileHandle.standardError.write(Data("Could not set accessory activation policy\n".utf8))
     exit(1)
 }
 let navigation = Navigation()
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
-// The fixture never attaches to a window. Keep JavaScript running while
-// WebGPU callbacks and the final result are pending.
+// Keep JavaScript running while WebGPU callbacks and the final result are pending.
 if #available(macOS 14.0, *) {
     config.preferences.inactiveSchedulingPolicy = .none
 }
@@ -51,6 +50,16 @@ let diagnostics = """
     """
 config.userContentController.addUserScript(WKUserScript(source: diagnostics, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+// An unattached WKWebView suspends requestAnimationFrame even with the
+// inactive scheduling policy disabled. Give the compositor a display clock
+// without stealing keyboard focus or accepting pointer events.
+let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 4, height: 4),
+                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+panel.ignoresMouseEvents = true
+panel.hidesOnDeactivate = false
+panel.hasShadow = false
+panel.contentView = view
+panel.orderFrontRegardless()
 view.navigationDelegate = navigation
 view.load(URLRequest(url: url))
 app.run()

@@ -95,6 +95,24 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
   };
   const data = new Uint8Array(first.data.length * decoded.length);
   const timeline = [];
+  const submit = GPUQueue.prototype.submit;
+  const getTexture = context.getCurrentTexture;
+  let current = false, pending;
+  // Snapshot the canvas in the turn that submits the image. After the next
+  // display refresh WebKit may have already discarded its drawing buffer.
+  context.getCurrentTexture = function () {
+    current = true;
+    return getTexture.call(this);
+  };
+  GPUQueue.prototype.submit = function (commands) {
+    const result = submit.call(this, commands);
+    if (current) {
+      current = false;
+      if (pending || !decoded[timeline.length]) throw Error("Multiple canvas writes per video frame");
+      pending = new VideoFrame(canvas, { timestamp: decoded[timeline.length].timestamp, duration: 33333 });
+    }
+    return result;
+  };
   try {
     for (const [i, frame] of decoded.entries()) {
       if (flags(frame) !== flags(first) || frame.data.length !== first.data.length ||
@@ -108,12 +126,17 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
         if (decoded[i]?.timestamp !== timestamp || fence !== 2 * (i + 1) || slot !== i % 2 ||
             !format || extended !== (format === "rgba16float") || (fallback && extended))
           throw Error("DXGI video fence, slot, canvas range or timestamp mismatch");
-        frames.push(new VideoFrame(canvas, { timestamp, duration: 33333 }));
+        if (!pending || pending.timestamp !== timestamp) throw Error("Missing submitted video frame");
+        frames.push(pending);
+        pending = undefined;
         timeline.push({ timestamp, extended, format, fence, slot });
       });
     if (timeline.length !== decoded.length) throw Error("Missing DXGI video frame");
     return timeline;
   } finally {
+    pending?.close();
+    delete context.getCurrentTexture;
+    GPUQueue.prototype.submit = submit;
     delete context.configure;
   }
 }

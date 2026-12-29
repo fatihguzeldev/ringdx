@@ -112,10 +112,10 @@ impl State {
             .nth(1)
             .is_some();
         let stream = (max > 1 || max == 1 && multiple_writes) && op == IndirectOperation::Dispatch;
-        let draw_fields = if !stream && max > 1 && (counted || !layout.ia.is_empty()) {
-            if op == IndirectOperation::DispatchMesh {
-                return Err(Error::UNSUPPORTED);
-            }
+        let draw_fields = if matches!(op, IndirectOperation::Draw | IndirectOperation::DrawIndexed)
+            && max > 1
+            && (counted || !layout.ia.is_empty())
+        {
             let mut fields = Vec::new();
             for f in &layout.fields {
                 for input in &pipeline.inputs {
@@ -137,9 +137,6 @@ impl State {
             }
             Some(fields)
         } else {
-            if max > 1 && op == IndirectOperation::DispatchMesh {
-                return Err(Error::UNSUPPORTED);
-            }
             None
         };
         let saved = args.clone();

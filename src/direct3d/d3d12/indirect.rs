@@ -33,7 +33,7 @@ impl IndirectOperation {
 
 mod inputs;
 use super::root;
-pub(super) use inputs::AddressTable;
+pub(super) use inputs::{AddressTable, Projection};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

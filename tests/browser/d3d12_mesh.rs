@@ -39,6 +39,9 @@ async fn record_mesh_dispatch(
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
     arguments.extend([0.5f32.to_bits(); 4]);
     arguments.extend([65535, 65535, 0, 2, 1, 1, 2, 1, 1]);
+    // Three mixed records, including an empty first grid.
+    arguments.resize(21 + 3 * 8, 0);
+    let argument_bytes = arguments.len() as u32 * 4;
     let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&arguments), RESULT_BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(68)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
@@ -212,10 +215,8 @@ async fn record_mesh_dispatch(
     );
     let result = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     h.host.words(160, &[2]);
-    h.host.words(208, &[84]);
+    h.host.words(208, &[argument_bytes]);
     let upload = create!(Resource12, 27, 160, 0, 192, 0xac3, 0);
-    call!(upload, 8, &[0, 32, 64]);
-    call!(upload, 9, &[0, 0]);
     h.host.words(160, &[1]);
     let args = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     h.host.words(240, &[4]);
@@ -236,7 +237,28 @@ async fn record_mesh_dispatch(
     h.host.words(640, &[12, 1, 672, 0, 0, 0]);
     h.host.words(672, &[10, 0, 0, 0]);
     let signature = create!(CommandSignature12, 41, 640, 0);
-    call!(list, 15, &[args, 0, upload, 0, 84]);
+    h.host.words(640, &[32, 4, 672, 0, 0, 0]);
+    h.host
+        .words(672, &[5, 0, 0, 1, 7, 1, 0, 0, 8, 2, 0, 0, 10, 0, 0, 0]);
+    let mixed = create!(CommandSignature12, 41, 640, root);
+    for (i, (intensity, count)) in [(1.0f32, 0), (0.5, 1), (0.75, 1)].into_iter().enumerate() {
+        let srv = upload_address + 32;
+        let uav = counter_address + 16 * (i as u64 + 1);
+        arguments[21 + i * 8..][..8].copy_from_slice(&[
+            intensity.to_bits(),
+            srv as u32,
+            (srv >> 32) as u32,
+            uav as u32,
+            (uav >> 32) as u32,
+            count,
+            1,
+            1,
+        ]);
+    }
+    h.upload(bytemuck::cast_slice(&arguments));
+    call!(upload, 8, &[0, 32, 64]);
+    call!(upload, 9, &[0, 0]);
+    call!(list, 15, &[args, 0, upload, 0, u64::from(argument_bytes)]);
     h.host.memory[328..336].copy_from_slice(&args.to_le_bytes());
     h.host.words(336, &[u32::MAX, 0x400, 0x240]);
     call!(list, 26, &[1, 320]);
@@ -263,6 +285,7 @@ async fn record_mesh_dispatch(
         (8704, 2, 1),
         (10240, 1, 1),
         (10752, 1, 1),
+        (6656, 1, 1),
         (11264, 1, 1),
         (1536, 2, 8),
         (4608, 2, 8),
@@ -301,6 +324,12 @@ async fn record_mesh_dispatch(
                 let table = if offset == 11264 { gpu } else { gpu + 2 * step };
                 call!(list, 32, &[6, table]);
                 call!(list, 79, &[1, 1, 1])
+            }
+            6656 => {
+                // GPU count = 2 admits the empty first record and one live
+                // record. Replay with a zero count must leave the image intact.
+                call!(list, 59, &[mixed, 3, args, 84, args, 8]);
+                call!(list, 59, &[mixed, 3, args, 84, args, 28])
             }
             10240 | 10752 => {
                 if offset == 10240 {
@@ -381,6 +410,7 @@ async fn record_mesh_dispatch(
     h.host.words(336, &[u32::MAX, 8, 0x800]);
     call!(list, 26, &[1, 320]);
     call!(list, 15, &[result, 688, counters, 0, 12]);
+    call!(list, 15, &[result, 912, counters, 16, 48]);
     h.host.memory[328..336].copy_from_slice(&written.to_le_bytes());
     call!(list, 26, &[1, 320]);
     call!(list, 15, &[result, 704, written, 0, 32]);
@@ -471,6 +501,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     if h.bytes()[704..736] != bytemuck::cast_slice::<u32, u8>(&[1f32.to_bits(); 8])[..] {
         return Err(js(format!("mesh pixel UAV row {:?}", &h.bytes()[704..736])));
     }
+    if h.bytes()[912..960]
+        != bytemuck::cast_slice::<u32, u8>(&[0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0])[..]
+    {
+        return Err(js(format!(
+            "indirect mesh UAV words {:?}",
+            &h.bytes()[912..960]
+        )));
+    }
     if h.bytes()[688..700] != bytemuck::cast_slice::<u32, u8>(&[0, 1, 2])[..] {
         return Err(js(format!("mesh UAV words {:?}", &h.bytes()[688..700])));
     }
@@ -490,6 +528,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     for (offset, left, right) in [
         (10240, [32, 32, 255, 255], black),
         (10752, [96, 32, 255, 255], black),
+        (6656, [64, 32, 255, 255], black),
         (11264, [128, 0, 255, 255], black),
         (18432, [64, 0, 255, 255], [64, 0, 255, 255]),
         (18944, [64, 8, 128, 255], [64, 8, 128, 255]),

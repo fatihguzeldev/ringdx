@@ -157,6 +157,14 @@ impl Group {
             if let Command::Indirect(cmd) = command {
                 if bindings.resolved.is_some() {
                     let roots = projections.next().unwrap();
+                    if cmd.operation == IndirectOperation::DispatchMesh {
+                        return bindings.graphics.indirect_mesh(
+                            renderer,
+                            cmd,
+                            bindings.queries.for_mesh(),
+                            &roots,
+                        );
+                    }
                     if cmd.draw_fields().is_some() {
                         return cmd.draw_inputs(
                             renderer,
@@ -176,7 +184,7 @@ impl Group {
                     }
                     for i in 0..cmd.max {
                         let record = cmd.record_at(i);
-                        record.transfer_roots(renderer, &roots, false)?;
+                        cmd.transfer_roots(renderer, &roots, i, false)?;
                         if !cmd.inputs.is_empty() {
                             record.draw_inputs(
                                 renderer,
@@ -191,7 +199,7 @@ impl Group {
                                 &mut deliver,
                             )?;
                         }
-                        record.transfer_roots(renderer, &roots, true)?;
+                        cmd.transfer_roots(renderer, &roots, i, true)?;
                     }
                     if cmd.max == 0 && !cmd.inputs.is_empty() {
                         inputs.next();
@@ -510,11 +518,12 @@ impl Command {
             | Self::Alias(..)
             | Self::Access(..) => {}
             Self::Indirect(cmd) => match cmd.operation {
-                IndirectOperation::DispatchMesh => {
-                    bindings
-                        .graphics
-                        .indirect_mesh(renderer, cmd, bindings.queries.for_mesh())?
-                }
+                IndirectOperation::DispatchMesh => bindings.graphics.indirect_mesh(
+                    renderer,
+                    cmd,
+                    bindings.queries.for_mesh(),
+                    &[],
+                )?,
                 IndirectOperation::Dispatch => {
                     let compute = bindings.compute()?;
                     if let Some(span) = cmd.counted().filter(|s| s.records > 1) {

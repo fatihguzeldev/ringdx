@@ -208,6 +208,7 @@ impl Indirect {
         &self,
         gpu: &mut impl Renderer,
         projections: &[Projection<'_>],
+        record: u32,
         write_back: bool,
     ) -> Result<()> {
         for projection in projections {
@@ -215,7 +216,7 @@ impl Indirect {
             if write_back && t.state != S::UNORDERED_ACCESS {
                 continue;
             }
-            let offset = self.offset + t.source;
+            let offset = self.offset + record * self.stride + t.source;
             if t.state == S::COMMON {
                 gpu.copy_modern_buffer(
                     self.args.memory(),

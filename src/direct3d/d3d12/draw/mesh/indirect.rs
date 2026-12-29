@@ -2,7 +2,10 @@
 //! Exact words can reduce scratch and window counts. Otherwise plan for
 //! the legal grid limit and issue zero groups in unused windows.
 use super::*;
-use crate::direct3d::d3d12::{indirect::Indirect, queries::Active};
+use crate::direct3d::d3d12::{
+    indirect::{Indirect, Projection},
+    queries::Active,
+};
 
 const RECORD_BYTES: u32 = 32;
 
@@ -63,6 +66,7 @@ impl<'a> Graphics<'a> {
         renderer: &mut impl Renderer,
         cmd: &Indirect,
         queries: &Active,
+        roots: &[Projection<'_>],
     ) -> Result<()> {
         let count = cmd.mesh_record_count();
         if count == Some(0) {
@@ -76,8 +80,13 @@ impl<'a> Graphics<'a> {
             && let Some(grids) = grids.as_mut()
         {
             // Match the GPU normalizer: out-of-contract grids do no work.
-            for groups in grids.filter(|&g| valid_grid(g)) {
+            for (i, groups) in grids.enumerate() {
+                if grid_size(groups) == 0 {
+                    continue;
+                }
+                cmd.transfer_roots(renderer, roots, i as u32, false)?;
                 self.mesh(renderer, groups, queries)?;
+                cmd.transfer_roots(renderer, roots, i as u32, true)?;
             }
             return Ok(());
         }
@@ -123,6 +132,9 @@ impl<'a> Graphics<'a> {
                 records: 1,
                 ..stream
             };
+            // Keep the original count and ordinal. Every window of this
+            // record sees the same root values, including UAV updates.
+            cmd.transfer_roots(renderer, roots, first, false)?;
             let plan = renderer.plan_indirect_mesh(record, capacity, windows)?;
             for window in 0..windows {
                 renderer.copy_modern_buffer(
@@ -143,6 +155,7 @@ impl<'a> Graphics<'a> {
                     queries,
                 )?;
             }
+            cmd.transfer_roots(renderer, roots, first, true)?;
         }
         Ok(())
     }

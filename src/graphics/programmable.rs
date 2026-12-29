@@ -36,6 +36,18 @@ pub use super::modern::{
 
 /// Geometry operations which require fetching records from a device-only allocation.
 pub enum Gather {
+    /// Interpolate one device field using (control index, value, du, dv)
+    /// weights shared by every device field in the patch.
+    Patch {
+        weights: BufferMemory,
+        output: BufferMemory,
+        offset: u32,
+        stride: u32,
+        destination: u32,
+        pitch: u32,
+        format: crate::shaders::AttributeFormat,
+        method: u8,
+    },
     Indices {
         first: u32,
         count: u32,

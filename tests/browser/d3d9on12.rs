@@ -201,7 +201,9 @@ async fn verify_returned_geometry(
         d3d12::{HeapType, QueueType, ResourceState as S, Transition},
         programmed::{
             BufferKind, IndexedRange, LockFlags, Pool, PresentationParameters, Primitive,
-            ResourceRef, Usage, on12::Underlying,
+            ResourceRef, Usage,
+            on12::Underlying,
+            patch::{Basis, TriPatchInfo},
         },
     };
     let mut device = factory
@@ -323,6 +325,25 @@ async fn verify_returned_geometry(
             }
             expected = actual;
         }
+        let reads = renderer.statistics().readbacks;
+        device.begin_scene().map_err(js)?;
+        device
+            .draw_tri_patch(
+                renderer,
+                1,
+                Some([1.; 3]),
+                Some(TriPatchInfo {
+                    start: 0,
+                    vertices: 3,
+                    degree: 1,
+                    basis: Basis::Bezier,
+                }),
+            )
+            .map_err(js)?;
+        device.end_scene().map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("D3D9On12 patch downloaded control points"));
+        }
         // Readback is permitted only now, on explicit application demand.
         phase.call1(&JsValue::NULL, &"lock".into())?;
         vb.synchronize_9on12(renderer).await.map_err(js)?;
@@ -330,6 +351,26 @@ async fn verify_returned_geometry(
         if vb.snapshot().map_err(js)?.as_ref() != vertices {
             return Err(js("D3D9On12 explicit geometry readback"));
         }
+        // Retessellation must consume the saved control net after a rewrite.
+        let mut lock = vb.lock(0, 0, LockFlags(0)).map_err(js)?;
+        lock.bytes_mut().map_err(js)?.fill(0);
+        lock.unlock().map_err(js)?;
+        device
+            .clear(renderer, &[], Some([0., 0., 1., 1.]), None, None)
+            .map_err(js)?;
+        device.begin_scene().map_err(js)?;
+        device
+            .draw_tri_patch(renderer, 1, Some([2.; 3]), None)
+            .map_err(js)?;
+        device.end_scene().map_err(js)?;
+        renderer.submit_pending().map_err(js)?;
+        renderer.synchronize_image(back.image()).await.map_err(js)?;
+        if !back.image().try_read(|p| p == expected).map_err(js)? {
+            return Err(js(
+                "D3D9On12 patched control net differed from original triangle",
+            ));
+        }
+        device.delete_patch(1).map_err(js)?;
     }
     Ok(())
 }

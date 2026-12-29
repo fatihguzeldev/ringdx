@@ -1,14 +1,20 @@
-use super::{Basis, Controls, Shape};
+use super::{Backend, Basis, BufferData, Controls, Gather, Shape};
 use crate::direct3d::programmed::{Error, Result};
+use crate::graphics::modern::BufferMemory;
 use std::rc::Rc;
 
 #[derive(Clone)]
 pub(super) struct Mesh {
-    pub vertices: Rc<[u8]>,
+    pub vertices: BufferData,
     pub indices: Rc<[u8]>,
     pub stride: u32,
 }
-pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Result<Mesh> {
+pub(super) fn build(
+    backend: &mut impl Backend,
+    input: &Controls,
+    edges: [f32; 4],
+    continuous: bool,
+) -> Result<Mesh> {
     let attrs = input.layout.layout().attributes();
     let physical = input.physical.layout();
     let out_stride = physical.stride(0);
@@ -33,7 +39,7 @@ pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Resu
         let end = last
             .checked_mul(u64::from(stream.stride))
             .and_then(|n| n.checked_add(u64::from(stream.offset) + u64::from(extent)));
-        if stream.stride < extent || end.is_none_or(|end| end > stream.bytes.len() as u64) {
+        if stream.stride < extent || end.is_none_or(|end| end > u64::from(stream.bytes.size())) {
             return Err(Error::INVALID_CALL);
         }
     }
@@ -46,6 +52,22 @@ pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Resu
         .len()
         .checked_mul(out_stride as usize)
         .ok_or(Error::OUT_OF_MEMORY)?;
+    let device = input
+        .streams
+        .iter()
+        .flatten()
+        .any(|s| s.bytes.host().is_none());
+    let mut coefficients = Vec::new();
+    if device {
+        let terms = if triangle {
+            count
+        } else {
+            (degree + 1) * (degree + 1)
+        };
+        coefficients
+            .try_reserve_exact(uv.len() * terms * 16)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(size)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -83,18 +105,29 @@ pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Resu
                 }
             }
         }
+        if device {
+            for (index, values) in &weights[..n] {
+                coefficients.extend_from_slice(&(*index as u32).to_le_bytes());
+                for x in values {
+                    coefficients.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+        }
         for (source, target) in attrs.iter().zip(physical.attributes()) {
             let result = if source.method == 4 {
                 [u, v, 0., 1.]
             } else {
                 let stream = input.streams[usize::from(source.stream)].as_ref().unwrap();
+                let Some(bytes) = stream.bytes.host() else {
+                    continue;
+                };
                 let mut result = [0.; 4];
                 let mut dv = [0.; 4];
                 for &(index, coefficients) in &weights[..n] {
                     let byte = (u64::from(stream.offset)
                         + index * u64::from(stream.stride)
                         + u64::from(source.offset)) as usize;
-                    let value = source.format.unpack(&stream.bytes[byte..])?;
+                    let value = source.format.unpack(&bytes[byte..])?;
                     let weight = match source.method {
                         0 => coefficients[0],
                         2 => coefficients[2],
@@ -126,8 +159,37 @@ pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Resu
                 .pack(&mut vertex[usize::from(target.offset)..], result, 15)?;
         }
     }
+    let vertices = if device {
+        let weights = BufferMemory::new(coefficients.into());
+        let output = BufferMemory::new(out.into());
+        for (source, target) in attrs
+            .iter()
+            .zip(physical.attributes())
+            .filter(|(s, _)| s.method != 4)
+        {
+            let stream = input.streams[usize::from(source.stream)].as_ref().unwrap();
+            if let BufferData::Device(memory) = &stream.bytes {
+                backend.gather(
+                    memory,
+                    Gather::Patch {
+                        weights: weights.clone(),
+                        output: output.clone(),
+                        offset: stream.offset + u32::from(source.offset),
+                        stride: stream.stride,
+                        destination: u32::from(target.offset),
+                        pitch: out_stride,
+                        format: source.format,
+                        method: source.method,
+                    },
+                )?;
+            }
+        }
+        BufferData::Device(output)
+    } else {
+        BufferData::Host(out.into())
+    };
     Ok(Mesh {
-        vertices: out.into(),
+        vertices,
         indices: indices.into(),
         stride: out_stride,
     })

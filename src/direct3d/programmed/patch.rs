@@ -1,7 +1,7 @@
 mod lattice;
 mod mesh;
 use super::{Declaration, Device, Error, Result};
-use crate::graphics::programmable::Backend;
+use crate::graphics::programmable::{Backend, BufferData, Gather};
 use std::{collections::HashMap, rc::Rc};
 
 pub const MAX_SEGMENTS: u32 = 64;
@@ -81,7 +81,7 @@ impl Shape {
 }
 #[derive(Clone)]
 struct InputStream {
-    bytes: Rc<[u8]>,
+    bytes: BufferData,
     stride: u32,
     offset: u32,
 }
@@ -204,8 +204,25 @@ impl Device {
                     let slot = usize::from(f.stream);
                     let stream = self.stream(slot)?.ok_or(Error::INVALID_CALL)?;
                     self.validate(stream.buffer.life())?;
+                    let mut bytes = stream.buffer.geometry()?;
+                    // A saved handle can be retessellated with different segment
+                    // counts after the application overwrites its control net.
+                    if handle != 0
+                        && let BufferData::Device(memory) = &bytes
+                    {
+                        bytes = BufferData::Device(backend.gather(
+                            memory,
+                            Gather::Repeat {
+                                offset: 0,
+                                stride: 4,
+                                bytes: 4,
+                                count: memory.size() / 4,
+                                divisor: 1,
+                            },
+                        )?);
+                    }
                     streams[slot] = Some(InputStream {
-                        bytes: stream.buffer.snapshot()?,
+                        bytes,
                         stride: stream.stride,
                         offset: stream.offset,
                     });
@@ -250,7 +267,7 @@ impl Device {
                 last.controls.clone()
             }
         };
-        let mesh = mesh::build(&controls, edges, continuous)?;
+        let mesh = mesh::build(backend, &controls, edges, continuous)?;
         if handle != 0 {
             self.patches
                 .handles

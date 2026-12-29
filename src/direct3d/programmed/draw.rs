@@ -59,16 +59,18 @@ pub(super) enum Geometry<'a> {
 }
 pub(super) enum Input<'a> {
     Borrowed(&'a [u8]),
-    Owned(Rc<[u8]>),
+    Owned(gpu::BufferData),
 }
 impl Input<'_> {
-    fn retain(&self, end: usize, scratch: &UpScratch, limit: u64) -> Result<Rc<[u8]>> {
+    fn retain(&self, end: usize, scratch: &UpScratch, limit: u64) -> Result<gpu::BufferData> {
         if end as u64 > limit {
             return Err(Error::OUT_OF_VIDEO_MEMORY);
         }
         match self {
-            Self::Borrowed(b) => scratch.capture(b.get(..end).ok_or(Error::INVALID_CALL)?),
-            Self::Owned(b) if b.len() >= end => Ok(b.clone()),
+            Self::Borrowed(b) => scratch
+                .capture(b.get(..end).ok_or(Error::INVALID_CALL)?)
+                .map(gpu::BufferData::Host),
+            Self::Owned(b) if b.size() as usize >= end => Ok(b.clone()),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -179,19 +181,18 @@ impl Device {
         &mut self,
         b: &mut impl gpu::Backend,
         declaration: &Declaration,
-        vertices: Rc<[u8]>,
+        vertices: gpu::BufferData,
         stride: u32,
         indices: Rc<[u8]>,
     ) -> Result<()> {
         if stride == 0
-            || !vertices.len().is_multiple_of(stride as usize)
+            || !vertices.size().is_multiple_of(stride)
             || !indices.len().is_multiple_of(12)
         {
             return Err(Error::INVALID_CALL);
         }
         let count = u32::try_from(indices.len() / 12).map_err(|_| Error::INVALID_CALL)?;
-        let vertex_count =
-            u32::try_from(vertices.len() / stride as usize).map_err(|_| Error::INVALID_CALL)?;
+        let vertex_count = vertices.size() / stride;
         self.emit(
             b,
             Primitive::Triangles,
@@ -207,7 +208,7 @@ impl Device {
                         vertex_count,
                         start_index: 0,
                     },
-                    Input::Owned(indices),
+                    Input::Owned(gpu::BufferData::Host(indices)),
                     gpu::IndexWidth::U32,
                 )),
             },
@@ -373,11 +374,11 @@ impl Device {
                         .checked_mul(index_width(format))
                         .ok_or(Error::INVALID_CALL)?;
                     el = Some(gpu::Elements {
-                        data: gpu::BufferData::Host(bytes.retain(
+                        data: bytes.retain(
                             size,
                             &self.up_indices,
                             self.factory.limits().buffer_bytes,
-                        )?),
+                        )?,
                         format,
                         byte_offset: 0,
                     });

@@ -21,6 +21,7 @@ use wgpu::util::DeviceExt;
 pub(super) struct State {
     geometry: geometry::Geometry,
     gather: OnceCell<wgpu::ComputePipeline>,
+    patch: OnceCell<wgpu::ComputePipeline>,
     rebased_indices: rebase::IndexCache,
     transient: Option<upload::UploadPages>,
     pipelines: pipeline::Pipelines,

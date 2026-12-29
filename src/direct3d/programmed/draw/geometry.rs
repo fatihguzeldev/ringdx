@@ -167,11 +167,7 @@ impl Device {
                     0,
                 )?;
                 (
-                    gpu::BufferData::Host(bytes.retain(
-                        end,
-                        &self.up_vertices,
-                        self.factory.limits().buffer_bytes,
-                    )?),
+                    bytes.retain(end, &self.up_vertices, self.factory.limits().buffer_bytes)?,
                     0,
                     stride,
                 )

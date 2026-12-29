@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub(super) struct Faces {
     pub records: Vec<[u32; 4]>,
     pub instances: u32,
+    pub total: u32,
 }
 
 impl Faces {
@@ -42,6 +43,12 @@ impl Faces {
         records.resize(len, [0; 4]);
         records[0] = [faces, u32::from(draw.raster.last_pixel), 0, 0];
 
+        // A device-only element cannot be compacted by scanning it on the
+        // host. Reserve one slot per ordinal and fetch each field on the GPU.
+        let device = draw.indices.is_some_and(|i| i.data.host().is_none())
+            || draw.streams.iter().any(|s| s.data.host().is_none());
+        let compacted = draw.indices.filter(|_| !device);
+        let mut total = len;
         let mut remap = HashMap::new();
         let mut vertices = Vec::new();
         for face in 0..faces {
@@ -52,7 +59,7 @@ impl Faces {
                 _ => [face, face + 2, face + 1],
             };
             for (lane, ordinal) in order.into_iter().enumerate() {
-                let compact = if let Some(elements) = draw.indices {
+                let compact = if let Some(elements) = compacted {
                     let vertex =
                         indexed_vertex(elements, draw.range.start + ordinal, draw.base_vertex)?;
                     if let Some(&v) = remap.get(&vertex) {
@@ -84,20 +91,24 @@ impl Faces {
                 1
             } else if stream.per_instance {
                 draw.instances as usize
-            } else if draw.indices.is_some() {
+            } else if compacted.is_some() {
                 vertices.len()
             } else {
                 count as usize
             };
-            if records.len() as u64 + entries as u64 > budget {
+            if total as u64 + entries as u64 > budget {
                 return Err(RenderError::OutOfMemory);
             }
             records[1 + j] = [
-                records.len() as u32,
+                total as u32,
                 u32::from(stream.per_instance),
                 u32::from(stream.stride != 0),
                 0,
             ];
+            total += entries;
+            if device {
+                continue;
+            }
             records
                 .try_reserve_exact(entries)
                 .map_err(|_| RenderError::OutOfMemory)?;
@@ -147,7 +158,11 @@ impl Faces {
                 records.push(value);
             }
         }
-        Ok(Self { records, instances })
+        Ok(Self {
+            records,
+            instances,
+            total: total as u32,
+        })
     }
 }
 
@@ -254,6 +269,7 @@ mod tests {
         let faces = Faces::gather(&draw, 176).unwrap();
         assert_eq!(faces.instances, 4);
         assert_eq!(faces.records.len(), 11);
+        assert_eq!(faces.total, 11);
         assert_eq!(&faces.records[3..5], &[[0, 1, 2, 0], [1, 3, 2, 0]]);
         assert_eq!(
             &faces.records[5..9],
@@ -261,6 +277,19 @@ mod tests {
         );
         assert_eq!(faces.records[9][0], 0x11223344);
         assert_eq!(faces.records[10][0], 0x55667788);
+        let resident = Elements {
+            data: crate::graphics::modern::BufferData::Device(
+                crate::graphics::modern::BufferMemory::zeroed(indices.data.size()),
+            ),
+            ..indices.clone()
+        };
+        let draw = Draw {
+            indices: Some(&resident),
+            ..draw
+        };
+        let gpu = Faces::gather(&draw, 176).unwrap();
+        assert_eq!(gpu.total, 11);
+        assert_eq!(gpu.records, faces.records[..5]);
         assert!(matches!(
             Faces::gather(&draw, 175),
             Err(RenderError::OutOfMemory)

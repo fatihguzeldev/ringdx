@@ -223,16 +223,26 @@ async fn verify_returned_geometry(
         .create_buffer(BufferKind::Vertex, 76, Usage(0), Pool::Default)
         .map_err(js)?;
     device.set_stream(0, Some(&vb), 4, 24).map_err(js)?;
-    for (kind, color) in [
-        (BufferKind::Index16, 0xffff0000u32),
-        (BufferKind::Index32, 0xff00ff00),
+    for (kind, color, wire) in [
+        (BufferKind::Index16, 0xffff0000u32, false),
+        (BufferKind::Index32, 0xff00ff00, false),
+        (BufferKind::Index16, 0xff00ff00, true),
+        (BufferKind::Index32, 0xffff0000, true),
     ] {
+        device
+            .set_render_state(8, if wire { 2 } else { 3 })
+            .map_err(js)?;
         let ib = device
             .create_buffer(kind, 16, Usage(0), Pool::Default)
             .map_err(js)?;
         device.set_indices(Some(&ib), 0).map_err(js)?;
         let mut vertices = vec![0u8; 4];
-        for xy in [[-2f32, -2.], [20., -2.], [-2., 20.]] {
+        let corners = if wire {
+            [[1f32, 1.], [6., 1.], [1., 6.]]
+        } else {
+            [[-2f32, -2.], [20., -2.], [-2., 20.]]
+        };
+        for xy in corners {
             vertices.extend_from_slice(bytemuck::cast_slice(&[xy[0], xy[1], 0.5, 1.]));
             vertices.extend_from_slice(&color.to_le_bytes());
             vertices.extend_from_slice(&[0; 4]);
@@ -316,14 +326,19 @@ async fn verify_returned_geometry(
             renderer.synchronize_image(back.image()).await.map_err(js)?;
             phase.call1(&JsValue::NULL, &JsValue::NULL)?;
             let actual = back.image().try_read(|p| p.to_vec()).map_err(js)?;
-            if !actual.chunks_exact(4).all(|p| p == color.to_le_bytes())
-                || producer && actual != expected
-            {
+            let covered = actual
+                .chunks_exact(4)
+                .filter(|p| *p == color.to_le_bytes())
+                .count();
+            if covered == 0 || (covered == 64) == wire || producer && actual != expected {
                 return Err(js(format!(
-                    "D3D9On12 {kind:?} differed from expected pixels, GPU producer {producer}"
+                    "D3D9On12 {kind:?} wire {wire} differed from expected pixels, GPU producer {producer}"
                 )));
             }
             expected = actual;
+        }
+        if wire {
+            continue;
         }
         let reads = renderer.statistics().readbacks;
         device.begin_scene().map_err(js)?;

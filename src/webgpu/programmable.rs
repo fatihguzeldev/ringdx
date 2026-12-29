@@ -22,6 +22,7 @@ pub(super) struct State {
     geometry: geometry::Geometry,
     gather: OnceCell<wgpu::ComputePipeline>,
     patch: OnceCell<wgpu::ComputePipeline>,
+    polygon_fetch: OnceCell<wgpu::ComputePipeline>,
     rebased_indices: rebase::IndexCache,
     transient: Option<upload::UploadPages>,
     pipelines: pipeline::Pipelines,
@@ -337,7 +338,7 @@ impl Renderer {
         }
         let fill = polygon::mode(draw);
         // WebKit silently drops indexed draws with a negative GPU base vertex.
-        // Expanded faces and point sprites already fetch their guest indices on the CPU.
+        // Expanded faces and point sprites fetch their own guest indices.
         use crate::graphics::programmable::{Assembly, IndexWidth};
         let strip = matches!(
             draw.primitive,
@@ -412,6 +413,11 @@ impl Renderer {
             }
             inputs.0.clear();
         }
+        let gathered = faces
+            .as_ref()
+            .filter(|f| f.total as usize > f.records.len())
+            .map(|f| self.gather_polygon(draw, f))
+            .transpose()?;
         if self.batch.is_some()
             || self
                 .program
@@ -528,15 +534,16 @@ impl Renderer {
             })
             .transpose()?;
         let polygon = faces.as_ref().zip(polygon_layout).map(|(faces, layout)| {
-            let bytes = bytemuck::cast_slice(&faces.records);
-            let buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("polygon corners and vertex inputs"),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
-            self.stats.geometry_bytes_uploaded += bytes.len() as u64;
+            let buffer = gathered.unwrap_or_else(|| {
+                let bytes = bytemuck::cast_slice(&faces.records);
+                self.stats.geometry_bytes_uploaded += bytes.len() as u64;
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("polygon corners and vertex inputs"),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::STORAGE,
+                    })
+            });
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("polygon vertex fetch"),
                 layout: &layout,

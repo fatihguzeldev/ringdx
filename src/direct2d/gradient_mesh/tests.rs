@@ -150,3 +150,56 @@ fn command_list_retains_mesh_and_requires_sink_two() {
         Error::WRONG_RESOURCE_DOMAIN
     );
 }
+
+#[test]
+fn transformed_curved_patch_matches_dense_boundary_and_world_bounds() {
+    let (_, d, mut target) = setup();
+    // This tensor is a vertical extrusion of a cubic. All transformed extrema
+    // lie on the two curved sides, independently of the chosen grid.
+    let mut patch = flat(0.);
+    for row in &mut patch.points {
+        row[1][1] += 10.;
+        row[2][1] -= 8.;
+    }
+    let mesh = d.create_gradient_mesh(&[patch]).unwrap();
+    for world in [
+        Matrix::rotate(33., [8.; 2]),
+        Matrix::scale([-2., 0.75]).then(Matrix::rotate(-53., [0.; 2])),
+    ] {
+        target.set_transform(world);
+        let bounds = target.gradient_mesh_world_bounds(&mesh).unwrap();
+        let grids = mesh.grids(world).unwrap();
+        let grid = &grids[0];
+        let n = grid.side;
+        let mut expected = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let mut error = 0f32;
+        for (row, dy) in [(0, 0.), (n - 1, 9.)] {
+            for i in 0..=4096 {
+                let u = i as f32 / 4096.;
+                let v = 1. - u;
+                let p = world.point([12. * u, dy + 3. * v * u * (10. * v - 8. * u)]);
+                for k in 0..2 {
+                    expected[k] = expected[k].min(p[k]);
+                    expected[k + 2] = expected[k + 2].max(p[k]);
+                }
+                let x = u * (n - 1) as f32;
+                let j = (x as usize).min(n - 2);
+                let a = world.point(grid.vertices[row * n + j].point);
+                let b = world.point(grid.vertices[row * n + j + 1].point);
+                let [dx, dy] =
+                    std::array::from_fn(|k| a[k] + (x - j as f32) * (b[k] - a[k]) - p[k]);
+                error = error.max(dx.hypot(dy));
+            }
+        }
+        println!("mesh {world:?} side={n} error={error} expected={expected:?} actual={bounds:?}");
+        assert!(error <= 0.25);
+        for (a, b) in bounds.into_iter().zip(expected) {
+            assert!((a - b).abs() <= 0.25);
+        }
+    }
+}

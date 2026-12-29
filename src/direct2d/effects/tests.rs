@@ -25,7 +25,16 @@ fn all_registered_effects_round_trip_default_values_and_reject_unknown_propertie
         Kind::from_clsid([0; 16]),
         Err(Error::EFFECT_IS_NOT_REGISTERED)
     );
+    let atlas = 0xe42b3e91cffde24fa5f02454f14ff408u128.to_be_bytes();
+    assert_eq!(Kind::from_clsid(atlas), Err(Error::UNSUPPORTED));
     let blur = d.create_effect(Kind::GaussianBlur);
+    for precision in [2, 3, 5, u32::MAX] {
+        assert_eq!(
+            blur.set_value(PRECISION, Value::Enum(precision)),
+            Err(Error::UNSUPPORTED)
+        );
+        assert!(matches!(blur.value(PRECISION), Ok(Value::Enum(0))));
+    }
     let generation = blur.node().generation;
     assert_eq!(
         blur.set_value(0, Value::Float(f32::NAN)),

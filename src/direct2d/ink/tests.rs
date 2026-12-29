@@ -139,3 +139,47 @@ fn command_sink2_receives_frozen_ink_properties_and_cannot_change_replay() {
     assert_eq!(gpu.frames[0].quads[0].bounds, [3., 7., 11., 9.]);
     assert_eq!(gpu.frames[0].quads[0].color, [1.; 4]);
 }
+
+#[test]
+fn rotated_and_reflected_ink_bounds_follow_the_continuous_round_nib() {
+    let (_, d, _) = setup();
+    let control = [[3., 5., 1.], [6., 28., 2.], [18., -12., 5.], [25., 8., 2.]];
+    let [a, b, c, e] = control.map(|[x, y, radius]| InkPoint {
+        point: [x, y],
+        radius,
+    });
+    let ink = d.create_ink(a).unwrap();
+    ink.add_segments(&[[b, c, e]]).unwrap();
+    for world in [
+        Matrix::rotate(37., [8.; 2]),
+        Matrix::scale([-2., 0.75]).then(Matrix::rotate(-47., [0.; 2])),
+    ] {
+        let [xx, xy, yx, yy, _, _] = world.0;
+        let mut expected = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for i in 0..=4096 {
+            let u = i as f32 / 4096.;
+            let v = 1. - u;
+            let [x, y, r] = std::array::from_fn(|k| {
+                v * v * v * control[0][k]
+                    + 3. * v * v * u * control[1][k]
+                    + 3. * v * u * u * control[2][k]
+                    + u * u * u * control[3][k]
+            });
+            let p = world.point([x, y]);
+            for (k, w) in [xx.hypot(yx), xy.hypot(yy)].into_iter().enumerate() {
+                expected[k] = expected[k].min(p[k] - w * r);
+                expected[k + 2] = expected[k + 2].max(p[k] + w * r);
+            }
+        }
+        let actual = ink.bounds(None, world).unwrap();
+        println!("ink {world:?} expected={expected:?} actual={actual:?}");
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() <= 0.25);
+        }
+    }
+}

@@ -378,8 +378,13 @@ fn static_svg_elements_survive_serialization_and_emit_visible_shapes() {
         "style",
     ] {
         let input = format!("<svg><{name}/></svg>");
-        let doc=device.create_svg_document(input.as_bytes(),[8.;2]).unwrap();
-        assert!(doc.children(doc.root().unwrap()).unwrap().is_empty(),"{name}");
-        assert!(!doc.serialize().contains(&format!("<{name}")),"{name}");
+        let doc = device
+            .create_svg_document(input.as_bytes(), [8.; 2])
+            .unwrap();
+        assert!(
+            doc.children(doc.root().unwrap()).unwrap().is_empty(),
+            "{name}"
+        );
+        assert!(!doc.serialize().contains(&format!("<{name}")), "{name}");
     }
 }

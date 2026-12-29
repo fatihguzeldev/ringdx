@@ -152,6 +152,7 @@ pub struct Renderer {
     colors: HashMap<[u32; 4], wgpu::BindGroup>,
     bump_colors: HashMap<([u32; 4], [u32; 8]), wgpu::BindGroup>,
     images: HashMap<u64, Rc<Resident>>,
+    managed_retirement: std::sync::Weak<()>,
     image_readbacks: HashMap<u64, (crate::graphics::WeakImage, readback::ImageReadback)>,
     block_surfaces: blocks::Cache,
     pipelines: pipeline::PipelineCache,
@@ -349,6 +350,7 @@ impl Renderer {
             colors: Default::default(),
             bump_colors: Default::default(),
             images: HashMap::new(),
+            managed_retirement: Default::default(),
             image_readbacks: HashMap::new(),
             block_surfaces: Default::default(),
             pipelines: Default::default(),
@@ -454,6 +456,37 @@ impl Renderer {
             || self.program.pending_use(id)
             || self.modern.pending_use(id)
     }
+    fn reserve_upload(
+        &mut self,
+        image: &Image,
+    ) -> Result<Option<crate::graphics::VideoReservation>> {
+        if let Ok(charge) = image.reserve_video_memory() {
+            return Ok(charge);
+        }
+        // A guest retry must not evict another texture while the first
+        // selection is still charged to the submitting queue.
+        if self.managed_retirement.strong_count() != 0 {
+            return Err(RenderError::WouldBlock);
+        }
+        let images = self
+            .images
+            .values()
+            .filter_map(|r| r.owner.upgrade())
+            .chain(self.indexed.images())
+            .filter(|i| !self.pending_use(i.id()));
+        let victims = image.eviction_candidates(images);
+        if victims.is_empty() {
+            return Err(RenderError::OutOfMemory);
+        }
+        let victims: HashSet<_> = victims.into_iter().collect();
+        self.indexed.evict_set(&self.queue, &victims);
+        self.retire_images(|id, _| victims.contains(id));
+        let done = Arc::new(());
+        self.managed_retirement = Arc::downgrade(&done);
+        self.queue.on_submitted_work_done(move || drop(done));
+        Err(RenderError::WouldBlock)
+    }
+
     fn prune_images(&mut self) -> Result<()> {
         self.software.prune();
         self.block_surfaces.prune();
@@ -529,9 +562,7 @@ impl Renderer {
         } else {
             self.prune_images()?;
         }
-        let reservation = img
-            .reserve_video_memory()
-            .map_err(|_| RenderError::OutOfMemory)?;
+        let reservation = self.reserve_upload(img)?;
         let compatible = previous
             .as_ref()
             .filter(|record| record.gpu.texture.format() == format);
@@ -1804,9 +1835,10 @@ impl Render for Renderer {
                 return Err(RenderError::Unsupported);
             }
             self.indexed.prune(&self.queue);
-            let bytes = self
-                .indexed
-                .upload(&self.device, &self.queue, image, false)?;
+            let reservation = self.reserve_upload(image)?;
+            let bytes =
+                self.indexed
+                    .upload(&self.device, &self.queue, image, false, reservation)?;
             self.stats.texture_bytes_uploaded += bytes;
             self.stats.texture_uploads += u64::from(bytes != 0);
             return Ok(());

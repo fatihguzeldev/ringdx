@@ -798,3 +798,53 @@ fn mode_deadline_records_current_vote_precedence_for_each_refresh() {
         }
     }
 }
+
+#[test]
+fn managed_eviction_uses_live_priorities_and_counts_aliases_once() {
+    let mode = DisplayMode::new(640, 480, 32, 60);
+    let dd = DirectDraw::with_modes(Version::V7, mode, vec![mode], 32).unwrap();
+    dd.set_cooperative_level(CooperativeLevel::Normal { window: None })
+        .unwrap();
+    let texture = |levels| {
+        dd.create_surface(SurfaceDesc {
+            managed: true,
+            mip_levels: levels,
+            ..SurfaceDesc::texture(2, 2, Xrgb8888)
+        })
+        .unwrap()
+    };
+    let a = texture(1);
+    let alias = dd.duplicate_surface(&a).unwrap();
+    let b = texture(2);
+    let c = texture(1);
+    b.set_lod(1).unwrap();
+    fill(&b, 0x112233);
+    let [ia, other, ib, ic] = [&a, &alias, &b, &c].map(|s| s.backing_image().unwrap());
+    let charge_a = ia.reserve_video_memory().unwrap().unwrap();
+    let pin = other.reserve_video_memory().unwrap().unwrap();
+    let charge_b = ib.reserve_video_memory().unwrap().unwrap();
+    assert_eq!(dd.available_video_memory(), (32, 0));
+    assert!(ic.reserve_video_memory().is_err());
+    let select = || ic.eviction_candidates([ia.clone(), other.clone(), ib.clone()].into_iter());
+    alias.set_priority(1).unwrap();
+    b.set_priority(20).unwrap();
+    assert_eq!(select(), [ib.id()]); // a is in use
+    drop(pin);
+    assert_eq!(select(), [ia.id()]);
+    a.set_priority(30).unwrap();
+    assert_eq!(select(), [ib.id()]);
+    let lock = b.lock(None, Access::Read).unwrap();
+    assert_eq!(select(), [ia.id()]);
+    drop(lock);
+    assert_eq!(select(), [ib.id()]);
+    drop(charge_b);
+    let charge_c = ic.reserve_video_memory().unwrap().unwrap();
+    assert_eq!(dd.available_video_memory().1, 0);
+    assert_eq!(b.lod(), Ok(1));
+    assert_eq!(b.backing_image().unwrap().id(), ib.id());
+    drop(charge_c);
+    let restored = ib.reserve_video_memory().unwrap().unwrap();
+    assert_eq!(&bytes(&b)[..4], &[0x33, 0x22, 0x11, 0]);
+    drop((charge_a, restored));
+    assert_eq!(dd.available_video_memory().1, 32);
+}

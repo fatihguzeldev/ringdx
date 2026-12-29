@@ -29,6 +29,18 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn images(&self) -> impl Iterator<Item = Image> + '_ {
+        self.inputs
+            .values()
+            .filter_map(|input| input.owner.upgrade())
+    }
+    pub(super) fn evict_set(
+        &mut self,
+        queue: &crate::webgpu::Queue,
+        ids: &std::collections::HashSet<u64>,
+    ) {
+        self.retire(queue, |key, _| ids.contains(key));
+    }
     pub(super) fn resident(&self, image: &Image) -> bool {
         self.inputs
             .get(&image.id())
@@ -97,6 +109,7 @@ impl Cache {
         queue: &crate::webgpu::Queue,
         image: &Image,
         colors: bool,
+        reservation: Option<crate::graphics::VideoReservation>,
     ) -> Result<u64> {
         let id = image.id();
         if self
@@ -106,9 +119,7 @@ impl Cache {
         {
             return Ok(0);
         }
-        let reservation = image
-            .reserve_video_memory()
-            .map_err(|_| RenderError::OutOfMemory)?;
+
         let input = self.inputs.entry(id).or_insert_with(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(if colors {
@@ -231,9 +242,10 @@ impl Renderer {
         self.flush()?;
         self.indexed.prune(&self.queue);
         for (input, colors) in [(indices, false), (palette, true)] {
-            let bytes = self
-                .indexed
-                .upload(&self.device, &self.queue, input, colors)?;
+            let reservation = self.reserve_upload(input)?;
+            let bytes =
+                self.indexed
+                    .upload(&self.device, &self.queue, input, colors, reservation)?;
             self.stats.texture_uploads += u64::from(bytes != 0);
             self.stats.texture_bytes_uploaded += bytes;
         }

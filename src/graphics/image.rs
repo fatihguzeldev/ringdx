@@ -491,6 +491,44 @@ impl Image {
     pub(crate) fn has_video_budget(&self) -> bool {
         self.0.budget.is_some()
     }
+    pub(crate) fn bind_managed_priority(&self, value: Rc<Cell<u32>>) {
+        if let Some(ImageBudget::Managed { priority, .. }) = &self.0.budget {
+            let _ = priority.set(value);
+        }
+    }
+
+    /// Select only enough clean, idle physical images to cover this upload.
+    /// If no complete set exists, preserve the working set.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn eviction_candidates(&self, images: impl Iterator<Item = Image>) -> Vec<u64> {
+        let Some(budget) = &self.0.budget else {
+            return Vec::new();
+        };
+        let Some(mut needed) = budget.deficit() else {
+            return Vec::new();
+        };
+        let mut candidates: Vec<_> = images
+            .filter_map(|image| {
+                if image.id() == self.id() || image.leased() || !image.cpu_is_current() {
+                    return None;
+                }
+                let (priority, bytes) = budget.reclaimable(image.0.budget.as_ref()?)?;
+                Some((priority, image.id(), bytes))
+            })
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup_by_key(|&mut (_, id, _)| id);
+        let mut victims = Vec::new();
+        for (_, id, bytes) in candidates {
+            victims.push(id);
+            if bytes >= needed {
+                return victims;
+            }
+            needed -= bytes;
+        }
+        Vec::new()
+    }
+
     pub fn reserve_video_memory(&self) -> Result<Option<VideoReservation>, ImageError> {
         self.0.budget.as_ref().map(ImageBudget::reserve).transpose()
     }

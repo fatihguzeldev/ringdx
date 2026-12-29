@@ -66,6 +66,7 @@ pub(super) enum ImageBudget {
         pool: VideoMemory,
         bytes: u64,
         resident: RefCell<Weak<Charge>>,
+        priority: std::cell::OnceCell<std::rc::Rc<std::cell::Cell<u32>>>,
     },
 }
 impl ImageBudget {
@@ -75,11 +76,42 @@ impl ImageBudget {
                 pool: pool.clone(),
                 bytes,
                 resident: RefCell::default(),
+                priority: Default::default(),
             })
         } else {
             Ok(Self::Video(pool.reserve(bytes)?))
         }
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn deficit(&self) -> Option<u64> {
+        let Self::Managed { pool, bytes, .. } = self else {
+            return None;
+        };
+        bytes
+            .checked_sub(pool.available().1)
+            .filter(|needed| *needed != 0)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn reclaimable(&self, candidate: &Self) -> Option<(u32, u64)> {
+        let Self::Managed { pool, .. } = self else {
+            return None;
+        };
+        let Self::Managed {
+            pool: other,
+            bytes,
+            resident,
+            priority,
+        } = candidate
+        else {
+            return None;
+        };
+        // One cache entry must own the entire charge. A submitted generation
+        // or a second view retaining it cannot free this memory yet.
+        (Arc::ptr_eq(&pool.0, &other.0) && resident.borrow().strong_count() == 1)
+            .then(|| (priority.get().map_or(0, |value| value.get()), *bytes))
+    }
+
     pub(super) fn reserve(&self) -> Result<VideoReservation, ImageError> {
         match self {
             Self::Video(r) => Ok(r.clone()),
@@ -87,6 +119,7 @@ impl ImageBudget {
                 pool,
                 bytes,
                 resident,
+                ..
             } => {
                 if let Some(charge) = resident.borrow().upgrade() {
                     return Ok(VideoReservation(charge));

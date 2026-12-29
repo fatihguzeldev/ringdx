@@ -191,7 +191,7 @@ struct Storage {
 }
 struct TextureManagement {
     caps: Cell<u32>,
-    priority: Cell<u32>,
+    priority: Rc<Cell<u32>>,
     lod: Cell<u32>,
     levels: u32,
 }
@@ -357,11 +357,14 @@ impl Surface {
         if desc.managed {
             let management = Rc::new(TextureManagement {
                 caps: Cell::new(super::descriptor::MANAGE),
-                priority: Cell::default(),
+                priority: Rc::default(),
                 lod: Cell::default(),
                 levels: desc.mip_levels,
             });
             for member in created.iter().filter_map(Weak::upgrade) {
+                if let Some(image) = member.storage.borrow().image.borrow().as_ref() {
+                    image.bind_managed_priority(management.priority.clone());
+                }
                 let _ = member.management.set(management.clone());
             }
         }
@@ -705,6 +708,9 @@ impl Surface {
             }
         }
         for (s, image) in replacements {
+            if let Some(management) = s.inner.management.get() {
+                image.bind_managed_priority(management.priority.clone());
+            }
             s.inner.original_gdi.set(image.id());
             *s.inner.storage.borrow().image.borrow_mut() = Some(image);
         }

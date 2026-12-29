@@ -329,6 +329,7 @@ pub enum Export {
     D3D10CreateDevice1,
     D3D10CreateDeviceAndSwapChain1,
     D3D12CreateDevice,
+    D3D12GetInterface,
     D3D12SerializeRootSignature,
     D3D12SerializeVersionedRootSignature,
     D3D12CreateRootSignatureDeserializer,
@@ -783,7 +784,7 @@ impl Process {
             Export::D3D10CreateDeviceAndSwapChain => 8,
             Export::D3D10CreateDevice1 => 7,
             Export::D3D10CreateDeviceAndSwapChain1 => 9,
-            Export::D3D12SerializeVersionedRootSignature => 3,
+            Export::D3D12GetInterface | Export::D3D12SerializeVersionedRootSignature => 3,
             Export::D3D12CreateDevice
             | Export::D3D12SerializeRootSignature
             | Export::D3D12CreateRootSignatureDeserializer
@@ -885,6 +886,7 @@ impl Process {
             | Export::D3D12CreateVersionedRootSignatureDeserializer => {
                 self.root_export(host, export, words[..4].try_into().unwrap())
             }
+            Export::D3D12GetInterface => self.agility_interface(host, words[0], words[1], words[2]),
             Export::D3D12CreateDevice => {
                 self.d3d12_create_device(host, renderer, words[..4].try_into().unwrap())
             }

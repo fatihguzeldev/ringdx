@@ -232,6 +232,14 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn d3d12_resolve_sdk(&mut self, _version: u32, path: u64) -> Result<()> {
+        if memory::read::<3>(self, path)? == *b"./\0" {
+            Ok(())
+        } else {
+            Err(Error::UNSUPPORTED)
+        }
+    }
+
     fn dwrite_gdi(&mut self) -> Option<&mut dyn crate::directwrite::GdiHost> {
         self.gdi.is_some().then_some(self)
     }

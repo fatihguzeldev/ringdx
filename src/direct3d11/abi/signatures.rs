@@ -1096,6 +1096,46 @@ impl Interface {
                     ]
                 }
             }
+            Self::SdkConfiguration12 => const { &[h(3)] },
+            Self::SdkConfiguration12_1 => const { &[h(5), v(1)] },
+            Self::DeviceFactory12 => const { &[h(1), h(1), h(2), u(1), h(4), h(5), h(5)] },
+            Self::Device12_11 => const { &[v(3)] },
+            Self::Device12_12 => const { &[Signature::new(8, ReturnKind::Pointer)] },
+            Self::Device12_13 => const { &[h(5)] },
+            Self::Device12_14 => const { &[h(7)] },
+            Self::Device12_15 => {
+                const {
+                    &[
+                        h(2),
+                        h(2),
+                        h(4),
+                        h(5),
+                        h(3),
+                        h(3),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(5),
+                        h(6),
+                    ]
+                }
+            }
+            Self::Device12_16 => {
+                const {
+                    &[
+                        h(3),
+                        h(4),
+                        h(11),
+                        h(10).with_wide_argument(2),
+                        Signature::new(8, ReturnKind::Pointer),
+                        v(9).with_wide_argument(4),
+                        h(5),
+                        h(4),
+                        h(2),
+                        h(5), // 103 CheckFeatureSupport1
+                    ]
+                }
+            }
             Self::CommandQueue12 => {
                 const {
                     &[

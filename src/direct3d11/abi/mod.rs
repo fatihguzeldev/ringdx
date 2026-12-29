@@ -369,6 +369,16 @@ pub trait Host {
         Ok(None)
     }
 
+    /// Application metadata resolved by the guest loader. No selection uses
+    /// the bundled retail runtime. Explicit paths must be resolved by the host.
+    fn d3d12_sdk_version(&self) -> Option<u32> {
+        None
+    }
+
+    fn d3d12_resolve_sdk(&mut self, _version: u32, _guest_path: u64) -> Result<()> {
+        Err(Error::UNSUPPORTED)
+    }
+
     fn d3d12_buffer_mapping(&mut self, _size: u32, _writable: bool) -> Result<BufferMapping12> {
         Err(Error::UNSUPPORTED)
     }

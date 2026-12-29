@@ -253,3 +253,76 @@ fn depth_stencil_footprints_cross_the_last_depth_mip_into_the_first_stencil_laye
         }
     }
 }
+
+#[test]
+fn sdk_selection_and_query_version_are_independent_of_device_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let output = h.base + 8;
+        let class = h.store(
+            32,
+            &[
+                202, 106, 218, 124, 62, 160, 200, 73, 148, 88, 3, 52, 210, 14, 7, 206,
+            ],
+        );
+        let sdk_iid = h.store(48, &Interface::SdkConfiguration12_1.iid());
+        let factory_iid = h.store(64, &Interface::DeviceFactory12.iid());
+        let iid = h.store(80, &Interface::Device12_16.iid());
+        let path = h.store(96, b"./\0");
+        let data = h.base + 112;
+        let f = frame(&mut h, 800, &[class, sdk_iid, output], None);
+        let result =
+            ready(process.invoke_export(&mut h, &mut Backend, Export::D3D12GetInterface, f))
+                .unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let sdk = memory::pointer(&h, output).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        for version in [0, 612, 621, 722] {
+            assert_eq!(call!(sdk, 3, &[version, path]), Err(Error::UNSUPPORTED));
+        }
+        assert_eq!(call!(sdk, 4, &[620, path, iid, output]), Err(NO_INTERFACE));
+        assert_eq!(memory::pointer(&h, output).unwrap(), sdk);
+        assert_eq!(call!(sdk, 3, &[620, path]), Ok(0));
+        assert_eq!(call!(sdk, 4, &[618, path, factory_iid, output]), Ok(0));
+        let old = memory::pointer(&h, output).unwrap();
+        assert_eq!(call!(old, 9, &[0, 0xb000, iid, 0]), Err(NO_INTERFACE));
+        process
+            .bind_d3d12_device(&mut h, &Backend, 0, output)
+            .unwrap();
+        let dev = memory::pointer(&h, output).unwrap();
+        call!(dev, 0, &[iid, output]).unwrap();
+        let extended = memory::pointer(&h, output).unwrap();
+        assert_eq!(
+            h.interface(dev).unwrap().id,
+            h.interface(extended).unwrap().id
+        );
+        let mut format = None;
+        for version in [618, 620, 722, 619] {
+            h.store(112, &[0xaa; 16]);
+            h.store(112, &28u32.to_le_bytes());
+            let f = frame(&mut h, 800, &[extended, 3, data, 12, version], None);
+            let result = ready(process.invoke_frame(&mut h, &mut Backend, 103, f)).unwrap();
+            assert_eq!(result.value, ReturnValue::HResult(0));
+            if width == PointerWidth::Bits32 {
+                assert_eq!(result.x86_stack_argument_bytes, 20);
+            }
+            let bytes = memory::read::<16>(&h, data).unwrap();
+            assert_eq!(format.get_or_insert(bytes), &bytes);
+            assert_ne!(memory::at_u32(&bytes, 4) & 0x4000, 0);
+            assert_eq!(bytes[12..], [0xaa; 4]);
+        }
+        for (size, version) in [(16, 621), (16, 721), (12, 620)] {
+            h.store(112, &[0xcc; 16]);
+            assert_eq!(
+                call!(extended, 103, &[53, data, size, version]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(memory::read::<16>(&h, data).unwrap(), [0xcc; 16]);
+        }
+    }
+}

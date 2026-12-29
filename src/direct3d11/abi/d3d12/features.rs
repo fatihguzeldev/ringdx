@@ -2,7 +2,12 @@ use super::*;
 
 // Keep input words and ABI padding intact, including the byte-sized
 // PlaneCount output and pointer-bearing Agility SDK structures.
-pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>) -> Result<u64> {
+pub(super) fn check(
+    h: &mut impl Host,
+    device: &api::Device,
+    args: Arguments<'_>,
+    sdk: u32,
+) -> Result<u64> {
     let feature = args.u32(0);
     let address = args[1];
     let size = args.u32(2) as usize;
@@ -228,6 +233,15 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
         // Fully output-only option structs. Zero is the documented absence
         // value for DXR, VRS, mesh shaders, sampler feedback and work graphs.
         _ => data.fill(0),
+    }
+    // Only tiered capabilities introduced with the 620 query are clamped.
+    // Input-keyed format queries and earlier tiers are never rewritten.
+    if sdk < 620 {
+        match feature {
+            59 => data[8..].fill(0),
+            63 | 67 => data.fill(0),
+            _ => {}
+        }
     }
     memory::bytes(h, address, data)
 }

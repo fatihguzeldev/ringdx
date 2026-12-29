@@ -10,6 +10,7 @@ use crate::{
 };
 use std::rc::Rc;
 
+mod agility;
 mod commands;
 mod descriptors;
 mod features;
@@ -25,11 +26,14 @@ use commands::Child;
 pub(super) struct Bindings {
     pub(super) devices: api::Devices,
     handles: descriptors::Handles,
+    agility: agility::Configuration,
     maps: std::collections::HashMap<u64, resource::ActiveMap>,
 }
 
 #[derive(Clone)]
 pub(super) enum Object {
+    Configuration(Rc<()>),
+    Factory(Rc<agility::Factory>),
     Descriptors(Rc<Child<descriptors::Descriptors>>),
     QueryHeap(Rc<Child<api::QueryHeap>>),
     Heap(Rc<Child<heap::Heap>>),
@@ -49,6 +53,8 @@ pub(super) enum Object {
 impl Object {
     pub(super) fn primary(&self) -> Interface {
         match self {
+            Self::Configuration(_) => Interface::SdkConfiguration12_1,
+            Self::Factory(_) => Interface::DeviceFactory12,
             Self::Allocator(_) => Interface::CommandAllocator12,
             Self::Root(_) => Interface::RootSignature12_1,
             Self::Pipeline(_) => Interface::PipelineState12_1,
@@ -57,7 +63,7 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_10,
+            Self::Device(_) => Interface::Device12_16,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
             Self::Texture(_) | Self::Buffer(_) | Self::Feedback(_) => Interface::Resource12_2,
@@ -66,6 +72,8 @@ impl Object {
 
     pub(super) fn native_owner(&self) -> (usize, WeakNative) {
         match self {
+            Self::Configuration(c) => (0, super::weak_native(c)),
+            Self::Factory(f) => (0, super::weak_native(f)),
             Self::Descriptors(h) => (0, super::weak_native(h)),
             Self::QueryHeap(h) => (0, super::weak_native(h)),
             Self::Heap(h) => (0, super::weak_native(h)),
@@ -85,6 +93,7 @@ impl Object {
 
     fn parent(&self, devices: &api::Devices) -> Result<api::Device> {
         Ok(match self {
+            Self::Configuration(_) | Self::Factory(_) => return Err(NO_INTERFACE),
             Self::Allocator(a) => a.device.clone(),
             Self::Root(r) => r.device.clone(),
             Self::Pipeline(p) => p.device.clone(),
@@ -153,6 +162,17 @@ impl Process {
         renderer: &impl Renderer,
         [adapter, minimum, iid, output]: [u64; 4],
     ) -> Result<u64> {
+        let sdk = self.explicit.agility.runtime(host)?;
+        self.create_with_sdk(host, renderer, [adapter, minimum, iid, output], sdk)
+    }
+
+    fn create_with_sdk(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        [adapter, minimum, iid, output]: [u64; 4],
+        sdk: u32,
+    ) -> Result<u64> {
         let adapter = if adapter == 0 {
             self.factory.enum_adapter(0)?
         } else {
@@ -167,7 +187,9 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_10.derives(interface) {
+        if !Interface::Device12_16.derives(interface)
+            || (interface.derives(Interface::Device12_16) && sdk < 620)
+        {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
@@ -192,6 +214,7 @@ impl Process {
             Public::D3d12(Object::Device(device)),
             interface,
         )?;
+        self.explicit.agility.created = true;
         Ok(0)
     }
 
@@ -231,7 +254,7 @@ impl Process {
     ) -> Result<u64> {
         let signature = object.primary().signature(slot).ok_or(NO_INTERFACE)?;
         args.count(usize::from(signature.args) - 1)?;
-        if slot == 7 && !matches!(object, Object::Device(_)) {
+        if slot == 7 && object.primary().derives(Interface::DeviceChild12) {
             let parent = object.parent(&self.explicit.devices)?;
             if args[1] == 0 {
                 return Err(super::POINTER);
@@ -239,6 +262,9 @@ impl Process {
             return self.publish12(host, args[0], args[1], Object::Device(parent));
         }
         match object {
+            Object::Configuration(_) | Object::Factory(_) => {
+                self.agility_call(host, renderer, object, slot, args)
+            }
             Object::Buffer(_) | Object::Texture(_) | Object::Feedback(_) => {
                 self.resource12(host, renderer, id, object, slot, args)
                     .await
@@ -388,7 +414,28 @@ impl Process {
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 39 | 41 | 51 => self.create_commands(host, d, slot, args),
-            13 => features::check(host, &d, args),
+            13 | 103 => {
+                let sdk = if slot == 103 {
+                    agility::caller(args.u32(3))?
+                } else {
+                    619
+                };
+                features::check(host, &d, args, sdk)
+            }
+            79 | 88 => {
+                let desc = memory::read::<56>(host, args[0])?;
+                if memory::at_u32(&desc, 52) != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                self.descriptors12(host, d, 22, args)
+            }
+            85..=87 | 89..=91 => {
+                let legacy = [18, 19, 17, 22, 20, 21, 71][slot as usize - 85];
+                self.descriptors12(host, d, legacy, args)
+            }
+            92 if args.u32(1) == 0 => {
+                self.create_commands(host, d, 39, Arguments::new(&[args[0], args[2], args[3]]))
+            }
             14 | 15 | 17..=24 | 71 => self.descriptors12(host, d, slot, args),
             25 | 56 | 68 => heap::allocation(host, slot, args),
             26 => heap::custom(host, args),

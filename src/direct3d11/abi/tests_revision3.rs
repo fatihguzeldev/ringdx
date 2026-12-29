@@ -43,6 +43,22 @@ fn query1_round_trips_queue_context_on_shared_com_identity() {
                 ready(process.invoke(&mut host, &mut renderer, $object, $slot, $args))
             };
         }
+        // The unsupported creation must neither publish a handle nor
+        // validate as supported when the guest only requests a probe.
+        let denied = host.store(
+            224,
+            &[4u32, 4, 1, 1, 28, 1, 0, 0, 0x20, 0, 0x80000, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        let empty = host.store(280, &[0; 8]);
+        for addr in [0, empty] {
+            assert_eq!(
+                call!(device, 54, &[denied, 0, addr]),
+                Err(Error::UNSUPPORTED)
+            );
+            assert_eq!(memory::pointer(&host, empty).unwrap(), 0);
+        }
         assert_eq!(call!(device, 60, &[input, 0]).unwrap(), 1);
         call!(device, 60, &[input, query_out]).unwrap();
         let query = memory::pointer(&host, query_out).unwrap();

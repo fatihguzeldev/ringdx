@@ -274,6 +274,10 @@ fn context1_output_state_interfaces_use_native_descriptor_sizes() {
         let desc = host.store(128, &blend);
         ready(process.invoke(&mut host, backend, device, 45, &[desc, state_out])).unwrap();
         let blend1 = memory::pointer(&host, state_out).unwrap();
+        ready(process.invoke(&mut host, backend, device, 45, &[desc, base_out])).unwrap();
+        let again = memory::pointer(&host, base_out).unwrap();
+        assert_eq!(again, blend1);
+        ready(process.invoke(&mut host, backend, again, 2, &[])).unwrap();
         ready(process.invoke(&mut host, backend, blend1, 8, &[descriptor_out])).unwrap();
         let observed = memory::read::<328>(&host, descriptor_out).unwrap();
         assert_eq!(&observed[12..16], &1u32.to_le_bytes());
@@ -296,6 +300,10 @@ fn context1_output_state_interfaces_use_native_descriptor_sizes() {
         let desc = host.store(128, &raster);
         ready(process.invoke(&mut host, backend, device, 46, &[desc, state_out])).unwrap();
         let rasterizer = memory::pointer(&host, state_out).unwrap();
+        ready(process.invoke(&mut host, backend, device, 46, &[desc, base_out])).unwrap();
+        let again = memory::pointer(&host, base_out).unwrap();
+        assert_eq!(again, rasterizer);
+        ready(process.invoke(&mut host, backend, again, 2, &[])).unwrap();
         ready(process.invoke(&mut host, backend, rasterizer, 8, &[descriptor_out])).unwrap();
         assert_eq!(memory::read::<44>(&host, descriptor_out).unwrap(), raster);
         host.store(168, &4u32.to_le_bytes());

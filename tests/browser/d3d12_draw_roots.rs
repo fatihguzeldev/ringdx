@@ -1,6 +1,9 @@
 // Each 2x1 target pixel is covered by one white triangle. The VBV selects
 // its location and the corresponding indirect b1 value supplies its color.
-async fn verify_draw_roots(renderer: &mut Renderer) -> Result<(), JsValue> {
+async fn verify_draw_roots(
+    renderer: &mut Renderer,
+    phase: &js_sys::Function,
+) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     for cbv in [false, true] {
         let mut h = mapped_guest::Guest::new(&[0; 1024], 1536);
@@ -155,8 +158,11 @@ async fn verify_draw_roots(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(list, 9, &[]);
         h.host.memory[736..744].copy_from_slice(&list.to_le_bytes());
         let before = renderer.statistics().readbacks;
+        phase.call1(&JsValue::NULL, &"draw-roots".into())?;
         call!(queue, 10, &[1, 736]);
+        phase.call1(&JsValue::NULL, &"draw-read".into())?;
         call!(result, 8, &[0, 0, 64]);
+        phase.call1(&JsValue::NULL, &JsValue::NULL)?;
         if renderer.statistics().readbacks != before + 1 {
             return Err(js("unexpected indirect draw readback"));
         }

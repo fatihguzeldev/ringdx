@@ -52,7 +52,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         .map_err(js)?;
     verify_indirect_inputs(renderer, &device, phase).await?;
     verify_indirect_roots(renderer, phase).await?;
-    verify_draw_roots(renderer).await?;
+    verify_draw_roots(renderer, phase).await?;
     verify_persistent_copy(renderer, &device, phase).await?;
     nonuniform(renderer, &device)
         .await

@@ -1020,11 +1020,33 @@ pub(super) fn stage(
     library: Option<&super::library::Entry>,
     at: usize,
 ) -> Result<super::Program> {
-    let first = match library {
+    let mut first = match library {
         Some(entry) => Values::library(records, at, entry.body, entry.count)?,
         None => Values::parse(records, at, 0, if profile.stage == 3 { 2 } else { 1 })?,
     };
     let md = Metadata::new(records, &first.values, at)?;
+    // A library can place the patch function anywhere in the module. Its
+    // global references contribute to the same hull resource declarations.
+    let second = if profile.stage == 3 {
+        Some(if let Some(entry) = library {
+            let [patch, ..] = *md.property(entry.metadata[4], 3)? else {
+                return Err(invalid(at));
+            };
+            let Value::Function {
+                body: Some(index), ..
+            } = md.value(patch)?
+            else {
+                return Err(invalid(at));
+            };
+            let values = Values::library(records, at, index, entry.count)?;
+            first.globals.extend(&values.globals);
+            values
+        } else {
+            Values::parse(records, at, 1, 2)?
+        })
+    } else {
+        None
+    };
     let mut words = vec![profile.stage << 16 | 0x51, 0];
     let mut sig = declarations::declarations(
         &mut words,
@@ -1036,8 +1058,8 @@ pub(super) fn stage(
     )?;
     let sample_index = sig.sample_index;
     if let Some(hull) = sig.hull.take() {
-        let second = Values::parse(records, at, 1, 2)?;
-        let (control, patch) = if hull.entry == 0 {
+        let second = second.ok_or_else(|| invalid(at))?;
+        let (control, patch) = if library.is_some() || hull.entry == 0 {
             (first, second)
         } else {
             (second, first)
@@ -1045,7 +1067,7 @@ pub(super) fn stage(
         words.extend(hull.control);
         sig = function(&mut words, sig, control, records, hull.entry, false, at)?;
         words.extend(hull.patch);
-        function(&mut words, sig, patch, records, 1 - hull.entry, true, at)?;
+        function(&mut words, sig, patch, records, hull.patch_entry, true, at)?;
     } else {
         function(
             &mut words,

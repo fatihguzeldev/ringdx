@@ -76,21 +76,22 @@ pub(super) fn exports(
             continue;
         }
         let stage = md.number(md.property_id(props, 8)?.ok_or_else(|| invalid(at))?)?;
-        if !matches!(stage, 0..=2 | 5) {
+        if stage > 5 {
             return Err(ShaderError::unsupported(at, "DXIL library stage"));
         }
         // Bound repeated declaration scans and expanded code separately.
         work = work
             .checked_sub(scan)
             .ok_or_else(|| ShaderError::unsupported(at, "DXIL library work limit"))?;
-        let [inputs, outputs] = match *md.node(signature)? {
-            [] if stage == 5 && signature == 0 => [0, 0],
-            [inputs, outputs, 0] if stage != 5 => [inputs, outputs],
+        let [inputs, outputs, patch] = match *md.node(signature)? {
+            [] if stage == 5 && signature == 0 => [0; 3],
+            [inputs, outputs, patch] if stage != 5 => [inputs, outputs, patch],
             _ => return Err(invalid(at)),
         };
         let template = container(
             &signature_rows(&md, inputs, at)?,
             &signature_rows(&md, outputs, at)?,
+            &signature_rows(&md, patch, at)?,
             root,
         );
         let parts = Parts::parse(&template)?;
@@ -159,6 +160,19 @@ fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
             18 => 68,
             19 => 67,
             20 => 69,
+            // DXBC distinguishes triangle, quad and isoline factors. The
+            // domain and partitioning are declared on the hull/domain stage.
+            25 => match indices.len() {
+                4 => 11,
+                3 => 13,
+                2 => 15,
+                _ => return Err(invalid(at)),
+            },
+            26 => match indices.len() {
+                2 => 12,
+                1 => 14,
+                _ => return Err(invalid(at)),
+            },
             _ => return Err(ShaderError::unsupported(at, "DXIL library semantic")),
         };
         let (first, cols, col) = (md.number(first)?, md.number(cols)?, md.number(col)?);
@@ -199,14 +213,15 @@ fn signature_rows(md: &Metadata<'_>, list: u64, at: usize) -> Result<Vec<u8>> {
 }
 
 // Feed the same signature checks and program writer as standalone shaders.
-fn container(input: &[u8], output: &[u8], root: Option<&[u8]>) -> Vec<u8> {
-    let count = 3 + usize::from(root.is_some());
+fn container(input: &[u8], output: &[u8], patch: &[u8], root: Option<&[u8]>) -> Vec<u8> {
+    let count = 3 + usize::from(patch.len() > 8) + usize::from(root.is_some());
     let mut bytes = vec![0; 32 + 4 * count];
     bytes[..4].copy_from_slice(b"DXBC");
     bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
     bytes[28..32].copy_from_slice(&(count as u32).to_le_bytes());
     for (i, (tag, part)) in [(b"ISGN", input), (b"OSGN", output), (b"SHEX", &[][..])]
         .into_iter()
+        .chain((patch.len() > 8).then_some((b"PCSG", patch)))
         .chain(root.map(|part| (b"RTS0", part)))
         .enumerate()
     {

@@ -12,6 +12,7 @@ pub(super) struct FeedbackMap {
 
 pub(super) struct Hull {
     pub entry: u32,
+    pub patch_entry: u32,
     pub control: Vec<u32>,
     pub patch: Vec<u32>,
 }
@@ -232,6 +233,7 @@ pub(super) fn declarations(
         output_points = Some(outs);
         hull = Some(Hull {
             entry,
+            patch_entry: patch,
             control: vec![0x0100_0072, 0x0200_005f, 0x0001_6000],
             patch: vec![0x0100_0073],
         });

@@ -194,6 +194,29 @@ mod tests {
     }
 
     #[test]
+    fn library_resolves_hull_patch_function_and_domain_signature_by_entry() {
+        use crate::shaders::dxbc::{DomainShader, Export, HullShader, registers};
+        let exports = Export::parse(
+            fixture!("tessellation.lib").to_vec(),
+            &["controls", "evaluate"].into_iter().collect(),
+        )
+        .unwrap();
+        assert_eq!(exports.len(), 2);
+        let get = |name| {
+            registers(&exports.iter().find(|s| s.name == name).unwrap().code)
+                .unwrap()
+                .0
+        };
+        let hull = HullShader::parse(&get("controls")).unwrap();
+        let domain = DomainShader::parse(&get("evaluate")).unwrap();
+        assert_eq!(hull.phases().len(), 2);
+        assert_eq!(domain.patch_read_masks(), &[0, 0, 0, 1]);
+        hull.link_domain(&domain).unwrap();
+        validate(hull.source());
+        validate(domain.source());
+    }
+
+    #[test]
     fn library_rejects_bad_names_and_metadata_references() {
         let parts =
             crate::shaders::dxbc::container::Parts::parse(fixture!("material.lib")).unwrap();

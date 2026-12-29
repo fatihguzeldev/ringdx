@@ -727,3 +727,271 @@ fn fullscreen_ex_mode_follows_the_live_output_across_factory_device_and_chain_ge
     hidden.reset(4, window).unwrap();
     assert_eq!(hidden.check_device_state(), Ok(PresentStatus::Presented));
 }
+
+fn sdk_device(
+    objects: &mut Objects,
+    factory: ObjectId,
+    width: PointerWidth,
+    adapter: u32,
+) -> ObjectId {
+    let eight = factory.interface() == Interface::Factory8;
+    let mut params = [0; 72];
+    let hwnd = match (eight, width) {
+        (true, _) => 24,
+        (_, PointerWidth::Bits32) => 28,
+        (_, PointerWidth::Bits64) => 32,
+    };
+    let size = match (eight, width) {
+        (true, PointerWidth::Bits32) => 52,
+        (true, PointerWidth::Bits64) => 56,
+        (_, PointerWidth::Bits32) => 56,
+        (_, PointerWidth::Bits64) => 64,
+    };
+    params[size..].fill(0xcd);
+    params[8] = 21;
+    params[if eight { 20 } else { 24 }] = 1;
+    params[hwnd] = 11;
+    params[hwnd + if width == PointerWidth::Bits32 { 4 } else { 8 }] = 1;
+    let create = DeviceCreation {
+        adapter,
+        device_type: 1,
+        focus_window: 12,
+        behavior: 0x40,
+    };
+    let before = params;
+    for (bad, error) in [
+        (
+            DeviceCreation {
+                adapter: 99,
+                device_type: 2,
+                ..create
+            },
+            Error::INVALID_CALL,
+        ),
+        (
+            DeviceCreation {
+                device_type: 2,
+                ..create
+            },
+            Error::NOT_AVAILABLE,
+        ),
+    ] {
+        assert_eq!(
+            objects.create_device(factory, 1, bad, width, &mut params, [16, 16], None),
+            Err(error)
+        );
+        assert_eq!(params, before);
+        assert_eq!(objects.entries.len(), 1);
+        assert_eq!(objects.entry(factory).unwrap().count, 1);
+    }
+    let device = objects
+        .create_device(factory, 1, create, width, &mut params, [16, 16], None)
+        .unwrap();
+    assert_eq!(&params[size..], &before[size..]);
+    assert_eq!(
+        objects.device(device).unwrap().creation_parameters(),
+        create
+    );
+    device
+}
+
+#[test]
+fn d3d8_sdk_resources_keep_native_iids_counts_and_descriptor_guards() {
+    use crate::directdraw::DisplaySession;
+    fn check(o: &mut Objects, id: ObjectId, iid: [u8; 16], bytes: usize) {
+        let refs = o.entry(id).unwrap().count;
+        assert_eq!(o.query_interface(id, &iid), Ok(id));
+        assert_eq!(o.query_interface(id, &Interface::Unknown.iid()), Ok(id));
+        assert_eq!(o.query_interface(id, &[0xff; 16]), Err(NO_INTERFACE));
+        assert_eq!(o.entry(id).unwrap().count, refs + 2);
+        o.release(id).unwrap();
+        assert_eq!(o.release(id), Ok(refs));
+        if bytes != 0 {
+            let mut out = [0xcd; 36];
+            assert_eq!(
+                o.get_desc(id, &mut out[..bytes - 1]),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(out, [0xcd; 36]);
+            o.get_desc(id, &mut out).unwrap();
+            assert!(out[bytes..].iter().all(|&x| x == 0xcd));
+        }
+    }
+    // Native byte order from the SDK interfaces in d3d8.h.
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (sdk, installed) in [
+            (120, SdkProfile::D3d8),
+            (120, SdkProfile::D3d81),
+            (220, SdkProfile::D3d81),
+        ] {
+            assert!(direct3d_create8(220, SdkProfile::D3d8, DisplaySession::default()).is_none());
+            let mut o = Objects::new(31);
+            let f = o
+                .export_factory(
+                    direct3d_create8(sdk, installed, DisplaySession::default()).unwrap(),
+                )
+                .unwrap();
+            check(
+                &mut o,
+                f,
+                0xdae8d91d771c404db0cf98fefdff9512u128.to_be_bytes(),
+                0,
+            );
+            let d = sdk_device(&mut o, f, width, 0);
+            check(
+                &mut o,
+                d,
+                0xdfe58573e88fd54186b6d7b48547b6cfu128.to_be_bytes(),
+                0,
+            );
+            let chain = o.swap_chain(d, 0).unwrap();
+            check(
+                &mut o,
+                chain,
+                0x8b088c92b9766b4ca536a590853876cdu128.to_be_bytes(),
+                0,
+            );
+            let back = o.back_buffer(chain, 0).unwrap();
+            check(
+                &mut o,
+                back,
+                0xcaeb6eb926b3a54e882f2ff5bae021ddu128.to_be_bytes(),
+                32,
+            );
+            o.release(back).unwrap();
+            o.release(chain).unwrap();
+            for (kind, iid, size) in [
+                (
+                    BufferKind::Vertex,
+                    0xc7eaee8af905d444b591000b0df1cb95u128.to_be_bytes(),
+                    24,
+                ),
+                (
+                    BufferKind::Index16,
+                    0x9a9c680e3d05a0449d92db0e3d750f86u128.to_be_bytes(),
+                    20,
+                ),
+            ] {
+                let b = o
+                    .device_mut(d)
+                    .unwrap()
+                    .create_buffer(kind, 64, Usage(0), Pool::Managed)
+                    .unwrap();
+                let id = o.export_buffer(d, b).unwrap();
+                check(&mut o, id, iid, size);
+                assert_eq!(o.query_interface(id, &Interface::Resource8.iid()), Ok(id));
+                o.release(id).unwrap();
+                o.release(id).unwrap();
+            }
+            for (kind, iid) in [
+                (
+                    TextureKind::Texture2D,
+                    0x75d5cde46628014fb12e7eece1ec9358u128.to_be_bytes(),
+                ),
+                (
+                    TextureKind::Cube,
+                    0x68b9e53eca2a344c8bb57e0c3d19b750u128.to_be_bytes(),
+                ),
+                (
+                    TextureKind::Volume,
+                    0xfaaa8a4b0f14ba429131597eafaa2eadu128.to_be_bytes(),
+                ),
+            ] {
+                let tex = o
+                    .device_mut(d)
+                    .unwrap()
+                    .create_texture(
+                        kind,
+                        8,
+                        8,
+                        if kind == TextureKind::Volume { 2 } else { 1 },
+                        1,
+                        PixelFormat::Argb8888,
+                        Usage(0),
+                        Pool::Managed,
+                    )
+                    .unwrap();
+                let id = o.export_texture(d, tex).unwrap();
+                check(&mut o, id, iid, 0);
+                for base in [Interface::Resource8, Interface::BaseTexture8] {
+                    assert_eq!(o.query_interface(id, &base.iid()), Ok(id));
+                    o.release(id).unwrap();
+                }
+                let level = o.texture_level(id, 0, 0).unwrap();
+                if kind == TextureKind::Volume {
+                    check(
+                        &mut o,
+                        level,
+                        0xf54973bdf114e4429c79972380db40c0u128.to_be_bytes(),
+                        32,
+                    )
+                } else {
+                    check(
+                        &mut o,
+                        level,
+                        0xcaeb6eb926b3a54e882f2ff5bae021ddu128.to_be_bytes(),
+                        32,
+                    )
+                }
+                o.release(level).unwrap();
+                o.release(id).unwrap();
+            }
+            o.release(d).unwrap();
+            o.release(f).unwrap();
+            assert!(o.entries.is_empty());
+        }
+    }
+}
+
+#[test]
+fn d3d9_selects_the_same_secondary_adapter_as_dxgi_on_both_layouts() {
+    use crate::{
+        directdraw::{DisplayMode, DisplaySession},
+        dxgi,
+    };
+    let mode = DisplayMode::new(640, 480, 32, 60);
+    let mut displays = DisplaySession::with_modes(mode, vec![mode], 8 << 20).unwrap();
+    let guid = [0x45; 16];
+    displays
+        .add_attached_display(guid, 99, mode, vec![mode], 8 << 20)
+        .unwrap();
+    let inventory = dxgi::Factory::new(vec![
+        dxgi::AdapterDesc::new(1),
+        dxgi::AdapterDesc::new(2).with_legacy_id(guid),
+    ])
+    .unwrap();
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for factory in [
+            direct3d_create9(32, displays.clone()).unwrap(),
+            direct3d_create9ex(32, displays.clone()).unwrap(),
+        ] {
+            let mut o = Objects::new(43);
+            let f = o.export_factory(factory).unwrap();
+            let d = sdk_device(&mut o, f, width, 1);
+            let device = o.device(d).unwrap();
+            let index = device.creation_parameters().adapter;
+            let factory = device.factory();
+            assert_eq!(factory.adapter_monitor(index), Some(99));
+            let selected = inventory.enum_adapter(index).unwrap();
+            assert_eq!(
+                selected.desc().legacy_id(),
+                Some(factory.adapter_guid(index).unwrap())
+            );
+            if device.version() == Version::D3d9Ex {
+                assert_eq!(factory.adapter_luid(index).unwrap(), selected.desc().luid);
+            }
+            let mut id = [0xa5; 1104];
+            assert_eq!(
+                factory.adapter_identifier(99, 0, &mut id),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(id, [0xa5; 1104]);
+            factory.adapter_identifier(index, 0, &mut id).unwrap();
+            assert_eq!(&id[1080..1096], &guid);
+            assert_eq!(&id[1100..], &[0xa5; 4]);
+            o.release(d).unwrap();
+            o.release(f).unwrap();
+            assert!(o.entries.is_empty());
+        }
+    }
+}

@@ -31,7 +31,7 @@ impl Probe {
             .register_present_window(window, canvas)
             .map_err(js)?;
         let measurement = async {
-            let (mut chain, event) = browser_waitable_chain(renderer, window, extent).await?;
+            let (mut chain, event) = browser_waitable_chain(renderer, window, extent, (latency + 1).max(3)).await?;
             chain.set_maximum_frame_latency(latency).map_err(js)?;
             let baseline = renderer.statistics().readbacks;
             for frame in 0..frames {
@@ -297,7 +297,7 @@ async fn verify_dxgi_waitable_retirement(
         task::{Context, Waker},
     };
 
-    let (mut chain, guest_handle) = browser_waitable_chain(renderer, window, [4, 2]).await?;
+    let (mut chain, guest_handle) = browser_waitable_chain(renderer, window, [4, 2], 3).await?;
     let mut initial = pin!(guest_handle.wait());
     if !matches!(
         initial
@@ -369,6 +369,7 @@ async fn browser_waitable_chain(
     renderer: &mut Renderer,
     window: u64,
     [width, height]: [u32; 2],
+    buffer_count: u32,
 ) -> Result<(ringdx::dxgi::SwapChain, ringdx::dxgi::FrameLatencyEvent), JsValue> {
     use ringdx::dxgi;
     let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
@@ -381,7 +382,7 @@ async fn browser_waitable_chain(
                 width,
                 height,
                 format: PixelFormat::Abgr8888,
-                buffer_count: 3,
+                buffer_count,
                 effect: dxgi::SwapEffect::FlipSequential,
                 output: dxgi::Output::Window {
                     handle: window,

@@ -97,7 +97,9 @@ async function recordWaitable(probe, refreshHz, latency, warm, samples) {
         row.waitStartedAt = time();
       } else if (phase === 1) {
         row.guestBlockedMs = time() - row.waitStartedAt;
+        row.startCpu = performance.now();
       } else {
+        row.presentCpuMs = performance.now() - row.startCpu;
         row.acceptedAt = time();
         row.outstandingPayloadBytes = ++outstanding * frameBytes;
         accepted.push(row);
@@ -115,17 +117,18 @@ async function recordWaitable(probe, refreshHz, latency, warm, samples) {
     }
     return {
       name: `dxgi-waitable-${refreshHz === null ? "stock-raf" : `virtual-${refreshHz}hz`}-latency-${latency}`,
-      timingFields: ["guestBlockedMs", "acceptedToHandoffMs", "browserTimerJitterMs", "outstandingPayloadBytes"],
+      timingFields: ["guestBlockedMs", "acceptedToHandoffMs", "browserTimerJitterMs", "outstandingPayloadBytes", "presentCpuMs"],
       ringdx: measured.map(row => [
         row.guestBlockedMs,
         row.acceptedToHandoffMs,
         Math.abs(row.browserRefreshInterval - median),
         row.outstandingPayloadBytes,
+        row.presentCpuMs,
       ]),
       stats: {
         requestedVirtualRefreshHz: refreshHz,
         observedBrowserRefreshHz: 1_000 / median,
-        renderSlots: 2,
+        renderSlots: Math.max(2, latency),
         waitableFrameLatency: latency,
         peakOutstandingPayloadBytes: peakOutstanding,
         internalReadbacks: maps,
@@ -146,7 +149,17 @@ try {
   const samples = Number(query.get("samples"));
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
-  for (const [width, height] of [[640, 480], [3840, 2160]]) {
+  await probe.verify_submitted_shares();
+  for (const count of [1, 64, 1024]) {
+    const rows = await probe.measure_offers(count, samples, () => performance.now());
+    scenarios.push({
+      name: `offer-${count}`,
+      timingFields: ["offerMs", "discardMs", "reclaimMs", "discardedBytes", "reloadBytes"],
+      ringdx: Array.from({ length: samples }, (_, i) => Array.from(rows.slice(5 * i, 5 * i + 5))),
+      stats: { resources: count, liveTextureBytes: 256 * count, internalReadbacks: 0 },
+    });
+  }
+  for (const [width, height] of [[640, 480], [1280, 720], [1920, 1080], [3840, 2160]]) {
     for (const [kind, name] of ["full", "dirty", "dirty-and-scroll"].entries()) {
       const canvas = document.createElement("canvas");
       canvas.width = width;
@@ -178,7 +191,7 @@ try {
     });
   }
   for (const refreshHz of [null, 60, 120]) {
-    for (const latency of [1, 2]) {
+    for (const latency of [1, 2, 3]) {
       scenarios.push(await recordWaitable(probe, refreshHz, latency, warm, samples));
     }
   }

@@ -155,6 +155,8 @@ impl Probe {
         context
             .clear_render_target_view(&mut self.renderer, &target, [1.0, 0.25, 0.0, 0.5])
             .map_err(js)?;
+        // Publish D3D11 writes before the D3D9Ex consumer, without a CPU wait.
+        context.flush(&mut self.renderer).map_err(js)?;
         reader
             .color_fill(
                 &mut self.renderer,
@@ -205,6 +207,9 @@ impl Probe {
         context
             .clear_render_target_view(&mut self.renderer, &target, [0.0, 0.0, 1.0, 0.0])
             .map_err(js)?;
+        reader
+            .stretch_rect(&mut self.renderer, &surface, None, &blit, None, 0)
+            .map_err(js)?;
         drop((texture, target, shared, surface, imported));
         if device.open_shared_resource(&registry, handle).is_ok() {
             return Err(js(
@@ -212,6 +217,13 @@ impl Probe {
             ));
         }
         context.flush(&mut self.renderer).map_err(js)?;
+        reader.get_render_target_data(&mut self.renderer, &blit, &read).await.map_err(js)?;
+        if !read.image().try_read(|bytes| bytes.chunks_exact(4).all(|px| px == [0, 0, 255, 0])).map_err(js)?
+            || self.renderer.statistics().readbacks != before.readbacks + 2
+            || self.renderer.statistics().texture_bytes_uploaded != before.texture_bytes_uploaded
+        {
+            return Err(js("a queued shared write was lost when its last guest reference was released"));
+        }
         Ok(())
     }
     pub async fn verify_d3d9_scaled_copy(&mut self) -> Result<(), JsValue> {

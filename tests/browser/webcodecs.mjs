@@ -27,6 +27,95 @@ async function rejected(operation, name) {
   if (error?.name !== name) throw Error(`Expected codec ${name}, got ${error}`);
 }
 
+// Compare the frame captured from DXGI and the subsequently decoded, lossy
+// result independently. Sample every column before encoding and interior
+// points after encoding to allow chroma subsampling at the dirty boundaries.
+function expectedPixel(decoded, index, x) {
+  const width = decoded[0].width;
+  const source = index === 2 && x < width / 4 ? 1 : index === 1 && x < width / 2 ? 0 : index;
+  const g = gray(decoded[source]) / 2;
+  return [source === 1 ? g + 127.5 : g, g, g];
+}
+
+function decodedPixel(frame, x, y) {
+  const { data, layout, format, bt709, fullRange } = frame;
+  const [luma, u, v] = layout;
+  const code = data[luma.offset + y * luma.stride + x];
+  const base = u.offset + (y >> 1) * u.stride;
+  const planar = format === "I420";
+  const cb = data[base + (planar ? x >> 1 : x & ~1)];
+  const cr = data[planar ? v.offset + (y >> 1) * v.stride + (x >> 1) : base + (x | 1)];
+  const a = fullRange ? code : (code - 16) * 255 / 219;
+  const b = (cb - 128) * (fullRange ? 1 : 255 / 224);
+  const c = (cr - 128) * (fullRange ? 1 : 255 / 224);
+  return bt709
+    ? [a + 1.5748 * c, a - 0.187324 * b - 0.468124 * c, a + 1.8556 * b]
+    : [a + 1.402 * c, a - 0.344136 * b - 0.714136 * c, a + 1.772 * b];
+}
+
+function checkPixels(frame, decoded, index, encoded) {
+  const { width, height } = decoded[0];
+  let rgba;
+  if (!encoded) {
+    const output = new OffscreenCanvas(width, height).getContext("2d");
+    output.drawImage(frame, 0, 0);
+    rgba = output.getImageData(0, 0, width, height).data;
+  }
+  let maxError = 0;
+  for (let x = encoded ? 4 : 0; x < width; x += encoded ? 8 : 1) {
+    const expected = expectedPixel(decoded, index, x);
+    for (let y = encoded ? 4 : 0; y < height; y += encoded ? 8 : 1) {
+      const offset = (y * width + x) * 4;
+      const actual = encoded ? decodedPixel(frame, x, y) : rgba.subarray(offset, offset + 3);
+      const error = Math.max(...expected.map((v, i) => Math.abs(v - actual[i])));
+      if (!(error <= (encoded ? 17 : 4)))
+        throw Error(`${encoded ? "VP8" : "DXGI"} frame ${index} at ${x},${y} expected ${expected}, got ${actual}`);
+      maxError = Math.max(maxError, error);
+    }
+  }
+  return maxError;
+}
+
+async function presentBatch(probe, canvas, decoded, frames, fallback) {
+  const first = decoded[0];
+  const { width, height } = first;
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("webgpu");
+  const configure = context.configure;
+  let format;
+  context.configure = function (options) {
+    const selected = { ...options };
+    if (fallback) delete selected.toneMapping;
+    format = selected.format;
+    return configure.call(this, selected);
+  };
+  const flags = frame => Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2);
+  const data = new Uint8Array(first.data.length * decoded.length);
+  const timeline = [];
+  try {
+    for (const [i, frame] of decoded.entries()) {
+      if (flags(frame) !== flags(first) || frame.data.length !== first.data.length ||
+          frame.width !== width || frame.height !== height || frame.layout[0].stride !== first.layout[0].stride)
+        throw Error("Unexpected layout change in a single video batch");
+      data.set(frame.data, i * first.data.length);
+    }
+    await probe.verify_webcodecs_batch(canvas, data, first.layout[0].stride, flags(first),
+      Uint32Array.from(decoded, frame => frame.timestamp), (timestamp, extended, fence, slot) => {
+        const i = timeline.length;
+        if (decoded[i]?.timestamp !== timestamp || fence !== 2 * (i + 1) || slot !== i % 2 ||
+            !format || extended !== (format === "rgba16float") || (fallback && extended))
+          throw Error("DXGI video fence, slot, canvas range or timestamp mismatch");
+        frames.push(new VideoFrame(canvas, { timestamp, duration: 33333 }));
+        timeline.push({ timestamp, extended, format, fence, slot });
+      });
+    if (timeline.length !== decoded.length) throw Error("Missing DXGI video frame");
+    return timeline;
+  } finally {
+    delete context.configure;
+  }
+}
+
 export async function verifyWebCodecs(probe) {
   const loss = new AbortController();
   const host = new CodecBridge(loss.signal);
@@ -47,29 +136,26 @@ export async function verifyWebCodecs(probe) {
     const decoded = await host.decode(config, packets);
     const decodedMs = performance.now() - start;
     const canvas = document.createElement("canvas");
-    canvas.width = config.width;
-    canvas.height = config.height;
-    GPUBuffer.prototype.mapAsync = function (...a) { maps++; return originalMap.apply(this, a); };
     for (const [i, frame] of decoded.entries()) {
       if (frame.timestamp !== timestamps[i] || Math.abs(gray(frame) - (codes[i] - 16) * 255 / 219) > 6)
         throw Error("Unexpected decoded VP8 luma or order at " + i);
-      const flags = Number(frame.format === "NV12") | (Number(frame.bt709) << 1) | (Number(frame.fullRange) << 2);
-      await probe.verify_webcodecs_frame(canvas, frame.data, frame.layout[0].stride, flags, frame.timestamp,
-        timestamp => frames.push(new VideoFrame(canvas, { timestamp, duration: 33333 })));
     }
+    const trackMaps = function (...a) { maps++; return originalMap.apply(this, a); };
+    GPUBuffer.prototype.mapAsync = trackMaps;
+    const timeline = await presentBatch(probe, canvas, decoded, frames, false);
     GPUBuffer.prototype.mapAsync = originalMap;
     if (maps || frames.length !== 3) throw Error("Unexpected frame import or hidden staging map");
+    const outputError = frames.map((frame, i) => checkPixels(frame, decoded, i, false));
     const processMs = performance.now() - start - decodedMs;
     const second = { ...config, bitrate: 500000, bitrateMode: "constant" };
     if (!await host.probe(second)) second.bitrateMode = "variable";
     const encoded = await host.encode(second, frames);
     const roundtrip = await host.decode(second, encoded);
     const encodeMs = performance.now() - start - processMs - decodedMs;
-    for (const [i, frame] of roundtrip.entries()) {
-      const expected = gray(decoded[i]) / 2;
-      if (frame.timestamp !== timestamps[i] || Math.abs(gray(frame) - expected) > 8)
-        throw Error(`VP8 processed frame ${i} expected ${expected}, got ${gray(frame)}`);
-    }
+    const encodedError = roundtrip.map((frame, i) => {
+      if (frame.timestamp !== timestamps[i]) throw Error("VP8 timestamp changed at " + i);
+      return checkPixels(frame, decoded, i, true);
+    });
     // Retire a queued session before it can deliver, then seek from the
     // original key unit. Invalid new-generation input invalidates its batch.
     const stale = host.decode(config, packets);
@@ -85,6 +171,11 @@ export async function verifyWebCodecs(probe) {
     const newPackets = await host.encode(resized, [source(resized, 128, 0)]);
     const [changed] = await host.decode(resized, newPackets);
     if (changed.width !== resized.width || Math.abs(gray(changed) - 130) > 6) throw Error("Stale decoder format");
+    GPUBuffer.prototype.mapAsync = trackMaps;
+    const reset = await presentBatch(probe, canvas, [changed], frames, true);
+    GPUBuffer.prototype.mapAsync = originalMap;
+    if (maps) throw Error("Resized DXGI video used hidden readback");
+    const resetError = checkPixels(frames.at(-1), [changed], 0, false);
     const pending = host.decode(resized, newPackets);
     loss.abort(new DOMException("GPU device lost", "AbortError"));
     await rejected(pending, "AbortError");
@@ -94,7 +185,7 @@ export async function verifyWebCodecs(probe) {
       timestamps, format: decoded[0].format, pitch: decoded[0].layout[0].stride,
       payloadBytes: packets.map(p => p.data.byteLength), outputBytes: encoded.map(p => p.data.byteLength),
       bitrate: [config.bitrate, second.bitrate], bitrateMode: [config.bitrateMode, second.bitrateMode],
-      decodedMs, processMs, encodeMs, maps,
+      timeline, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,
     };
   } finally {
     GPUBuffer.prototype.mapAsync = originalMap;

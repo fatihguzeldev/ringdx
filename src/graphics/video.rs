@@ -98,6 +98,60 @@ pub enum ChromaLayout {
     Nv12,
 }
 
+impl ChromaLayout {
+    fn split(
+        [width, height]: [u32; 2],
+        pitch: u32,
+        len: usize,
+    ) -> Result<usize, super::ImageError> {
+        use super::ImageError;
+        let size = (pitch as usize)
+            .checked_mul(height as usize)
+            .ok_or(ImageError::InvalidLayout)?;
+        if width == 0
+            || height == 0
+            || (width | height | pitch) & 1 != 0
+            || pitch < width
+            || size.checked_add(size / 2) != Some(len)
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        Ok(size)
+    }
+
+    fn chroma(self, bytes: &[u8]) -> Result<Vec<u8>, super::ImageError> {
+        let mut uv = Vec::new();
+        uv.try_reserve_exact(bytes.len())
+            .map_err(|_| super::ImageError::OutOfMemory)?;
+        match self {
+            Self::Nv12 => uv.extend_from_slice(bytes),
+            Self::I420 => {
+                let (u, v) = bytes.split_at(bytes.len() / 2);
+                for (&a, &b) in u.iter().zip(v) {
+                    uv.extend_from_slice(&[a, b]);
+                }
+            }
+        }
+        Ok(uv)
+    }
+
+    /// Interleave the chroma of a private decoder copy for a D3D11 NV12
+    /// texture upload. Keep the luma and original row stride unchanged.
+    pub fn convert_to_nv12(
+        self,
+        extent: [u32; 2],
+        pitch: u32,
+        data: &mut [u8],
+    ) -> Result<(), super::ImageError> {
+        let size = Self::split(extent, pitch, data.len())?;
+        if self == Self::I420 {
+            let uv = self.chroma(&data[size..])?;
+            data[size..].copy_from_slice(&uv);
+        }
+        Ok(())
+    }
+}
+
 impl VideoProcess {
     pub fn import_420(
         [width, height]: [u32; 2],
@@ -107,31 +161,8 @@ impl VideoProcess {
         output: Image,
         transform: VideoTransform,
     ) -> Result<Self, super::ImageError> {
-        use super::ImageError;
-        let size = (pitch as usize)
-            .checked_mul(height as usize)
-            .ok_or(ImageError::InvalidLayout)?;
-        if width == 0
-            || height == 0
-            || (width | height | pitch) & 1 != 0
-            || pitch < width
-            || size.checked_add(size / 2) != Some(data.len())
-        {
-            return Err(ImageError::InvalidLayout);
-        }
-        let mut chroma = Vec::new();
-        chroma
-            .try_reserve_exact(size / 2)
-            .map_err(|_| ImageError::OutOfMemory)?;
-        match layout {
-            ChromaLayout::Nv12 => chroma.extend_from_slice(&data[size..]),
-            ChromaLayout::I420 => {
-                let (u, v) = data[size..].split_at(size / 4);
-                for (&a, &b) in u.iter().zip(v) {
-                    chroma.extend_from_slice(&[a, b])
-                }
-            }
-        }
+        let size = ChromaLayout::split([width, height], pitch, data.len())?;
+        let chroma = layout.chroma(&data[size..])?;
         data.truncate(size);
         Ok(Self {
             luma_or_rgb: Image::from_bytes(
@@ -186,7 +217,13 @@ mod tests {
         ] {
             let mut data = vec![1, 2, 0, 0, 3, 4, 0, 0];
             data.extend(uv);
-            let op = create(layout, data).unwrap();
+            let op = create(layout, data.clone()).unwrap();
+            let old = data.clone();
+            assert!(layout.convert_to_nv12([2, 2], 4, &mut data[..11]).is_err());
+            assert_eq!(data, old);
+            layout.convert_to_nv12([2, 2], 4, &mut data).unwrap();
+            assert_eq!(&data[..8], &old[..8]);
+            assert_eq!(&data[8..], &[31, 51, 0, 0]);
             assert_eq!(op.luma_or_rgb.pitch(), 4);
             let c = op.chroma.unwrap();
             assert_eq!(c.pitch(), 4);

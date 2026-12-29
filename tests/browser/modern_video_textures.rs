@@ -823,70 +823,281 @@ fn expect_video_sample(observed: [f32; 4], expected: [f32; 4]) -> Result<(), JsV
 
 #[wasm_bindgen]
 impl Probe {
-    // The callback takes a VideoFrame snapshot before the canvas lease is
-    // released. Keep both decoded planes alive through queue completion.
-    pub async fn verify_webcodecs_frame(
+    // All frames share the same renderer, wrapper, explicit queue and DXGI
+    // history. A new call after a decoder reset creates a fresh generation.
+    pub async fn verify_webcodecs_batch(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
         data: Vec<u8>,
         pitch: u32,
         flags: u32,
-        timestamp: u32,
+        timestamps: Vec<u32>,
         capture: &js_sys::Function,
     ) -> Result<(), JsValue> {
-        use ringdx::graphics::{ChromaLayout, VideoField, VideoProcess, VideoTransform};
-        let width = canvas.width();
-        let height = canvas.height();
-        let rect = Rect {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        };
-        let op = VideoProcess::import_420(
-            [width, height],
-            pitch,
-            if flags & 1 == 0 {
-                ChromaLayout::I420
-            } else {
-                ChromaLayout::Nv12
-            },
-            data,
-            Image::new(width, height, PixelFormat::Abgr8888).map_err(js)?,
-            VideoTransform {
-                source: rect,
-                destination: rect,
-                field: VideoField::Progressive,
-                bt709: flags & 2 != 0,
-                limited: flags & 4 == 0,
-                alpha: 0.5,
-                background: [0., 0., 0., 1.],
-                frame: timestamp.into(),
-            },
+        let window = 1731;
+        let extent = [canvas.width(), canvas.height()];
+        let r = &mut self.renderer;
+        r.register_present_window_with_range(
+            window,
+            canvas,
+            ringdx::webgpu::CanvasRange::ExtendedSrgb,
         )
         .map_err(js)?;
-        let r = &mut self.renderer;
+        let result =
+            run_video_batch(r, window, extent, data, pitch, flags, &timestamps, capture).await;
+        let unregister = r.unregister_present_window(window).map_err(js);
+        if r.canvas_range(Some(window)).is_some() {
+            return Err(js("video canvas survived reset"));
+        }
+        result.and(unregister)
+    }
+}
+
+async fn run_video_batch(
+    r: &mut Renderer,
+    window: u64,
+    [width, height]: [u32; 2],
+    mut data: Vec<u8>,
+    pitch: u32,
+    flags: u32,
+    timestamps: &[u32],
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d::d3d12::{Devices, QueueType, ResourceState as S, Transition},
+        direct3d11::{
+            Device, Texture2DDesc, TextureBind, TextureData, TextureResource, TextureUsage,
+        },
+        dxgi::{self, AdapterDesc, Factory, PresentParameters, PresentScroll},
+        graphics::{ChromaLayout, VideoField, VideoFormat, VideoTransform},
+        webgpu::CanvasRange,
+    };
+    if timestamps.is_empty()
+        || data.is_empty()
+        || !data.len().is_multiple_of(timestamps.len())
+        || timestamps.windows(2).any(|p| p[0] >= p[1])
+    {
+        return Err(js("malformed video batch"));
+    }
+    let stride = data.len() / timestamps.len();
+    let factory = Factory::new(vec![AdapterDesc::new(322)]).map_err(js)?;
+    let native = Devices::default()
+        .create(7, factory.enum_adapter(0).map_err(js)?, r)
+        .map_err(js)?;
+    let direct = native
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .map_err(js)?;
+    let video = native
+        .create_command_queue(QueueType::VideoProcess, 0, 0)
+        .map_err(js)?;
+    let done = native.create_fence(0, 0).map_err(js)?;
+    let device = Device::bind_on12(&native, r, std::slice::from_ref(&direct), 0).map_err(js)?;
+    let context = device.immediate_context();
+    let mut chain = factory
+        .create_swap_chain_for_queue(
+            &direct,
+            r,
+            dxgi::SwapChainDesc {
+                width,
+                height,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 2,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [width, height],
+                },
+            },
+        )
+        .await
+        .map_err(js)?;
+    let shared = native
+        .create_render_target(width, height, PixelFormat::Abgr8888, S::COMMON)
+        .map_err(js)?;
+    let wrapped = device
+        .create_wrapped_texture(&shared, Default::default(), S::RENDER_TARGET, S::COMMON)
+        .map_err(js)?;
+    let intermediate = wrapped.video_view(true, 0, 0).map_err(js)?;
+    let resources = [TextureResource::Texture2D(wrapped)];
+    let layout = if flags & 1 == 0 {
+        ChromaLayout::I420
+    } else {
+        ChromaLayout::Nv12
+    };
+    let full = Rect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    for (index, (bytes, &timestamp)) in data.chunks_exact_mut(stride).zip(timestamps).enumerate() {
         let before = r.statistics();
-        r.process_video(&op).map_err(js)?;
-        let window = 1731;
-        r.register_present_window(window, canvas).map_err(js)?;
-        let result = (|| {
-            r.with_present_window(window, 0, |r| r.present(&op.output))
-                .map_err(js)?;
-            capture.call1(&JsValue::UNDEFINED, &JsValue::from(timestamp))?;
-            Ok::<(), JsValue>(())
-        })();
-        r.unregister_present_window(window).map_err(js)?;
-        result?;
-        r.wait().await.map_err(js)?;
+        layout
+            .convert_to_nv12([width, height], pitch, bytes)
+            .map_err(js)?;
+        let texture = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width,
+                    height,
+                    mip_levels: 1,
+                    usage: TextureUsage::Default,
+                    format: PixelFormat::Video(VideoFormat::Nv12),
+                    bind: TextureBind::SHADER_RESOURCE,
+                },
+                Some(&[TextureData {
+                    bytes,
+                    row_pitch: pitch,
+                }]),
+            )
+            .map_err(js)?;
+        let input = texture.video_view(false, 0, 0).map_err(js)?;
+        if index != 0 {
+            device.acquire_wrapped_resources(&resources).map_err(js)?;
+        }
+        let operation = VideoTransform {
+            source: full,
+            destination: full,
+            field: VideoField::Progressive,
+            bt709: flags & 2 != 0,
+            limited: flags & 4 == 0,
+            alpha: 1.,
+            background: [0., 0., 0., 1.],
+            frame: timestamp.into(),
+        };
+        context
+            .process_video(r, &input, &intermediate, operation)
+            .map_err(js)?;
+        device
+            .release_wrapped_resources(Some(&resources))
+            .map_err(js)?;
+        context.flush(r).map_err(js)?;
+        let ready = 2 * index as u64 + 1;
+        let published = ready + 1;
+        direct.signal(&done, ready).map_err(js)?;
+        video.wait(&done, ready).map_err(js)?;
+        let slot = chain.current_back_buffer_index();
+        let output = native
+            .texture_from_back_buffer(chain.get_buffer(slot).map_err(js)?)
+            .map_err(js)?;
+        let alloc = native
+            .create_command_allocator(QueueType::VideoProcess)
+            .map_err(js)?;
+        let mut list = native.create_command_list(0, &alloc).map_err(js)?;
+        list.transition_texture(&shared, S::COMMON, S::VIDEO_PROCESS_READ, Transition::Full);
+        list.transition_texture(
+            &output,
+            S::PRESENT,
+            S::VIDEO_PROCESS_WRITE,
+            Transition::Full,
+        );
+        list.process_video(
+            &shared,
+            &output,
+            VideoTransform {
+                alpha: 0.5,
+                background: [if index == 1 { 1. } else { 0. }, 0., 0., 1.],
+                limited: false,
+                ..operation
+            },
+        );
+        list.transition_texture(&shared, S::VIDEO_PROCESS_READ, S::COMMON, Transition::Full);
+        list.transition_texture(
+            &output,
+            S::VIDEO_PROCESS_WRITE,
+            S::PRESENT,
+            Transition::Full,
+        );
+        list.close().map_err(js)?;
+        video.execute_command_lists(&[&list]).map_err(js)?;
+        video.signal(&done, published).map_err(js)?;
+        native.submit(r).map_err(js)?;
+        if done.completed_value() >= published {
+            return Err(js("video fence advanced before GPU retirement"));
+        }
+        done.wait(ready).map_err(js)?.wait().await.map_err(js)?;
+        native.submit(r).map_err(js)?;
+        done.wait(published).map_err(js)?.wait().await.map_err(js)?;
+        if output.state() != S::PRESENT
+            || shared.state() != S::COMMON
+            || done.completed_value() != published
+        {
+            return Err(js("video surface state not visible at fence"));
+        }
+        // Scroll the red half over the first half on frame 3. New dirty
+        // pixels must overwrite the overlap, leaving just one red quarter.
+        let dirty = [Rect {
+            left: match index {
+                1 => width / 2,
+                2 => width / 4,
+                _ => 0,
+            },
+            ..full
+        }];
+        let params = PresentParameters {
+            dirty: &dirty,
+            scroll: (index == 2).then_some(PresentScroll {
+                destination: Rect {
+                    right: width / 2,
+                    ..full
+                },
+                offset: [-(width as i32 / 2), 0],
+            }),
+        };
+        if index == 2 {
+            let invalid = [
+                dirty[0],
+                Rect {
+                    right: width + 1,
+                    ..full
+                },
+            ];
+            if chain
+                .present1(
+                    r,
+                    1,
+                    0,
+                    PresentParameters {
+                        dirty: &invalid,
+                        ..params
+                    },
+                )
+                .await
+                != Err(dxgi::Error::INVALID_CALL)
+            {
+                return Err(js("invalid final video rectangle was admitted"));
+            }
+        }
+        chain
+            .present1(r, 1, dxgi::PRESENT_TEST, params)
+            .await
+            .map_err(js)?;
+        if chain.current_back_buffer_index() != slot || chain.present_count() != index as u32 {
+            return Err(js("test or rejected video present advanced history"));
+        }
+        chain.present1(r, 1, 0, params).await.map_err(js)?;
+        wait_for_flip_canvas(r, window).await?;
         let after = r.statistics();
         if after.readbacks != before.readbacks
             || after.texture_uploads - before.texture_uploads != 2
+            || chain.present_count() != index as u32 + 1
+            || chain.current_back_buffer_index() == slot
         {
-            return Err(js(
-                "Decoded frame import must upload each plane once without readback",
-            ));
+            return Err(js(format!(
+                "video import {index} expected two planes, no readback and one flip, uploads {}",
+                after.texture_uploads - before.texture_uploads
+            )));
         }
-        Ok(())
+        let range = r
+            .canvas_range(Some(window))
+            .ok_or_else(|| js("no selected video canvas range"))?;
+        capture.call4(
+            &JsValue::UNDEFINED,
+            &timestamp.into(),
+            &(range == CanvasRange::ExtendedSrgb).into(),
+            &(published as u32).into(),
+            &slot.into(),
+        )?;
     }
+    Ok(())
 }

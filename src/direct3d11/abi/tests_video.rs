@@ -326,3 +326,134 @@ fn video_output_follows_presentation_rotation_and_excludes_leased_images() {
         .unwrap();
     assert_eq!(backend.0[1].output.id(), back.storage_id());
 }
+
+#[test]
+fn on12_video_uses_one_intermediate_and_rotates_indexed_present_targets() {
+    use crate::{
+        direct3d::d3d12::{Devices, QueueType, ResourceState as S, Transition},
+        direct3d11::{TextureData, TextureResource},
+        graphics::VideoTransform,
+    };
+    let mut r = VideoBackend::default();
+    let factory = factory();
+    let d = Devices::default()
+        .create(5, factory.enum_adapter(0).unwrap(), &r)
+        .unwrap();
+    let direct = d.create_command_queue(QueueType::Direct, 0, 0).unwrap();
+    let video = d
+        .create_command_queue(QueueType::VideoProcess, 0, 0)
+        .unwrap();
+    let device = Device::bind_on12(&d, &r, std::slice::from_ref(&direct), 0).unwrap();
+    let context = device.immediate_context();
+    let mut window = WindowBackend::default();
+    let mut chain = ready(factory.create_swap_chain_for_queue(
+        &direct,
+        &mut window,
+        dxgi::SwapChainDesc {
+            width: 4,
+            height: 4,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 2,
+            effect: dxgi::SwapEffect::FlipSequential,
+            output: dxgi::Output::Window {
+                handle: 17,
+                extent: [4, 4],
+            },
+        },
+    ))
+    .unwrap();
+    let shared = d
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let wrapped = device
+        .create_wrapped_texture(&shared, Default::default(), S::RENDER_TARGET, S::COMMON)
+        .unwrap();
+    let rgb = wrapped.video_view(true, 0, 0).unwrap();
+    let resources = [TextureResource::Texture2D(wrapped)];
+    let done = d.create_fence(0, 0).unwrap();
+    for i in 0..3 {
+        let input = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    mip_levels: 1,
+                    usage: TextureUsage::Default,
+                    format: PixelFormat::Video(VideoFormat::Nv12),
+                    bind: TextureBind::SHADER_RESOURCE,
+                },
+                Some(&[TextureData {
+                    bytes: &[i as u8; 48],
+                    row_pitch: 8,
+                }]),
+            )
+            .unwrap();
+        if i != 0 {
+            device.acquire_wrapped_resources(&resources).unwrap();
+        }
+        let src = input.video_view(false, 0, 0).unwrap();
+        let bounds = shared.interop_image().bounds();
+        let op = VideoTransform {
+            source: bounds,
+            destination: bounds,
+            field: VideoField::Progressive,
+            frame: i,
+            bt709: false,
+            limited: true,
+            alpha: 1.,
+            background: [0.; 4],
+        };
+        context.process_video(&mut r, &src, &rgb, op).unwrap();
+        device.release_wrapped_resources(Some(&resources)).unwrap();
+        context.flush(&mut r).unwrap();
+        direct.signal(&done, 2 * i + 1).unwrap();
+        video.wait(&done, 2 * i + 1).unwrap();
+        let slot = chain.current_back_buffer_index();
+        assert_eq!(slot, i as u32 % 2);
+        let output = d
+            .texture_from_back_buffer(chain.get_buffer(slot).unwrap())
+            .unwrap();
+        let alloc = d.create_command_allocator(QueueType::VideoProcess).unwrap();
+        let mut list = d.create_command_list(0, &alloc).unwrap();
+        list.transition_texture(&shared, S::COMMON, S::VIDEO_PROCESS_READ, Transition::Full);
+        list.transition_texture(
+            &output,
+            S::PRESENT,
+            S::VIDEO_PROCESS_WRITE,
+            Transition::Full,
+        );
+        list.process_video(
+            &shared,
+            &output,
+            VideoTransform {
+                alpha: 0.5,
+                limited: false,
+                ..op
+            },
+        );
+        list.transition_texture(&shared, S::VIDEO_PROCESS_READ, S::COMMON, Transition::Full);
+        list.transition_texture(
+            &output,
+            S::VIDEO_PROCESS_WRITE,
+            S::PRESENT,
+            Transition::Full,
+        );
+        list.close().unwrap();
+        video.execute_command_lists(&[&list]).unwrap();
+        video.signal(&done, 2 * i + 2).unwrap();
+        d.submit(&mut r).unwrap();
+        assert_eq!(done.completed_value(), 2 * i + 2);
+        let [first, second] = r.0.as_slice() else {
+            panic!("missing a video pass")
+        };
+        assert_eq!(first.output.id(), shared.interop_image().id());
+        assert_eq!(first.output.id(), second.luma_or_rgb.id());
+        assert_eq!(
+            second.output.id(),
+            chain.get_buffer(slot).unwrap().storage_id()
+        );
+        assert_eq!(second.transform.frame, i);
+        r.0.clear();
+        ready(chain.present(&mut window, 0, 0)).unwrap();
+    }
+}

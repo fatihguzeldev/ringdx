@@ -191,7 +191,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      requested, observations, webCodecs, bitmapLevel, features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
+      requested, observations, atlasUploads: observer.atlas, webCodecs, bitmapLevel, features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
     observer.restore();

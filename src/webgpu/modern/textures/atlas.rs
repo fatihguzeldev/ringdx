@@ -1420,7 +1420,8 @@ impl Renderer {
             })
         });
         let mut sparse_upload = SparseUpload::default();
-        for plane in dirty {
+        let mut dirty = dirty.peekable();
+        while let Some(plane) = dirty.next() {
             if plane.bank != 0 {
                 let [x, y, layer, _] = plan.rows[plane.row];
                 let texture = atlas.banks[plane.bank - 1].as_ref().unwrap().texture();
@@ -1433,7 +1434,6 @@ impl Renderer {
                 )?;
                 continue;
             }
-            let (width, height) = plane.size();
             let origin = plan.rows[plane.row];
             let source = if let Some(tile) = &plane.sparse {
                 let entry = plane.row - 1;
@@ -1451,43 +1451,18 @@ impl Renderer {
             } else {
                 self.sampled_atlas_plane(plane)?
             };
-            let parameters = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D atlas placement"),
-                    contents: bytemuck::bytes_of(&[
-                        origin,
-                        [width, height, plane.image.width(), plane.image.height()],
-                    ]),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-            let pipeline = self
-                .modern
-                .texture_cache
-                .atlas
-                .pipeline(&self.device, plane.component);
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Direct3D atlas upload resources"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&atlas.writable),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: parameters.as_entire_binding(),
-                    },
-                ],
+            // A backend can allocate a native command buffer for every pass and
+            // its transitions. Adjacent ordinary planes write disjoint texels.
+            // End the pass before a bank copy or sparse staging reuses the encoder.
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Direct3D atlas placements"),
+                ..Default::default()
             });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            self.place_atlas_plane(&mut pass, &atlas, plane, origin, &source);
+            while let Some(next) = dirty.next_if(|p| p.bank == 0 && p.sparse.is_none()) {
+                let source = self.sampled_atlas_plane(next)?;
+                self.place_atlas_plane(&mut pass, &atlas, next, plan.rows[next.row], &source);
+            }
         }
         self.queue.submit([encoder.finish()]);
         *snapshots = revisions;
@@ -1498,6 +1473,53 @@ impl Renderer {
             recent[0] = Rc::downgrade(&atlas);
         }
         Ok(atlas)
+    }
+
+    fn place_atlas_plane(
+        &mut self,
+        pass: &mut wgpu::ComputePass<'_>,
+        atlas: &Atlas,
+        plane: &Plane<'_>,
+        origin: [u32; 4],
+        source: &wgpu::TextureView,
+    ) {
+        let (width, height) = plane.size();
+        let parameters = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D atlas placement"),
+                contents: bytemuck::bytes_of(&[
+                    origin,
+                    [width, height, plane.image.width(), plane.image.height()],
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self
+            .modern
+            .texture_cache
+            .atlas
+            .pipeline(&self.device, plane.component);
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D atlas upload resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&atlas.writable),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: parameters.as_entire_binding(),
+                },
+            ],
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
     fn encode_sparse_atlas_plane(

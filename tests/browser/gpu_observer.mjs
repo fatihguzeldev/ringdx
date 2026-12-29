@@ -5,6 +5,27 @@ export function observeGpu() {
   const proto = GPUBuffer.prototype, queue = GPUQueue.prototype;
   const { mapAsync, getMappedRange } = proto;
   const { onSubmittedWorkDone, submit } = queue;
+  const { beginComputePass } = GPUCommandEncoder.prototype;
+  const { dispatchWorkgroups } = GPUComputePassEncoder.prototype;
+  const placements = new WeakMap();
+  const atlas = { passes: 0, dispatches: 0, largestBatch: 0 };
+  GPUCommandEncoder.prototype.beginComputePass = function (desc) {
+    const pass = beginComputePass.apply(this, arguments);
+    if (desc?.label === "Direct3D atlas placements") {
+      placements.set(pass, 0);
+      atlas.passes++;
+    }
+    return pass;
+  };
+  GPUComputePassEncoder.prototype.dispatchWorkgroups = function () {
+    const count = placements.get(this);
+    if (count !== undefined) {
+      placements.set(this, count + 1);
+      atlas.dispatches++;
+      atlas.largestBatch = Math.max(atlas.largestBatch, count + 1);
+    }
+    return dispatchWorkgroups.apply(this, arguments);
+  };
   let active;
   const completed = new WeakSet();
   function phase(name) {
@@ -46,6 +67,7 @@ export function observeGpu() {
   const clean = r => !r.mapReads && !r.ranges && !r.continuations;
   return {
     phase,
+    atlas,
     async controls(device) {
       const counter = device.createBuffer({size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
       try {
@@ -72,6 +94,11 @@ export function observeGpu() {
       }
     },
     finish() {
+      // The indexed texture fixture has contiguous runs of at least 128 planes.
+      // One pass per plane can exhaust the native command queue before submit.
+      if (atlas.largestBatch < 128) {
+        throw Error("Expected batched atlas uploads " + JSON.stringify(atlas));
+      }
       for (const [name, count] of [["unmapped", 1], ["roots", 2], ["draw-roots", 3], ["indirect", 8], ["returned", 4], ["cpu", 4], ["handoff", 8], ["patch", 4]]) {
         const rows = records.filter(r => r.name === name);
         if (rows.length !== count || rows.some(r => !clean(r))) {
@@ -93,6 +120,8 @@ export function observeGpu() {
       return records;
     },
     restore() {
+      GPUCommandEncoder.prototype.beginComputePass = beginComputePass;
+      GPUComputePassEncoder.prototype.dispatchWorkgroups = dispatchWorkgroups;
       Object.assign(proto, { mapAsync, getMappedRange });
       Object.assign(queue, { onSubmittedWorkDone, submit });
     },

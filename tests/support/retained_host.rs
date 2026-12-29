@@ -226,6 +226,42 @@ pub fn draw_file(
         call!(view, 12, &[7])?;
         call!(view, 13, &[root])?;
         call!(device, 14, &[])?;
+        let picks = get!(view, 28, 16 + 6 * i as u64, 16);
+        assert_eq!(call!(picks, 3, &[])?, 1);
+        h.memory[128..208].fill(0xcd);
+        assert!(call!(picks, 4, &[0, 128, 136, 4090]).is_err());
+        assert_eq!(&h.memory[128..144], &[0xcd; 16]);
+        call!(picks, 4, &[0, 128, 136, 144])?;
+        let visual = h.pointer(128);
+        let path = h.pointer(136);
+        assert_eq!(&h.memory[144..148], &[0; 4]);
+        assert_eq!(&h.memory[164..168], &[0xcd; 4]);
+        assert!(call!(path, 3, &[])? >= 2);
+        let root_alias = get!(path, 4, 0);
+        assert_eq!(h.interface(root_alias)?.object, h.interface(root)?.object);
+        for obj in [root_alias, visual, path, picks] {
+            call!(obj, 2, &[])?;
+        }
+        let ray = [0f32, 0., 1., 0.75 * i as f32, 0., 0.];
+        h.memory[224..248].copy_from_slice(ray.map(f32::to_le_bytes).as_flattened());
+        let hits = get!(model, 79, 0, 224, 28);
+        assert_eq!(call!(hits, 3, &[])?, 1);
+        call!(hits, 4, &[0, 128, 136, 144])?;
+        let visual = h.pointer(128);
+        let path = h.pointer(136);
+        assert_eq!(&h.memory[184..188], &0xffff0000u32.to_le_bytes());
+        assert_eq!(&h.memory[188..192], &[0xcd; 4]);
+        assert_eq!(
+            &h.memory[164..172],
+            [0.5f32; 2].map(f32::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            &h.memory[172..184],
+            [0f32, 0., -1.].map(f32::to_le_bytes).as_flattened()
+        );
+        for obj in [visual, path, hits] {
+            call!(obj, 2, &[])?;
+        }
         if i == 0 {
             front.flip(None)?;
         }

@@ -6,6 +6,7 @@ use crate::graphics::{PointerWidth, Renderer};
 mod drawing;
 mod frames;
 mod load;
+mod picks;
 mod slots;
 pub use slots::Signature;
 
@@ -320,6 +321,9 @@ impl Process {
         if view.class == Class::Factory {
             return self.factory(h, f, slot, args);
         }
+        if matches!(view.class, Class::PickedArray | Class::Picked2Array) {
+            return self.pick_result(h, &lease, slot, args);
+        }
         if is_array(view.class) {
             let array = lease.typed::<Vec<Lease>>()?;
             let data = array.data();
@@ -329,7 +333,11 @@ impl Process {
                     h,
                     out,
                     data.get(i as usize).ok_or(Error::BAD_VALUE)?.clone(),
-                    IUNKNOWN,
+                    if view.class == Class::VisualArray {
+                        Class::Visual.iids()[0]
+                    } else {
+                        IUNKNOWN
+                    },
                 ),
                 _ => Err(NOT_IMPL),
             };

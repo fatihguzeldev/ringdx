@@ -70,6 +70,11 @@ impl Process {
                 let iid = lease.class().iids()[i];
                 return self.publish(h, out, lease, iid);
             }
+            (28, &[x, y, out]) => {
+                let root = frames::scene(&v.camera());
+                let hits = v.pick(&root, x as i32 as f32, y as i32 as f32, 0)?;
+                return self.picked(h, out, Class::PickedArray, &root, hits);
+            }
             (30..=33, _) => {
                 let rect = v.rect();
                 return Ok([rect.x, rect.y, rect.width, rect.height][slot - 30].into());

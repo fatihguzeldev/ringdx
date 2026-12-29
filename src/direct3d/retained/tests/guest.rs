@@ -101,8 +101,11 @@ fn guest_x_sources_render_two_storage_generations_through_immediate2() -> Result
     dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })?;
     let front = dd.create_surface(SurfaceDesc::flip_chain(32, 32, PixelFormat::Argb8888, 1))?;
     let back = front.back_buffer(0)?;
-    let bytes =
-        b"xof 0303txt 0032\nFrame Node { Mesh M { 3;-1;-1;2;,0;1;2;,1;-1;2;;1;3;0,1,2;; } }";
+    let bytes = b"xof 0303txt 0032\nFrame Node { Mesh M { 3;-1;-1;2;,0;1;2;,1;-1;2;;1;3;0,1,2;;
+    MeshNormals { 3;0;0;-1;,0;0;-1;,0;0;-1;;1;3;0,1,2;; }
+    MeshTextureCoords { 3;0;0;,0.5;1;,1;0;; }
+    MeshMaterialList {1;1;0;; Material Red {1;0;0;1;;1;0;0;0;;0;0;0;;} }
+    } }";
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         for mode in [0, 1, 2, 4] {
             let mut r = Recorder::default();

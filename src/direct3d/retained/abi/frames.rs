@@ -135,6 +135,11 @@ impl Process {
                         .as_flattened(),
                 );
             }
+            (32, &[out]) => {
+                let values = f.visuals().iter().map(Lease::from).collect::<Vec<_>>();
+                return self.give(h, out, &factory.object(Class::VisualArray, values)?);
+            }
+            (32, &[count, visuals]) => return self.visuals(h, f, count, visuals),
             (34 | 68, &[out, p]) => {
                 let v = floats(h, p)?;
                 let v = if slot == 34 {
@@ -200,6 +205,16 @@ impl Process {
                 }
                 m[3] = f.local_matrix()[3];
                 f.set_transform(m, Combine::Replace)?
+            }
+            (82, &[reference, ray, flags, out]) => {
+                let [x, y, z, a, b, c] = floats(h, ray)?;
+                let space = self.space(h, f, reference)?;
+                let hits = f.ray_pick(
+                    frame::point([a, b, c], space),
+                    frame::direction([x, y, z], space),
+                    flags as u32,
+                )?;
+                return self.picked(h, out, Class::Picked2Array, f, hits);
             }
             (84 | 85, &[r, n, out, p]) => {
                 let mut m = multiply(f.world_matrix(), frame::inverse(self.space(h, f, r)?)?);

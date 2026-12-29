@@ -45,11 +45,13 @@ pub struct AnimationData {
     options: u32,
     time: f32,
 }
+type MoveCallback = dyn Fn(&Frame, f32) -> Result<()>;
+
 #[derive(Clone)]
 pub(super) struct Move {
     id: u32,
     post: bool,
-    callback: Rc<dyn Fn(&Frame, f32) -> Result<()>>,
+    callback: Rc<MoveCallback>,
 }
 
 impl Quaternion {

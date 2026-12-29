@@ -87,11 +87,13 @@ pub struct Factory {
     version: Version,
 }
 
+type ObjectEntry = (Weak<Meta>, Weak<dyn Any>);
+
 struct Session {
     id: ObjectId,
     options: Cell<u32>,
     clients: RefCell<BTreeMap<Client, u128>>,
-    objects: RefCell<BTreeMap<ObjectId, (Weak<Meta>, Weak<dyn Any>)>>,
+    objects: RefCell<BTreeMap<ObjectId, ObjectEntry>>,
     revision: Cell<u64>,
 }
 impl Session {
@@ -161,10 +163,10 @@ impl Factory {
             .remove(&client)
             .ok_or(Error::CLIENT_NOT_REGISTERED)?;
         for (meta, _) in self.session.objects.borrow().values() {
-            if let Some(m) = meta.upgrade() {
-                if m.data.borrow_mut().remove(&client).is_some() {
-                    m.touch()
-                }
+            if let Some(m) = meta.upgrade()
+                && m.data.borrow_mut().remove(&client).is_some()
+            {
+                m.touch()
             }
         }
         Ok(())

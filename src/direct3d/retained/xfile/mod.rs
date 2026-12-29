@@ -376,7 +376,7 @@ impl Factory {
         faces.try_reserve(count)?;
         for _ in 0..count {
             let n = values.count(1)?;
-            if n < 3 || n > 4096 {
+            if !(3..=4096).contains(&n) {
                 return Err(Error::BAD_FILE);
             }
             let mut corners = Vec::new();

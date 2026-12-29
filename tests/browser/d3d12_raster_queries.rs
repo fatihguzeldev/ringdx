@@ -3,6 +3,7 @@
 async fn verify_raster_queries(
     renderer: &mut Renderer,
     dev: &d3d12::Device,
+    timing: Option<&js_sys::Function>,
 ) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     let conservative = dev.raster_capabilities().conservative_rasterization_tier >= 1;
@@ -120,7 +121,21 @@ async fn verify_raster_queries(
         } else if i == 2 {
             h.host.words(256 + 492, &[1]);
         }
+        if let Some(timing) = timing {
+            super::modern_phase(timing, "12 ABI PSO first")?;
+        }
         *pipeline = create!(PipelineState12, 10, 256);
+        if let Some(timing) = timing {
+            super::modern_phase(timing, "12 ABI PSO equivalent x100")?;
+            for _ in 0..100 {
+                let other = create!(PipelineState12, 10, 256);
+                if other == *pipeline {
+                    return Err(js("PSO cache merged distinct COM objects"));
+                }
+                call!(other, 2, &[]);
+            }
+            super::modern_phase(timing, "")?;
+        }
     }
     h.host.memory[256..912].fill(0);
     let queue = create!(CommandQueue12, 8, 256);
@@ -177,9 +192,12 @@ async fn verify_raster_queries(
         call!(list, 24, &[reference]);
         call!(list, 52, &[queries, kind, index]);
         call!(list, 12, &[3, 1, 0, 0]);
+        // A stencil clear must split the pass without retiring the query.
+        call!(list, 47, &[dsv, 2, u64::from(1f32.to_bits()), 7, 0, 0]);
+        call!(list, 12, &[3, 1, 0, 0]);
         call!(list, 53, &[queries, kind, index]);
     }
-    let mut expected = vec![if counted { 4u64 } else { 1 }, 0];
+    let mut expected = vec![if counted { 8u64 } else { 1 }, 0];
     if conservative {
         call!(list, 46, &[1, 624, 1, 0]);
         for (index, pipeline, first) in [(2, 1, 3), (3, 2, 3), (4, 2, 6), (5, 2, 9)] {

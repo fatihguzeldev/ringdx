@@ -53,6 +53,7 @@ const chrome =
 const profiles = {
   canvas: ["canvas.mjs", "canvas-samples.json", 3, 30],
   "browser-profiles": ["browser_profiles.mjs", "browser-profiles.json", 0, 1],
+  "modern-verification": ["modern_verification.mjs", "modern-verification.json", 0, 1],
   dense: ["dense-resident.mjs", "dense-samples.json", 0, 8],
   lifecycle: ["lifecycle.mjs", "lifecycle.json", 0, 1],
   "geometry-windows": ["geometry_windows.mjs", "geometry-windows.json", 0, 1],

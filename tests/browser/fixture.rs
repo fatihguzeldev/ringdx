@@ -75,6 +75,7 @@ mod browser {
     include!("modern_sample_patterns.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
+    include!("modern_verification.rs");
     include!("modern_predication.rs");
     include!("modern_null_input.rs");
     include!("modern_vertex_bounds.rs");

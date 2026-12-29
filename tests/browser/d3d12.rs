@@ -80,7 +80,7 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
     verify_preraster(renderer, &device)
         .await
         .map_err(stage("pre-raster UAVs"))?;
-    verify_raster_queries(renderer, &device).await?;
+    verify_raster_queries(renderer, &device, None).await?;
     verify_ordered(renderer, &device)
         .await
         .map_err(stage("ordered views"))?;
@@ -1853,4 +1853,64 @@ async fn sample_edge(
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
     target.read_pixels(renderer).await
+}
+
+// This measurement has a stricter admission rule than browser-profiles.
+// Silent skips on an unqualified backend would be indistinguishable from
+// a renderer with zero GPU allocations, passes and transfers.
+pub(super) async fn measure_stages(
+    renderer: &mut Renderer,
+    phase: &js_sys::Function,
+) -> Result<(), JsValue> {
+    let adapter = Factory::new(vec![AdapterDesc::new(228)])
+        .map_err(js)?
+        .enum_adapter(0)
+        .map_err(js)?;
+    let device = Devices::default()
+        .create(1, adapter, renderer)
+        .map_err(js)?;
+    let caps = device.raster_capabilities();
+    if !caps.rasterizer_ordered_views
+        || caps.conservative_rasterization_tier < 1
+        || !ringdx::graphics::Renderer::supports_counted_occlusion(renderer)
+        || !ringdx::graphics::Renderer::supports_color_sample_positions(renderer)
+        || device.qualification().tiled_resources_tier < 3
+    {
+        return Err(js(
+            "modern-verification requires counted queries, ROV, conservative raster, sample positions and volume tiling",
+        ));
+    }
+    macro_rules! verify {
+        ($name:expr,$work:expr) => {
+            super::modern_phase(phase, $name)?;
+            $work.await.map_err(stage($name))?;
+            super::modern_phase(phase, "")?;
+        };
+    }
+    verify_raster_queries(renderer, &device, Some(phase)).await?;
+    verify!("12 mesh", verify_mesh_dispatch(renderer));
+    verify!("12 sampler feedback", verify_sampler_feedback(renderer));
+    verify!("12 ordered", verify_ordered(renderer, &device));
+    verify!("12 positions", verify_sample_positions(renderer, &device));
+    verify!("12 depth pattern", verify_depth_positions(renderer));
+    verify!("12 planes", verify_depth_planes(renderer));
+    verify!("12 sparse", verify_tiles(renderer, &device));
+    verify!("12 volume", verify_reserved_volume(renderer, &device));
+    verify!("12 preraster", verify_preraster(renderer, &device));
+    verify!("12 typeless checkout", verify_typeless_checkout(renderer));
+    for exchange in [
+        PixelExchange::Wave,
+        PixelExchange::Branch,
+        PixelExchange::Loop,
+        PixelExchange::Wide,
+        PixelExchange::Quad,
+        PixelExchange::Mixed,
+        PixelExchange::Coverage,
+    ] {
+        let name = format!("12 pixel {exchange:?}");
+        super::modern_phase(phase, &name)?;
+        verify_pixel_exchange(renderer, &device, exchange).await?;
+        super::modern_phase(phase, "")?;
+    }
+    Ok(())
 }

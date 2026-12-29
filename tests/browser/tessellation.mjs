@@ -114,6 +114,17 @@ export async function verifyFixedTessellation(sources) {
     [2, 3, 2, [64, 64, 64, 64, 64, 64], [4225, 24576, 0xbbe36bcd, 0xad5451e5]],
     [2, 3, 2, [0, 4, 4, 4, 2, 2], [0, 0, 0x811c9dc5, 0x811c9dc5]],
   ];
+  // A pair of adjacent quads traverse their common vertical edge in
+  // opposite directions. In 16.16 units, odd 2.0 splits halfway between
+  // 1 and 3 segments. Even 3.0 is halfway between 2 and 4 segments.
+  const edges = [
+    [2, 2, [0,10923,54613,65536]],
+    [3, 3, [0,24576,32768,40960,65536]],
+  ];
+  for (const [mode,factor] of edges) {
+    cases.push([2, mode, 2, [4,3,factor,5,2,3], null]);
+    cases.push([2, mode, 3, [factor,5,3,2,4,4], null]);
+  }
   const device = await (await navigator.gpu.requestAdapter()).requestDevice();
   try {
     device.pushErrorScope("validation");
@@ -168,6 +179,19 @@ export async function verifyFixedTessellation(sources) {
     cases.forEach(([domain, mode, out, factors, expected], row) => {
       const at = row * stride / 4;
       const np = output[at], ni = output[at + 1];
+      if (expected === null) {
+        const right = (row - cases.length) % 2 === 0;
+        const uv = new Float32Array(output.buffer, (at + 4) * 4, np * 4);
+        const edge = [];
+        for (let i = 0; i < np; ++i) {
+          if (uv[i*4] === Number(right)) edge.push(uv[i*4+1] * 65536);
+        }
+        const reference = edges.find(([partition])=>partition===mode)[2];
+        if (!right) edge.reverse();
+        if (edge.length!==reference.length || edge.some((x,i)=>x!==reference[i]))
+          mismatches.push(`adjacent mode ${mode} edge ${right}: ${edge} expected ${reference}`);
+        return;
+      }
       let hp = 2166136261, hi = 2166136261;
       for (let i = 0; i < np; i++) {
         hp = hash(hash(hp, output[at + 4 + i * 4]), output[at + 5 + i * 4]);

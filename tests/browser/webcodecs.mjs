@@ -1,3 +1,4 @@
+import { verifyCanvasRange } from "./canvas_range.mjs";
 import { CodecBridge } from "./codec.mjs";
 
 function source({ width, height }, luma, timestamp) {
@@ -117,7 +118,7 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
   }
 }
 
-export async function verifyWebCodecs(probe, verifyCanvasRange) {
+export async function verifyWebCodecs(probe) {
   const loss = new AbortController();
   const host = new CodecBridge(loss.signal);
   const config = { codec: "vp8", width: 32, height: 32, framerate: 30, bitrate: 250000, bitrateMode: "variable" };

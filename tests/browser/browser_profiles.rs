@@ -208,7 +208,8 @@ impl Probe {
                     host.words(256 + p, &[320, 0]);
                     host.words(320, &[0xc200, 0xb000, 0xc000, 0xb100, 0xc100]);
                     host.words(448, &[0x60]);
-                    for query in [[2, 256, (3 * p) as u64], [0, 352, 60], [8, 464, 24]] {
+                    // Keep OPTIONS1 separate from the D3D11On12 outputs at 480.
+                    for query in [[2, 256, (3 * p) as u64], [0, 352, 60], [8, 416, 24]] {
                         process.invoke(&mut host, renderer, native, 13, &query).await.map_err(js)?;
                     }
                     let model = process.invoke(&mut host, renderer, native, 13, &[7, 448, 4]).await;
@@ -217,14 +218,14 @@ impl Probe {
                         0 => model == Err(Error::UNSUPPORTED),
                         v => model == Ok(0) && word(448) == v.min(0x60),
                     };
-                    let wave_words = [464, 468, 472].map(word);
+                    let wave_words = [416, 420, 424].map(word);
                     let waves = match q.wave_lanes {
                         Some([min,max]) => [1,min,max],
                         None => [0;3],
                     };
                     if word(256 + 2 * p) != level
                         || wave_words != waves
-                        || word(480) != 1
+                        || word(432) != 1
                         || word(364) != q.tiled_resources_tier
                         || word(368) != q.resource_binding_tier
                         || word(408) != q.resource_heap_tier
@@ -255,14 +256,18 @@ impl Probe {
                             process.invoke(&mut host, renderer, resource, 2, &[]).await.map_err(js)?;
                         }
                     }
+                    if level == 0 {
+                        host.memory[480..500].fill(0xcc);
+                    }
                     let frame = host.export_frame(&[native as u32, 0, 324, 1, 0, 0, 0, 480, 488, 496]);
                     let result = process.invoke_export(&mut host, renderer, Export::D3D11On12CreateDevice, frame)
                         .await.map_err(js)?;
                     let expected = if level == 0 { Error::UNSUPPORTED.0 } else { 0 };
                     if result.value != ReturnValue::HResult(expected)
-                        || (host.pointer(480).map_err(js)? != 0) != (level != 0)
-                        || (host.pointer(488).map_err(js)? != 0) != (level != 0)
-                        || level != 0 && host.memory[496..500] != 0xb000u32.to_le_bytes()
+                        || level == 0 && host.memory[480..500] != [0xcc; 20]
+                        || level != 0 && (host.pointer(480).map_err(js)? == 0
+                            || host.pointer(488).map_err(js)? == 0
+                            || host.memory[496..500] != 0xb000u32.to_le_bytes())
                     {
                         return Err(js(format!("D3D11On12 creation {width:?} at {level:#x}: {result:?}")));
                     }

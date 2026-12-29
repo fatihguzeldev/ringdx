@@ -1,4 +1,5 @@
 mod immediate_contracts;
+mod legacy_views;
 mod info;
 mod texture_load;
 use super::*;

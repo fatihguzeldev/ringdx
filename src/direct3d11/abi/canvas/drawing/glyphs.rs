@@ -172,6 +172,7 @@ impl Process {
         let palette = (flags & 4 != 0).then(|| if rich { a.u32(brush_index + 2) } else { 0 });
         let (origin, layout, source) = if existing {
             let object = self.canvas_value(host, a[1], I::WriteTextLayout)?;
+            object.refresh_layout()?;
             let Canvas::Layout(layout, _) = object.as_ref() else {
                 return Err(Error::INVALID_ARGUMENT);
             };

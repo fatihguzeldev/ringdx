@@ -6,6 +6,7 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
+use dw::RemoteFace as _;
 use std::{cell::RefCell, rc::Rc};
 mod analysis;
 mod axes;
@@ -672,6 +673,7 @@ impl Process {
             }
             Canvas::Ellipsis(sign) => sign.call(host, slot, args),
             Canvas::Format(..) | Canvas::Layout(..) | Canvas::Typography(_) => {
+                value.refresh_layout()?;
                 self.layout_call(host, &value, slot, args)
             }
             Canvas::Properties { .. }

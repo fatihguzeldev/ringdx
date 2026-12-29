@@ -323,6 +323,9 @@ impl TextFormat {
         font: &super::layout::FontSelection,
         cluster: &[u16],
     ) -> (FontFace, f32) {
+        if let Some(face) = font.preferred().filter(|face| face.covers(cluster)) {
+            return (face.clone(), style.em_size);
+        }
         let (face, scale) = self.map_cluster(style, Some(font), cluster);
         (
             face.unwrap_or_else(|| style.face.clone()),

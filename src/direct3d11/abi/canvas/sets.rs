@@ -132,7 +132,7 @@ impl Process {
         interface: I,
     ) -> Result<dw::FontFace> {
         match self.canvas_value(host, address, interface)?.as_ref() {
-            Canvas::RemoteReference(r) => r.face(),
+            Canvas::RemoteReference(r) => Ok(r.face()?),
             Canvas::Face(f) | Canvas::Reference(f) => Ok(f.clone()),
             Canvas::Font { font, .. } => Ok(font.face.clone()),
             _ => Err(Error::INVALID_ARGUMENT),
@@ -239,13 +239,31 @@ impl Process {
         match object {
             Canvas::SetBuilder(b) => match slot {
                 3 | 4 => {
-                    let face = self.face_of(host, a[0], I::WriteFontFaceReference)?;
                     let props = if slot == 3 {
                         properties(host, a[1], a.u32(2))?
                     } else {
                         Vec::new()
                     };
-                    b.borrow_mut().add_face(face, props)?;
+                    let object = self.canvas_value(host, a[0], I::WriteFontFaceReference)?;
+                    if let Canvas::RemoteReference(r) = object.as_ref()
+                        && props.iter().any(|p| matches!(p.id, 1 | 2))
+                    {
+                        let factory = self
+                            .canvas
+                            .fonts
+                            .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)?;
+                        let fallback = factory
+                            .system_collection()
+                            .fallback("")
+                            .next()
+                            .cloned()
+                            .ok_or(dw::Error::NO_FONT)?;
+                        b.borrow_mut()
+                            .add_remote(Rc::new(r.clone()), fallback, props)?;
+                    } else {
+                        let face = self.face_of(host, a[0], I::WriteFontFaceReference)?;
+                        b.borrow_mut().add_face(face, props)?;
+                    }
                     Ok(0)
                 }
                 5 => {
@@ -280,6 +298,12 @@ impl Process {
             },
             Canvas::Set(set) => match slot {
                 3 => Ok(set.len() as u64),
+                4 | 22 if let Some(reference) = set.remote(a.u32(0) as usize) => {
+                    let reference = (reference.as_ref() as &dyn std::any::Any)
+                        .downcast_ref::<remote::Reference>()
+                        .ok_or(Error::INVALID_ARGUMENT)?;
+                    self.canvas_output(host, a[1], Canvas::RemoteReference(reference.clone()))
+                }
                 4 | 22 => self.canvas_output(
                     host,
                     a[1],
@@ -344,13 +368,12 @@ impl Process {
                 23 => self.canvas_output(
                     host,
                     a[1],
-                    Canvas::FontResource(set.font(a.u32(0) as usize)?.face.resource()?),
+                    Canvas::FontResource(set.face(a.u32(0) as usize)?.resource()?),
                 ),
-                24 => self.canvas_output(
-                    host,
-                    a[1],
-                    Canvas::Face(set.font(a.u32(0) as usize)?.face.clone()),
-                ),
+                24 => self.canvas_output(host, a[1], Canvas::Face(set.face(a.u32(0) as usize)?)),
+                25 if let Some(reference) = set.remote(a.u32(0) as usize) => {
+                    Ok(reference.source().locality()?.into())
+                }
                 25 => Ok(if (a.u32(0) as usize) < set.len() {
                     2
                 } else {

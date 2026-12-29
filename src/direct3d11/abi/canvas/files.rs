@@ -62,7 +62,7 @@ impl Process {
         let value = self.canvas_value(host, address, I::WriteFontFile)?;
         match value.as_ref() {
             Canvas::File(file) => Ok(file.clone()),
-            Canvas::RemoteFile(loader, record) => record.local(loader),
+            Canvas::RemoteFile(loader, record) => Ok(record.local(loader)?),
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }

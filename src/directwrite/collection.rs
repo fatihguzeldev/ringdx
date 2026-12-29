@@ -368,6 +368,20 @@ impl FontCollection {
             .map(FontFace::file)
             .ok_or(Error::FILE_NOT_FOUND)
     }
+    pub(super) fn remote(
+        &self,
+        name: &str,
+        attrs: FontAttributes,
+    ) -> Option<Rc<dyn super::RemoteFace>> {
+        let set = self.0.set.get()?;
+        let family = &self.0.families[self.find_family_name(name)?];
+        let (index, _) = family
+            .fonts
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, f)| attrs.distance(f.attributes))?;
+        set.remote(family.rows[index]).cloned()
+    }
     pub fn face(&self, name: &str, attrs: FontAttributes) -> Result<FontFace> {
         let id = self.find_family_name(name).ok_or(Error::NO_FONT)?;
         Ok(self.0.families[id].first_match(attrs).face.clone())

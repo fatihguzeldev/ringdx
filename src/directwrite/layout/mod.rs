@@ -233,9 +233,30 @@ pub struct TextMetrics {
 /// Retain both so further edits and explicit fallback use the request.
 #[derive(Clone)]
 pub(crate) struct FontSelection {
+    remote: Option<(Rc<dyn RemoteFace>, Option<FontFace>, u64)>,
     pub collection: FontCollection,
     pub family: Rc<str>,
     pub attributes: FontAttributes,
+}
+impl FontSelection {
+    fn select_remote(&mut self) {
+        self.remote = self
+            .collection
+            .remote(&self.family, self.attributes)
+            .and_then(|r| {
+                let meta = r.source().metadata().ok()?;
+                let face = r.face().ok();
+                if face.is_none() {
+                    // Shaping needs the complete validated font. The queue subtracts
+                    // already local fragments and merges requests before admission.
+                    let _ = r.downloads().enqueue(r.source(), 0, meta.size);
+                }
+                Some((r, face, meta.validator))
+            });
+    }
+    pub(super) fn preferred(&self) -> Option<&FontFace> {
+        self.remote.as_ref()?.1.as_ref()
+    }
 }
 #[derive(Clone)]
 struct Interval {
@@ -280,6 +301,7 @@ impl TextLayout {
             height,
             styles: vec![Interval {
                 font: Rc::new(FontSelection {
+                    remote: None,
                     collection: format.collection.clone(),
                     family: format.family.clone(),
                     attributes: format.attributes,
@@ -292,6 +314,9 @@ impl TextLayout {
             metrics: TextMetrics::default(),
             ink: Default::default(),
         };
+        if !text.is_empty() {
+            Rc::make_mut(&mut layout.styles[0].font).select_remote();
+        }
         let mut start = 0;
         let mut i = 0;
         while i < text.len() {
@@ -310,6 +335,25 @@ impl TextLayout {
             .push(Rc::new(layout.prepare(start..text.len())?));
         layout.position()?;
         Ok(layout)
+    }
+    /// Publish a new layout snapshot only when selected remote coverage
+    /// changed. Captured runs and layouts already being drawn keep their face.
+    pub(crate) fn refreshed(&self) -> Result<Option<Self>> {
+        let mut next = None;
+        for interval in &self.styles {
+            let Some((reference, face, validator)) = &interval.font.remote else {
+                continue;
+            };
+            let source = reference.source();
+            if source.metadata().is_ok_and(|m| m.validator == *validator)
+                && (source.locality()? == 2) == face.is_some()
+            {
+                continue;
+            }
+            let layout = next.get_or_insert_with(|| self.clone());
+            layout.edit_font(interval.range.clone(), |_| {})?;
+        }
+        Ok(next)
     }
     pub(crate) fn attachments(&self) -> impl Iterator<Item = u64> + '_ {
         self.styles.iter().flat_map(|interval| {
@@ -360,6 +404,7 @@ impl TextLayout {
         self.edit_intervals(range, |old| {
             let mut font = (*old.font).clone();
             edit(&mut font);
+            font.select_remote();
             let mut style = (*old.style).clone();
             style.face = font
                 .collection

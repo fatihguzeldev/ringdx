@@ -170,6 +170,17 @@ impl Canvas {
         }
         Ok(())
     }
+    pub(super) fn refresh_layout(&self) -> Result<()> {
+        if let Self::Layout(state, _) = self {
+            let snapshot = state.borrow().clone();
+            if let Some(next) = snapshot.refreshed()?
+                && Rc::ptr_eq(&snapshot, &state.borrow())
+            {
+                *state.borrow_mut() = Rc::new(next);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn format(&self) -> Result<TextFormat> {
         match self {
             Self::Format(f, _) => Ok(f.borrow().clone()),

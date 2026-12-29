@@ -96,6 +96,35 @@ fn explicit_remote_file_transitions_through_stream_and_face_downloads() {
             font_test_data::AHEM[4..12]
         );
         let queue = object!(f, 39, &[out]);
+        let builder = object!(f, 36, &[out]);
+        let alias = wide(&mut h, 320, "Web Ahem");
+        let locale = wide(&mut h, 360, "en-US");
+        let text = wide(&mut h, 384, "HH");
+        let stride = memory::pointer_bytes(&h);
+        let props = h.store(
+            416,
+            &[1u64, alias, locale]
+                .into_iter()
+                .flat_map(|v| v.to_le_bytes()[..stride].to_vec())
+                .collect::<Vec<_>>(),
+        );
+        call!(builder, 3, &[reference, props, 1]).unwrap();
+        let set = object!(builder, 6, &[out]);
+        let collection = object!(f, 37, &[set, out]);
+        let bits = |x: f32| u64::from(x.to_bits());
+        let format = object!(
+            f,
+            15,
+            &[alias, collection, 400, 0, 5, bits(16.), locale, out]
+        );
+        assert_eq!(call!(queue, 5, &[]), Ok(1));
+        let layout = object!(f, 18, &[text, 2, format, bits(100.), bits(40.), out]);
+        call!(layout, 60, &[out]).unwrap();
+        let before = u32::from_le_bytes(memory::read(&h, out + 8).unwrap());
+        assert_ne!(before, 32f32.to_bits());
+        assert!(h.remote.pending.borrow().is_empty());
+        assert_eq!(call!(queue, 5, &[]), Ok(0));
+        // A concurrent explicit request overlaps the layout's missing suffix.
         call!(reference, 13, &[]).unwrap();
         assert_eq!(call!(queue, 5, &[]), Ok(0));
         assert_eq!(call!(queue, 6, &[0]), Ok(0));
@@ -106,6 +135,12 @@ fn explicit_remote_file_transitions_through_stream_and_face_downloads() {
         );
         h.remote.finish();
         assert_eq!(call!(queue, 8, &[]), Ok(1));
+        assert!(h.remote.pending.borrow().is_empty());
+        call!(layout, 60, &[out]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&h, out + 8).unwrap()),
+            32f32.to_bits()
+        );
         assert_eq!(call!(stream, 9, &[]), Ok(2));
         assert_eq!(call!(reference, 12, &[]), Ok(2));
         assert_eq!(

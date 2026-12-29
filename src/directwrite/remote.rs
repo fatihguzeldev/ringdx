@@ -16,6 +16,19 @@ pub trait RemoteSource {
     fn fetch(&self, validator: u64, range: Range<u64>, complete: Box<dyn FnOnce(Result<Vec<u8>>)>);
 }
 
+/// Explicit face selection retained by a custom set. The reference owns its
+/// loader key, instance and factory queue, never a URL inferred from a name.
+pub(crate) trait RemoteFace: std::any::Any {
+    fn source(&self) -> &Rc<RemoteFont>;
+    fn face(&self) -> Result<super::FontFace>;
+    fn downloads(&self) -> &FontDownloads;
+}
+impl std::fmt::Debug for dyn RemoteFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemoteFace")
+    }
+}
+
 struct Coverage {
     metadata: RemoteMetadata,
     parts: Vec<(Range<u64>, FontFile)>,
@@ -24,6 +37,7 @@ struct Coverage {
 pub struct RemoteFont {
     source: Rc<dyn RemoteSource>,
     coverage: RefCell<Coverage>,
+    inflight: RefCell<Vec<std::rc::Weak<Fetch>>>,
 }
 
 fn checked(meta: RemoteMetadata) -> Result<RemoteMetadata> {
@@ -38,6 +52,7 @@ impl RemoteFont {
         let metadata = checked(source.metadata())?;
         Ok(Rc::new(Self {
             source,
+            inflight: RefCell::default(),
             coverage: RefCell::new(Coverage {
                 metadata,
                 parts: vec![],
@@ -141,6 +156,105 @@ impl RemoteFont {
         }
         parts.splice(first..last, [(range, file)]);
         Ok(())
+    }
+}
+
+// Different factory queues and stream operations can wait on one transfer.
+// Queue IDs make cancellation local to one consumer, including reentrant calls.
+struct Consumer {
+    queue: std::rc::Weak<RefCell<State>>,
+    id: u64,
+    slot: usize,
+}
+impl Consumer {
+    fn live(&self) -> bool {
+        self.queue.upgrade().is_some_and(|q| {
+            q.borrow()
+                .batches
+                .front()
+                .is_some_and(|b| b.id == self.id && b.active[self.slot].is_some())
+        })
+    }
+    fn finish(self, result: Result<()>) {
+        let Some(queue) = self.queue.upgrade() else {
+            return;
+        };
+        let mut state = queue.borrow_mut();
+        let Some(batch) = state.batches.front_mut().filter(|b| b.id == self.id) else {
+            return;
+        };
+        let Some(request) = batch.active[self.slot].take() else {
+            return;
+        };
+        match result {
+            // Recheck coverage before completing. A shared transfer can be
+            // smaller than a consumer's request.
+            Ok(()) => batch.requests.push_front(request),
+            Err(e) => {
+                batch.result = if e == Error::FILE_FORMAT {
+                    e.0
+                } else {
+                    Error::DOWNLOAD_FAILED.0
+                }
+            }
+        }
+        drop(state);
+        FontDownloads(queue).drive();
+    }
+}
+
+struct Fetch {
+    meta: RemoteMetadata,
+    range: Range<u64>,
+    consumers: RefCell<Vec<Consumer>>,
+}
+
+impl RemoteFont {
+    fn fetch(self: &Rc<Self>, meta: RemoteMetadata, mut range: Range<u64>, consumer: Consumer) {
+        let mut inflight = self.inflight.borrow_mut();
+        inflight.retain(|weak| weak.strong_count() != 0);
+        for transfer in inflight.iter().filter_map(std::rc::Weak::upgrade) {
+            if transfer.meta != meta || !transfer.consumers.borrow().iter().any(Consumer::live) {
+                continue;
+            }
+            if transfer.range.contains(&range.start) {
+                transfer.consumers.borrow_mut().push(consumer);
+                return;
+            }
+            if transfer.range.start > range.start {
+                range.end = range.end.min(transfer.range.start);
+            }
+        }
+        let transfer = Rc::new(Fetch {
+            meta,
+            range: range.clone(),
+            consumers: RefCell::new(vec![consumer]),
+        });
+        inflight.push(Rc::downgrade(&transfer));
+        drop(inflight);
+        let font = Rc::downgrade(self);
+        self.source.fetch(
+            meta.validator,
+            range.clone(),
+            Box::new(move |bytes| {
+                let Some(font) = font.upgrade() else {
+                    return;
+                };
+                let valid = font.metadata() == Ok(meta);
+                let consumers = transfer.consumers.take();
+                if !consumers.iter().any(Consumer::live) {
+                    return;
+                }
+                let accepted = if valid {
+                    bytes.and_then(|bytes| font.accept(meta, range, bytes))
+                } else {
+                    Err(Error::DOWNLOAD_FAILED)
+                };
+                for c in consumers {
+                    c.finish(accepted);
+                }
+            }),
+        );
     }
 }
 
@@ -280,17 +394,18 @@ impl FontDownloads {
             batch.active[slot] = Some(request);
             drop(state);
             let valid = font.metadata() == Ok(meta);
-            let present = valid
-                && font
-                    .coverage
-                    .borrow()
-                    .parts
-                    .iter()
-                    .any(|(part, _)| part.start <= range.start && part.end >= range.end);
             if self.0.borrow().batches.front().is_none_or(|b| b.id != id) {
                 continue;
             }
-            if !valid || present {
+            let mut gap = range;
+            for (part, _) in &font.coverage.borrow().parts {
+                if part.start > gap.start {
+                    gap.end = gap.end.min(part.start);
+                    break;
+                }
+                gap.start = gap.start.max(part.end);
+            }
+            if !valid || gap.is_empty() {
                 let mut state = self.0.borrow_mut();
                 let batch = state.batches.front_mut().unwrap();
                 batch.active[slot] = None;
@@ -299,45 +414,14 @@ impl FontDownloads {
                 }
                 continue;
             }
-            let queue = Rc::downgrade(&self.0);
-            font.source.fetch(
-                meta.validator,
-                range,
-                Box::new(move |bytes| {
-                    let Some(queue) = queue.upgrade() else {
-                        return;
-                    };
-                    let Some(request) = queue
-                        .borrow_mut()
-                        .batches
-                        .front_mut()
-                        .filter(|b| b.id == id)
-                        .and_then(|b| b.active[slot].take())
-                    else {
-                        return;
-                    };
-                    let same_generation = request.font.metadata() == Ok(request.meta);
-                    let mut state = queue.borrow_mut();
-                    let Some(batch) = state.batches.front_mut().filter(|b| b.id == id) else {
-                        return;
-                    };
-                    let accepted = if same_generation {
-                        bytes.and_then(|bytes| {
-                            request.font.accept(request.meta, request.range, bytes)
-                        })
-                    } else {
-                        Err(Error::DOWNLOAD_FAILED)
-                    };
-                    if let Err(e) = accepted {
-                        batch.result = if e == Error::FILE_FORMAT {
-                            e.0
-                        } else {
-                            Error::DOWNLOAD_FAILED.0
-                        };
-                    }
-                    drop(state);
-                    Self(queue).drive();
-                }),
+            font.fetch(
+                meta,
+                gap,
+                Consumer {
+                    queue: Rc::downgrade(&self.0),
+                    id,
+                    slot,
+                },
             );
         }
         self.0.borrow_mut().driving = false;
@@ -446,6 +530,32 @@ mod tests {
         assert_eq!(events.borrow().last(), Some(&Error::DOWNLOAD_FAILED.0));
     }
 
+    #[test]
+    fn independent_consumers_share_overlap_and_cancel_only_their_interest() {
+        let source = Rc::new(Provider::default());
+        let font = RemoteFont::new(source.clone()).unwrap();
+        let a = FontDownloads::default();
+        let b = FontDownloads::default();
+        a.enqueue(&font, 0, 32).unwrap();
+        b.enqueue(&font, 16, 32).unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        for q in [&a, &b] {
+            let events = events.clone();
+            q.begin(move |hr| events.borrow_mut().push(hr)).unwrap();
+        }
+        assert_eq!(source.requests.borrow().len(), 1);
+        a.cancel();
+        a.cancel();
+        source.finish();
+        assert_eq!(source.requests.borrow()[0].0, 32..48);
+        let (_, done) = source.requests.borrow_mut().pop_front().unwrap();
+        done(Err(Error::FILE_NOT_FOUND));
+        assert_eq!(
+            &*events.borrow(),
+            &[Error::DOWNLOAD_CANCELLED.0, Error::DOWNLOAD_FAILED.0]
+        );
+        assert_eq!(font.local_size(), Ok(32));
+    }
     #[test]
     fn admission_limits_coalesce_first_and_cancel_detaches_late_completions() {
         let source = Rc::new(Provider::default());

@@ -49,6 +49,7 @@ pub use face::{
 pub use raster::{
     GlyphMask, GlyphRunAnalysis, OutlineSegment, RasterSettings, RenderingParams, TextureType,
 };
+pub(crate) use remote::RemoteFace;
 pub use remote::{FontDownloads, RemoteFont, RemoteMetadata, RemoteSource};
 pub use skrifa::outline::OutlineGlyphFormat;
 

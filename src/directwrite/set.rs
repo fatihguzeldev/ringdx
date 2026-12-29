@@ -54,6 +54,7 @@ struct Row {
     ranges: OnceCell<Result<Rc<[FontAxisRange]>>>,
     font: Font,
     source: FontSource,
+    remote: Option<Rc<dyn RemoteFace>>,
     props: [OnceCell<Result<Option<LocalizedStrings>>>; PROPERTIES],
 }
 
@@ -69,6 +70,7 @@ impl Row {
         Self {
             font,
             source: FontSource::Unknown,
+            remote: None,
             ranges: Default::default(),
             props: Default::default(),
         }
@@ -172,6 +174,31 @@ impl FontSetBuilder {
         self.0.push(Rc::new(row));
         Ok(())
     }
+    pub(crate) fn add_remote(
+        &mut self,
+        reference: Rc<dyn RemoteFace>,
+        fallback: FontFace,
+        properties: Vec<FontProperty>,
+    ) -> Result<()> {
+        let family = properties
+            .iter()
+            .find(|p| p.id == 1)
+            .or_else(|| properties.iter().find(|p| p.id == 2))
+            .ok_or(Error::REMOTE_FONT)?;
+        let names = LocalizedStrings::new(
+            properties
+                .iter()
+                .filter(|p| p.id == family.id)
+                .map(|p| (p.locale.clone(), p.value.clone()))
+                .collect(),
+        )?;
+        let mut row = Row::with_properties(fallback, properties)?;
+        row.font.family_names = names;
+        row.remote = Some(reference);
+        self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.0.push(Rc::new(row));
+        Ok(())
+    }
     pub fn add_face(&mut self, face: FontFace, properties: Vec<FontProperty>) -> Result<()> {
         self.add_font(face, properties, Vec::new())
     }
@@ -259,6 +286,15 @@ impl FontSet {
     pub fn is_empty(&self) -> bool {
         self.0.rows.is_empty()
     }
+    pub(crate) fn remote(&self, index: usize) -> Option<&Rc<dyn RemoteFace>> {
+        self.0.rows.get(index)?.remote.as_ref()
+    }
+    pub(crate) fn face(&self, index: usize) -> Result<FontFace> {
+        match self.remote(index) {
+            Some(remote) => remote.face(),
+            None => Ok(self.font(index)?.face.clone()),
+        }
+    }
     pub fn font(&self, index: usize) -> Result<&Font> {
         self.0
             .rows
@@ -279,6 +315,9 @@ impl FontSet {
             .get_or_init(|| {
                 let mut entries = HashMap::new();
                 for (i, row) in self.0.rows.iter().enumerate() {
+                    if row.remote.is_some() {
+                        continue;
+                    }
                     entries.entry(row.font.face.identity()).or_insert(i);
                 }
                 entries
@@ -402,6 +441,7 @@ impl FontSet {
         for row in &self.0.rows {
             let mut font = row.font.clone();
             if model == FamilyModel::Typographic
+                && (row.remote.is_none() || row.props[1].get().is_some())
                 && let Some(names) = row.property(2)?
             {
                 font.family_names = names;

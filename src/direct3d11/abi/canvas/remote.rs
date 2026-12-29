@@ -14,6 +14,7 @@ pub(in super::super) struct Record {
     key: [u8; 4],
     local: RefCell<dw::WeakFontFile>,
 }
+#[derive(Clone)]
 pub(in super::super) struct Reference {
     pub(super) loader: Rc<Loader>,
     pub(super) record: Rc<Record>,
@@ -24,7 +25,7 @@ pub(in super::super) struct Reference {
 }
 
 impl Record {
-    pub(super) fn local(&self, loader: &Rc<Loader>) -> Result<dw::FontFile> {
+    pub(super) fn local(&self, loader: &Rc<Loader>) -> dw::Result<dw::FontFile> {
         let file = self.font.file()?;
         if let Some(cached) = self
             .local
@@ -39,8 +40,14 @@ impl Record {
         Ok(file)
     }
 }
-impl Reference {
-    pub(super) fn face(&self) -> Result<dw::FontFace> {
+impl dw::RemoteFace for Reference {
+    fn source(&self) -> &Rc<dw::RemoteFont> {
+        &self.record.font
+    }
+    fn downloads(&self) -> &dw::FontDownloads {
+        &self.queue
+    }
+    fn face(&self) -> dw::Result<dw::FontFace> {
         let mut face = self.record.local(&self.loader)?.face(self.index)?;
         if !self.axes.is_empty() {
             face = face.resource()?.create_face(&self.axes)?;

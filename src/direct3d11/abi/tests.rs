@@ -161,6 +161,7 @@ struct Guest {
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
+    eudc: crate::directwrite::FontCollection,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
     image_services: bool,
@@ -184,6 +185,7 @@ impl Guest {
             guest_thread: 0,
             shader_cache: None,
             core_events: Default::default(),
+            eudc: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
             image_services: false,
@@ -259,6 +261,9 @@ impl Host for Guest {
 
     fn d3d12_shader_cache(&self) -> Option<&dyn ShaderCache> {
         self.shader_cache.as_deref()
+    }
+    fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
+        Ok(self.eudc.clone())
     }
     fn dwrite_gdi(&mut self) -> Option<&mut dyn crate::directwrite::GdiHost> {
         self.gdi.is_some().then_some(self)

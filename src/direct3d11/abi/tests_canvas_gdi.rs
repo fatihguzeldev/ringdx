@@ -140,8 +140,13 @@ fn logfont_queries_work_without_handles_and_dib_borrows_end_before_release() {
         assert_eq!(call!(bitmap, 6, &[0]), Err(Error::INVALID_ARGUMENT));
         call!(bitmap, 6, &[u64::from(1.25f32.to_bits())]).unwrap();
         assert_eq!(call!(bitmap, 5, &[]), Ok(1.25f32.to_bits().into()));
+        assert_eq!(call!(bitmap, 11, &[]), Ok(0));
         call!(bitmap, 12, &[1]).unwrap();
+        assert_eq!(call!(bitmap, 12, &[2]), Err(Error::INVALID_ARGUMENT));
         assert_eq!(call!(bitmap, 11, &[]), Ok(1));
+        call!(bitmap, 12, &[0]).unwrap();
+        assert_eq!(call!(bitmap, 11, &[]), Ok(0));
+        call!(bitmap, 12, &[1]).unwrap();
         let params = object!(f, 10, &[out]);
         let id = dw::FontFace::from_bytes(font_test_data::AHEM, 0)
             .unwrap()
@@ -247,5 +252,63 @@ fn window_resize_and_gdi_scopes_publish_only_complete_generations() {
         assert_eq!(&h.memory[808..812], &[42; 4]);
         assert_eq!(h.memory[768..832].iter().filter(|&&b| b == 7).count(), 60);
         assert_eq!(h.gdi.as_ref().unwrap().get(), 2);
+    }
+}
+
+#[test]
+fn private_fonts_and_grayscale_contrast_are_host_specific_and_immutable() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$s:expr,$a:expr) => {{
+                call!($o, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let old = object!(f, 24, &[out, 0]);
+        let face = dw::FontFace::from_bytes(
+            include_bytes!("../../../tests/support/fonts/probe.ttf").as_slice(),
+            0,
+        )
+        .unwrap();
+        h.eudc = dw::FontCollection::new(vec![dw::Font::new("Private", face).unwrap()]).unwrap();
+        let private = object!(f, 24, &[out, 1]);
+        assert_eq!(call!(old, 3, &[]), Ok(0));
+        assert_eq!(call!(private, 3, &[]), Ok(1));
+        let name = wide(&mut h, 128, "Private");
+        let system = object!(f, 3, &[out, 0]);
+        for (collection, expected) in [(private, 1u32), (system, 0)] {
+            call!(collection, 5, &[name, out, out + 4]).unwrap();
+            assert_eq!(
+                memory::read::<4>(&h, out + 4).unwrap(),
+                expected.to_le_bytes()
+            );
+        }
+        let family = object!(private, 4, &[0, out]);
+        let font = object!(family, 5, &[0, out]);
+        for (codepoint, present) in [(0xe000, 1u32), (0xe001, 0)] {
+            call!(font, 12, &[codepoint, out]).unwrap();
+            assert_eq!(memory::read::<4>(&h, out).unwrap(), present.to_le_bytes());
+        }
+        let bits = |x: f32| u64::from(x.to_bits());
+        let good = [bits(2.), bits(1.), bits(1.5), bits(0.75), 1, 4, out];
+        let params = object!(f, 25, &good);
+        for which in [1, 2] {
+            for bad in [-0.1, f32::INFINITY, f32::NAN] {
+                let mut args = good;
+                args[which] = bits(bad);
+                assert_eq!(call!(f, 25, &args), Err(Error::INVALID_ARGUMENT));
+                assert_eq!(memory::pointer(&h, out).unwrap(), params);
+            }
+        }
+        assert_eq!(call!(params, 4, &[]), Ok(bits(1.)));
+        assert_eq!(call!(params, 8, &[]), Ok(bits(1.5)));
+        assert_eq!(call!(params, 5, &[]), Ok(bits(0.75)));
     }
 }

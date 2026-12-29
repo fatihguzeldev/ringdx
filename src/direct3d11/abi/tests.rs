@@ -242,6 +242,11 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dxgi_presentation_qpc(&self, clock_ns: u64) -> i64 {
+        // Use a 10 MHz guest counter to detect direct publication of nanoseconds.
+        (clock_ns / 100) as i64
+    }
+
     fn d3d12_resolve_sdk(&mut self, _version: u32, path: u64) -> Result<()> {
         if memory::read::<3>(self, path)? == *b"./\0" {
             Ok(())
@@ -5378,8 +5383,19 @@ impl Drop for TestFullscreen {
 
 #[derive(Default)]
 struct WindowBackend {
+    media_refresh: u32,
     presented_rotation: Option<u32>,
     captured_rotation: Option<u32>,
+}
+
+impl WindowBackend {
+    fn record_refresh(&mut self, statistics: &crate::graphics::FlipStatistics, interval: u8) {
+        self.media_refresh += u32::from(interval.max(1));
+        statistics.record(
+            self.media_refresh,
+            500_000_000_000 + u64::from(self.media_refresh) * 20_000_000,
+        );
+    }
 }
 
 impl Renderer for WindowBackend {
@@ -5417,6 +5433,30 @@ impl Renderer for WindowBackend {
         assert_eq!((region, x, y), (source.bounds(), 0, 0));
         assert_eq!(source.bounds(), destination.bounds());
         Ok(())
+    }
+
+    fn present_flip_image(
+        &mut self,
+        image: &crate::graphics::Image,
+        frame: crate::graphics::FlipPresentation<'_>,
+    ) -> std::result::Result<Option<crate::graphics::BlitCompletion>, RenderError> {
+        self.present_display_image(image, frame.rotation, frame.gamma)?;
+        if let Some(statistics) = frame.statistics {
+            self.record_refresh(statistics, frame.interval);
+        }
+        self.blit_completion()
+    }
+
+    fn supports_decode_presentation(&self, ten_bit: bool) -> bool {
+        !ten_bit
+    }
+
+    fn present_decode_image(
+        &mut self,
+        frame: crate::graphics::VideoPresentation<'_>,
+    ) -> std::result::Result<Option<crate::graphics::BlitCompletion>, RenderError> {
+        self.record_refresh(frame.statistics, frame.interval);
+        self.blit_completion()
     }
 
     fn present_display_image(

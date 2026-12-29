@@ -280,3 +280,193 @@ fn generic_flip_retains_the_broker_surface_without_a_backend_owner() {
     ready(factory.create_swap_chain(&device, &mut renderer, desc)).unwrap();
     assert!(retired.get());
 }
+
+#[test]
+fn overlay_probe_validates_device_format_and_output_before_clearing_flags() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = WindowBackend::default();
+        let monitor = dxgi::MonitorDesc {
+            adapter_luid: 7,
+            handle: 14,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 64, 64],
+            attached_to_desktop: true,
+            rotation: 1,
+        };
+        let topology = |outputs| {
+            vec![
+                dxgi::AdapterSnapshot::new(dxgi::AdapterDesc::new(7), outputs),
+                dxgi::AdapterSnapshot::new(dxgi::AdapterDesc::new(8), vec![]),
+            ]
+        };
+        let registry = dxgi::AdapterRegistry::new(topology(vec![monitor])).unwrap();
+        let factory = registry.create_factory();
+        let adapter = factory.adapter_with_luid(7).unwrap();
+        let foreign = factory.adapter_with_luid(8).unwrap();
+        let output = adapter.enum_output(0).unwrap();
+        let mut process = Process::new(factory);
+        let slot = host.base + 16;
+        let mut publish = |object, interface| {
+            process.output(&mut host, slot, object, interface).unwrap();
+            memory::pointer(&host, slot).unwrap()
+        };
+        let screen = publish(Object::Monitor(output), Interface::DxgiOutput3);
+        let local = publish(
+            Object::Device(Device::new(adapter, &renderer)),
+            Interface::Device,
+        );
+        let other = publish(
+            Object::Device(Device::new(foreign, &renderer)),
+            Interface::Device,
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, screen, 23, &[])),
+            Ok(0)
+        );
+        let mut check = |format, device, valid| {
+            let flags = host.store(64, &[0xab; 4]);
+            let result = ready(process.invoke(
+                &mut host,
+                &mut renderer,
+                screen,
+                24,
+                &[format, device, flags],
+            ));
+            if valid {
+                assert_eq!(result, Ok(0));
+                assert_eq!(memory::read::<4>(&host, flags), Ok([0; 4]));
+            } else {
+                assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+                assert_eq!(memory::read::<4>(&host, flags), Ok([0xab; 4]));
+            }
+        };
+        check(28, local, true);
+        check(0, local, false);
+        check(28, other, false);
+        registry.publish(topology(vec![])).unwrap();
+        check(28, local, false);
+    }
+}
+
+#[test]
+fn media_reports_retired_intervals_in_host_ticks_without_custom_duration_support() {
+    use crate::graphics::Image;
+    struct Surface;
+    impl dxgi::CoreWindowLease for Surface {
+        fn window(&self) -> u64 {
+            412
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for decode in [false, true] {
+            let mut host = Guest::new(width);
+            let mut renderer = WindowBackend::default();
+            let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+            let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+            let (object, interface) = if decode {
+                let device = device.dxgi_device().clone();
+                let buffers = dxgi::DecodeBuffers::new(
+                    device.clone(),
+                    vec![dxgi::DecodedFrame {
+                        luma: Image::new(4, 4, PixelFormat::R8Unorm).unwrap(),
+                        chroma: Image::new(2, 2, PixelFormat::Rg8Unorm).unwrap(),
+                        chroma_siting: [0.0, 0.5],
+                    }],
+                )
+                .unwrap();
+                let chain = dxgi::DecodeSwapChain::new(
+                    &factory,
+                    device,
+                    &mut renderer,
+                    buffers,
+                    Box::new(Surface),
+                    None,
+                    0,
+                )
+                .unwrap();
+                (
+                    Object::DecodeSwapChain(Rc::new(RefCell::new(Some(chain)))),
+                    Interface::DxgiDecodeSwapChain,
+                )
+            } else {
+                let chain = ready(CreatedSwapChain::create(
+                    &factory,
+                    &mut renderer,
+                    device,
+                    dxgi::SwapChainDesc {
+                        width: 4,
+                        height: 4,
+                        format: PixelFormat::Abgr8888,
+                        buffer_count: 2,
+                        effect: dxgi::SwapEffect::FlipSequential,
+                        output: dxgi::Output::Window {
+                            handle: 412,
+                            extent: [4, 4],
+                        },
+                    },
+                    dxgi::SwapChainDetails::default(),
+                ))
+                .unwrap();
+                (
+                    Object::SwapChain(Rc::new(RefCell::new(swap_chain::Chain::Immediate(chain)))),
+                    Interface::DxgiSwapChain,
+                )
+            };
+            let mut process = Process::new(factory);
+            let slot = host.base + 16;
+            process.output(&mut host, slot, object, interface).unwrap();
+            let chain = memory::pointer(&host, slot).unwrap();
+            let iid = host.store(32, &Interface::DxgiSwapChainMedia.iid());
+            ready(process.invoke(&mut host, &mut renderer, chain, 0, &[iid, slot])).unwrap();
+            let media = memory::pointer(&host, slot).unwrap();
+            let stats = host.store(64, &[0xcc; 40]);
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut renderer, media, 3, &[stats])),
+                Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+            );
+            assert_eq!(memory::read::<40>(&host, stats), Ok([0xcc; 40]));
+            for (count, interval, refresh) in [(1u32, 1, 1u32), (2, 3, 4)] {
+                let bounds = host.store(128, &[0xff; 8]);
+                assert_eq!(
+                    ready(process.invoke(&mut host, &mut renderer, media, 4, &[166_667])),
+                    Err(Error::UNSUPPORTED)
+                );
+                assert_eq!(
+                    ready(process.invoke(
+                        &mut host,
+                        &mut renderer,
+                        media,
+                        5,
+                        &[166_667, bounds, bounds + 4]
+                    )),
+                    Ok(0)
+                );
+                assert_eq!(memory::read::<8>(&host, bounds), Ok([0; 8]));
+                assert_eq!(
+                    ready(process.invoke(&mut host, &mut renderer, media, 4, &[0])),
+                    Ok(0)
+                );
+                let result = if decode {
+                    ready(process.invoke(&mut host, &mut renderer, chain, 3, &[0, interval, 0]))
+                } else {
+                    ready(process.invoke(&mut host, &mut renderer, chain, 8, &[interval, 0]))
+                };
+                assert_eq!(result, Ok(0));
+                assert_eq!(
+                    ready(process.invoke(&mut host, &mut renderer, media, 3, &[stats])),
+                    Ok(0)
+                );
+                let mut expected = [0u8; 40];
+                expected[..12].copy_from_slice(
+                    [count, refresh, refresh]
+                        .map(u32::to_le_bytes)
+                        .as_flattened(),
+                );
+                let qpc = 5_000_000_000u64 + u64::from(refresh) * 200_000;
+                expected[16..24].copy_from_slice(&qpc.to_le_bytes());
+                assert_eq!(memory::read::<40>(&host, stats), Ok(expected));
+            }
+        }
+    }
+}

@@ -118,6 +118,29 @@ impl ExecuteWorkload {
         }
         counts
     }
+    pub fn overlap_keyed_sprite(&mut self) -> Result<(), JsValue> {
+        use dd::{Blit, Rect};
+        let before = self.renderer.statistics().readbacks;
+        self.target
+            .set_color_key(true, Some((0xff000000, 0xff000000)))
+            .map_err(js)?;
+        self.target
+            .blt_with_renderer(
+                &mut self.renderer,
+                Some(Rect::new(1, 0, 400, 400)),
+                Some(&self.target),
+                Some(Rect::new(0, 0, 399, 400)),
+                Blit {
+                    source_key: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(js)?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("keyed self blit read back the execute target"));
+        }
+        Ok(())
+    }
     pub async fn pixels(&mut self) -> Result<Vec<u8>, JsValue> {
         let image = self.target.render_image().map_err(js)?;
         self.renderer.readback(&image).await.map_err(js)?;

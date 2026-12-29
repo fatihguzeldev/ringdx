@@ -214,12 +214,35 @@ async function run() {
       gpu,
     });
   }
+  // Draw and move a keyed sprite before flushing. Source and destination
+  // alias, so read from an immutable reference even where writes overlap.
+  for (const p of paths) p.frame(true, false);
+  candidate.overlap_keyed_sprite();
+  for (const p of paths) p.submit();
+  await Promise.all(paths.map((p) => p.wait()));
+  const [source, actual] = await Promise.all(paths.map((p) => p.pixels()));
+  const expected = source.slice();
+  let changed = 0, preserved = 0;
+  for (let i = 4; i < source.length; i += 4) {
+    if (i % (4 * width) === 0) continue;
+    const transparent = source[i - 4] === 0 && source[i - 3] === 0 && source[i - 2] === 0;
+    if (transparent) {
+      if (source[i] !== 0) preserved++;
+    } else {
+      if (source[i] === 0) changed++;
+      expected.set(source.subarray(i - 4, i), i);
+    }
+  }
+  if (!changed || !preserved || actual.length !== expected.length ||
+      expected.some((v, i) => actual[i] !== v))
+    throw Error("keyed self blit on the Execute target");
   if (raw.errors.length) throw Error(raw.errors.join("\n"));
   const { vendor, architecture, device, description } = adapter.info;
   return {
     browser: navigator.userAgent,
     adapter: { vendor, architecture, device, description },
     features: [...adapter.features],
+    keyedOverlap: { changed, preserved },
     warm,
     samples,
     timingFields: [

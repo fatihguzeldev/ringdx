@@ -37,16 +37,17 @@ impl Pixels {
         {
             return Err(Error::BAD_VALUE);
         }
-        image.write(|data| {
-            for (row, src) in data
-                .chunks_mut(image.pitch() as usize)
-                .zip(self.argb.chunks(self.width as usize))
-            {
-                for (dst, p) in row.chunks_exact_mut(4).zip(src) {
-                    dst.copy_from_slice(&p.to_le_bytes())
-                }
+        let mut lock = surface.lock(None, crate::directdraw::Access::DiscardWrite)?;
+        let data = lock.bytes_mut()?;
+        for (row, src) in data
+            .chunks_mut(image.pitch() as usize)
+            .zip(self.argb.chunks(self.width as usize))
+        {
+            for (dst, p) in row.chunks_exact_mut(4).zip(src) {
+                dst.copy_from_slice(&p.to_le_bytes())
             }
-        });
+        }
+        lock.unlock()?;
         Ok(())
     }
     fn read(surface: &Surface) -> Result<Self> {
@@ -60,15 +61,16 @@ impl Pixels {
         let (width, height) = (image.width(), image.height());
         let mut argb = Vec::new();
         argb.try_reserve(Self::count(width, height)?)?;
-        image.read(|data| {
-            for row in data.chunks(image.pitch() as usize).take(height as usize) {
-                argb.extend(
-                    row.chunks_exact(4)
-                        .take(width as usize)
-                        .map(|v| u32::from_le_bytes(v.try_into().unwrap())),
-                )
-            }
-        });
+        let lock = surface.lock(None, crate::directdraw::Access::Read)?;
+        let data = lock.bytes();
+        for row in data.chunks(image.pitch() as usize).take(height as usize) {
+            argb.extend(
+                row.chunks_exact(4)
+                    .take(width as usize)
+                    .map(|v| u32::from_le_bytes(v.try_into().unwrap())),
+            )
+        }
+        lock.unlock()?;
         Ok(Self {
             width,
             height,

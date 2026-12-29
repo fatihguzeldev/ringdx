@@ -572,3 +572,33 @@ fn d3d10_accepts_compiler_blobs_and_checks_lod_opcode_and_profile_independently(
         }
     }
 }
+
+#[test]
+fn d3d10_removal_is_observable_without_publishing_a_late_buffer() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let object = device10(&mut process, &mut host, false);
+        let desc = store_words(&mut host, 48, &[16, 0, 1, 0, 0]);
+        let out = host.store(128, &[0xcd; 8]);
+        let Object::Device(device) = process.get(&host, object, Interface::D3d10Device).unwrap()
+        else {
+            unreachable!()
+        };
+        let loss = device.dxgi_device().loss().clone();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, object, 63, &[])),
+            Ok(0)
+        );
+        loss.report();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, object, 63, &[])),
+            Ok(u64::from(Error::DEVICE_REMOVED.0))
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, object, 71, &[desc, 0, out])),
+            Err(Error::DEVICE_REMOVED)
+        );
+        assert_eq!(&host.memory[128..136], &[0xcd; 8]);
+    }
+}

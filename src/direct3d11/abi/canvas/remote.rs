@@ -52,7 +52,7 @@ impl dw::RemoteFace for Reference {
         if !self.axes.is_empty() {
             face = face.resource()?.create_face(&self.axes)?;
         }
-        Ok(face.with_simulations(self.simulations)?)
+        face.with_simulations(self.simulations)
     }
 }
 

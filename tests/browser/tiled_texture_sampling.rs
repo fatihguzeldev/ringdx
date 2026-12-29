@@ -296,6 +296,54 @@ impl Probe {
             outputs.push(capture(renderer, expected)?);
         }
 
+        // The second tile is now an alias of the first. Reuse the same
+        // GPU argument buffer for a zero-work control and the real draw.
+        // At LOD 0.5, both taps in mip zero are red, mip one is green.
+        for u in [AddressMode::Wrap, AddressMode::Mirror, AddressMode::Clamp] {
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(
+                    1.25, 0.5,
+                ))
+                .map_err(sample_error!())?;
+            context
+                .set_pixel_shader(Some(&pixel))
+                .map_err(sample_error!())?;
+            for (reduction, expected) in [
+                (SamplerReduction::Minimum, [0, 0, 0, 255]),
+                (SamplerReduction::Maximum, [0, 255, 255, 255]),
+                (SamplerReduction::Weighted, [0, 128, 128, 255]),
+            ] {
+                let sampler = device
+                    .create_sampler_state_with_reduction(
+                        SamplerDesc {
+                            u,
+                            mip: Filter::Linear,
+                            ..sampler_desc
+                        },
+                        Default::default(),
+                        reduction,
+                    )
+                    .map_err(sample_error!())?;
+                context
+                    .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+                    .map_err(sample_error!())?;
+                context
+                    .clear_render_target_view(renderer, &view, [0., 0., 1., 1.])
+                    .map_err(sample_error!())?;
+                for (vertices, bytes) in [(0, [255, 0, 0, 255]), (3, expected)] {
+                    context
+                        .clear_unordered_access_view_uint(renderer, &count, [vertices; 4])
+                        .map_err(sample_error!())?;
+                    outputs.push(capture(renderer, bytes)?);
+                }
+            }
+        }
+        let sampler = device
+            .create_sampler_state(sampler_desc)
+            .map_err(sample_error!())?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+            .map_err(sample_error!())?;
         let packed = device
             .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 1.0))
             .map_err(sample_error!())?;

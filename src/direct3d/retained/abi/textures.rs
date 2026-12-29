@@ -97,9 +97,9 @@ impl Process {
                 }
             }
             (24, []) => return h.texture_image(t.id(), t.pixels()?),
-            (29, &[p]) => t.reset(Some(image::decode(h, p)?), None)?,
-            (30, &[module, name, kind]) => t.reset(Some(resource(h, module, name, kind)?), None)?,
-            (31, &[flags]) => {
+            (30, &[p]) => t.reset(Some(image::decode(h, p)?), None)?,
+            (31, &[module, name, kind]) => t.reset(Some(resource(h, module, name, kind)?), None)?,
+            (32, &[flags]) => {
                 if flags != 0 {
                     return Err(Error::BAD_VALUE);
                 }
@@ -110,7 +110,7 @@ impl Process {
                 };
                 t.generate_mips(&dd, r, None)?;
             }
-            (32, &[flags, out]) => {
+            (33, &[flags, out]) => {
                 if flags != 0 || out == 0 {
                     return Err(InvalidParams.into());
                 }
@@ -120,8 +120,8 @@ impl Process {
                         .query_interface(crate::directdraw::Version::V1),
                 )?;
             }
-            (33, &[importance, flags]) => t.set_cache_options(importance as i32, flags as u32)?,
-            (34, &[importance, flags]) => {
+            (34, &[importance, flags]) => t.set_cache_options(importance as i32, flags as u32)?,
+            (35, &[importance, flags]) => {
                 if importance == 0 || flags == 0 {
                     return Err(InvalidParams.into());
                 }
@@ -131,12 +131,12 @@ impl Process {
                     Write::Bytes(flags, &opts.to_le_bytes()),
                 ])?
             }
-            (35, &[cb, ctx]) => t.set_downsample_callback(
+            (36, &[cb, ctx]) => t.set_downsample_callback(
                 (cb != 0)
                     .then(|| h.texture_downsample(t.id(), cb, ctx))
                     .transpose()?,
             ),
-            (36, &[cb, ctx]) => t.set_validation_callback(
+            (37, &[cb, ctx]) => t.set_validation_callback(
                 (cb != 0)
                     .then(|| h.texture_validation(t.id(), cb, ctx))
                     .transpose()?,

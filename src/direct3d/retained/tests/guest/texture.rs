@@ -185,23 +185,23 @@ fn guest_texture_views_stage_updates_and_own_image_descriptors() -> Result<()> {
         h.iid(Class::Texture, 1);
         let t2 = get!(t, 0, 80);
         assert_eq!(h.interface(t)?.object, h.interface(t2)?.object);
-        assert_eq!(get!(t, 32, 0), 528);
+        assert_eq!(get!(t, 33, 0), 528);
         assert_eq!(h.held.as_ref().unwrap().id(), s.id());
-        call!(t, 33, &[(-7i32) as u64, 9])?;
-        assert!(call!(t, 33, &[1, 12]).is_err());
-        assert!(call!(t, 34, &[104, 4095]).is_err());
+        call!(t, 34, &[(-7i32) as u64, 9])?;
+        assert!(call!(t, 34, &[1, 12]).is_err());
+        assert!(call!(t, 35, &[104, 4095]).is_err());
         assert_eq!(h.word(104), 0);
-        call!(t, 34, &[104, 108])?;
+        call!(t, 35, &[104, 108])?;
         assert_eq!((h.word(104) as i32, h.word(108)), (-7, 9));
-        call!(t, 35, &[high + 10, high + 11])?;
-        call!(t, 36, &[high + 12, high + 13])?;
+        call!(t, 36, &[high + 10, high + 11])?;
+        call!(t, 37, &[high + 12, high + 13])?;
         let m = s.mip_level(1)?;
         let epoch = m.texture_image()?.revision();
-        assert_eq!(call!(t2, 31, &[0]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(t2, 32, &[0]), Err(Error::BAD_VALUE));
         assert_eq!(m.texture_image()?.revision(), epoch);
         h.deny.set(false);
-        call!(t2, 31, &[0])?;
-        call!(t2, 31, &[0])?;
+        call!(t2, 32, &[0])?;
+        call!(t2, 32, &[0])?;
         assert_eq!(h.calls.get(), 4);
         assert_eq!(first(&m)?, 0x45454545);
         assert_eq!(first(&s.mip_level(2)?)?, 0x71717171);
@@ -214,19 +214,19 @@ fn guest_texture_views_stage_updates_and_own_image_descriptors() -> Result<()> {
         assert_eq!(h.validations.get(), 0);
         h.deny.set(true);
         let epoch = s.texture_image()?.revision();
-        assert_eq!(call!(t, 31, &[0]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(t, 32, &[0]), Err(Error::BAD_VALUE));
         assert_eq!(h.validations.get(), 1);
         assert_eq!(s.texture_image()?.revision(), epoch);
         h.deny.set(false);
-        call!(t, 31, &[0])?;
+        call!(t, 32, &[0])?;
         assert_eq!(h.validations.get(), 2);
         assert_eq!(call!(t, 24, &[])?, high + 3000);
         assert_eq!(
             &h.snapshot.as_ref().unwrap().argb[..4],
             &[0, 0xff338811, 0xff338811, 0]
         );
-        call!(t, 35, &[0, 0])?;
         call!(t, 36, &[0, 0])?;
+        call!(t, 37, &[0, 0])?;
 
         // A padded 16-bit image with a pointer-aligned D3DRMIMAGE.
         let (ptr, masks, palette) = if width == PointerWidth::Bits32 {
@@ -240,7 +240,7 @@ fn guest_texture_views_stage_updates_and_own_image_descriptors() -> Result<()> {
         h.store(512, &[0x07e0f800, 0xeeee001f]);
         let image = get!(f, 10, 240);
         h.guest.memory[512..520].fill(0);
-        assert_eq!(call!(image, 32, &[0, 64]), Err(Error::NOT_CREATED_FROM_DDS));
+        assert_eq!(call!(image, 33, &[0, 64]), Err(Error::NOT_CREATED_FROM_DDS));
         call!(image, 24, &[])?;
         assert_eq!(
             h.snapshot.as_ref().unwrap().argb,
@@ -251,9 +251,9 @@ fn guest_texture_views_stage_updates_and_own_image_descriptors() -> Result<()> {
         h.store(240 + palette, &[560, 0]);
         h.store(560, &[0x00332211, 0x00665544]);
         h.store(512, &[0x10001]);
-        call!(image, 29, &[240])?;
+        call!(image, 30, &[240])?;
         h.store(512, &[2]);
-        assert_eq!(call!(image, 29, &[240]), Err(Error::BAD_VALUE));
+        assert_eq!(call!(image, 30, &[240]), Err(Error::BAD_VALUE));
         call!(image, 24, &[])?;
         assert_eq!(
             h.snapshot.as_ref().unwrap().argb,

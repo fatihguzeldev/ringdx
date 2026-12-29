@@ -269,12 +269,12 @@ async fn verify_guest_texture_mips(
             let reads = renderer.statistics().readbacks;
             let stale = last.revision();
             if red == 57 {
-                call!(texture, 31, &[0]);
+                call!(texture, 32, &[0]);
             } else {
                 call!(texture, 14, &[64, 0, 0]);
             }
             let generated = last.revision();
-            call!(texture, 31, &[0]);
+            call!(texture, 32, &[0]);
             if generated == stale
                 || generated != last.revision()
                 || renderer.statistics().readbacks != reads

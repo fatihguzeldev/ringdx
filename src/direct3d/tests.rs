@@ -1060,3 +1060,96 @@ fn fan_cache_reuses_identical_orders_and_preserves_outstanding_draws() {
     assert_eq!(&old[old.len() - 3..], &[62, 63, 0]);
     assert_eq!(&**reordered, &[0, 1, 3, 1, 2, 3]);
 }
+
+#[test]
+fn light_elements_validates_every_input_before_writing_strided_dx2_colors() {
+    for runtime in [
+        ExecuteRuntime::DirectX2,
+        ExecuteRuntime::DirectX3,
+        ExecuteRuntime::DirectX7,
+    ] {
+        let dd = factory();
+        let surface = dd
+            .create_surface(SurfaceDesc::render_target(32, 32, PixelFormat::Xrgb8888))
+            .unwrap();
+        let mut device = Device::with_execute_runtime(Version::V1, surface, runtime).unwrap();
+        let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+        device.add_viewport(&vp).unwrap();
+        vp.attach_light(Light {
+            diffuse: [1., 0., 0., 1.],
+            ..Light::default()
+        })
+        .unwrap();
+        let input = [
+            0f32,
+            0.,
+            0.5,
+            0.,
+            0.,
+            -1.,
+            2.,
+            0.,
+            0.,
+            0.5,
+            0.,
+            0.,
+            f32::NAN,
+        ]
+        .map(f32::to_le_bytes);
+        let mut bytes = [0xcdu8; 72];
+        let mut data = LightData {
+            size: 20,
+            input: input.as_flattened(),
+            input_stride: 28,
+            output: &mut bytes,
+            output_stride: 40,
+        };
+        let result = device.light_elements_native(&vp, 2, &mut data);
+        assert_eq!(data.output, [0xcd; 72]);
+        if runtime != ExecuteRuntime::DirectX2 {
+            assert_eq!(result, Err(Direct3dError::UNSUPPORTED));
+            continue;
+        }
+        assert_eq!(result, Err(Direct3dError::INVALID_VERTEX));
+        let mut good = input;
+        good[12] = 1f32.to_le_bytes();
+        data.input = good.as_flattened();
+        data.size = 24;
+        assert_eq!(
+            device.light_elements_native(&vp, 2, &mut data),
+            Err(Direct3dError::INVALID_PARAMETERS)
+        );
+        assert_eq!(data.output, [0xcd; 72]);
+        for size in [20, 40] {
+            data.size = size;
+            device.light_elements_native(&vp, 2, &mut data).unwrap();
+            assert_eq!(&data.output[16..20], &0xffff0000u32.to_le_bytes());
+            assert_eq!(&data.output[56..60], &0xff000000u32.to_le_bytes());
+            assert_eq!(&data.output[..16], &[0xcd; 16]);
+            assert_eq!(&data.output[24..56], &[0xcd; 32]);
+            assert_eq!(&data.output[64..], &[0xcd; 8]);
+        }
+    }
+}
+
+#[test]
+fn retail_info_rejects_short_and_unknown_records_without_writing_any_bytes() {
+    let d = device(&factory(), Version::V7);
+    for (id, size) in [(1, 44), (2, 44), (3, 40)] {
+        let mut output = [0xcdu8; 64];
+        assert_eq!(
+            d.get_info(id, &mut output[..size - 1]),
+            Err(Direct3dError::INVALID_PARAMETERS)
+        );
+        assert_eq!(d.get_info(id, &mut output[..size]), Ok(false));
+        assert_eq!(d.get_info(id, &mut output), Ok(false));
+        assert_eq!(output, [0xcd; 64]);
+    }
+    let mut output = [0xcdu8; 64];
+    assert_eq!(d.get_info(4, &mut output), Err(Direct3dError::UNSUPPORTED));
+    assert_eq!(
+        device(&factory(), Version::V3).get_info(1, &mut output),
+        Err(Direct3dError::NO_INTERFACE)
+    );
+    assert_eq!(output, [0xcd; 64]);
+}

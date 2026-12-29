@@ -139,3 +139,69 @@ impl Device {
         Ok(intersection)
     }
 }
+
+/// Resolved fields of D3DLIGHTDATA. The caller owns the position and texture
+/// fields of each D3DTLVERTEX. LightElements writes only the two colors.
+pub struct LightData<'a> {
+    pub size: u32,
+    pub input: &'a [u8],
+    pub input_stride: usize,
+    pub output: &'a mut [u8],
+    pub output_stride: usize,
+}
+
+impl Device {
+    pub fn light_elements_native(
+        &self,
+        object: &ViewportObject,
+        count: usize,
+        data: &mut LightData<'_>,
+    ) -> Result<()> {
+        use crate::direct3d::{ExecuteRuntime, draw::transform_for, vertex::InputVertex};
+        if self.execute_runtime != ExecuteRuntime::DirectX2 {
+            return Err(E::UNSUPPORTED);
+        }
+        if object.data.borrow().owner != Some(self.id) {
+            return Err(E::INVALID_VIEWPORT);
+        }
+        if count > u16::MAX as usize {
+            return Err(E::TOO_MANY_VERTICES);
+        }
+        if !matches!(data.size, 20 | 40)
+            || data.input_stride < 24
+            || data.output_stride < 32
+            || !fits(data.input.len(), count, data.input_stride, 24)
+            || !fits(data.output.len(), count, data.output_stride, 32)
+        {
+            return Err(E::INVALID_PARAMETERS);
+        }
+        let lights = self.lights_for(&self.state, Some(object));
+        let target = self.target.render_image()?;
+        let mut transform = transform_for(&self.state, object.configured()?, &lights, &target);
+        transform.lighting = true;
+        let mut colors = Vec::new();
+        colors
+            .try_reserve_exact(count)
+            .map_err(|_| E::OUT_OF_MEMORY)?;
+        for n in 0..count {
+            let data = &data.input[n * data.input_stride..];
+            let [x, y, z, nx, ny, nz] =
+                std::array::from_fn(|i| f32::from_le_bytes(data[4 * i..][..4].try_into().unwrap()));
+            if ![x, y, z, nx, ny, nz].into_iter().all(f32::is_finite) {
+                return Err(E::INVALID_VERTEX);
+            }
+            let mut input = InputVertex::new(false, 3);
+            input.position = [x, y, z, 1.];
+            input.normal = Some([nx, ny, nz]);
+            let vertex = transform.process(input)?.vertex;
+            let [r, g, b, _] = vertex.specular;
+            colors.push([vertex.diffuse, [r, g, b, vertex.fog]].map(transform::pack_argb));
+        }
+        for (n, color) in colors.into_iter().enumerate() {
+            let offset = n * data.output_stride + 16;
+            data.output[offset..offset + 8]
+                .copy_from_slice(color.map(u32::to_le_bytes).as_flattened());
+        }
+        Ok(())
+    }
+}

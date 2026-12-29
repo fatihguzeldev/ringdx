@@ -2,7 +2,7 @@ mod descriptor;
 mod vertices;
 use super::clear::ClearDepth;
 use super::*;
-pub use vertices::TransformData;
+pub use vertices::{LightData, TransformData};
 
 impl Device {
     /// D3D3 packs two bits per frustum plane and an overall classification.
@@ -205,7 +205,8 @@ impl Device {
 }
 
 impl ViewportObject {
-    /// DirectX 3 and later retain this vtable slot, but do not implement it.
+    /// DirectX 3 and later retain this vtable slot. DirectX 2 hosts resolve
+    /// guest pointers and dispatch through [Device::light_elements_native].
     pub fn light_elements(&self, _count: u32, _native_data: &mut [u8]) -> Result<()> {
         Err(Direct3dError::UNSUPPORTED)
     }

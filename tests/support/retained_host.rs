@@ -1,11 +1,15 @@
 use ringdx::direct3d::retained::{
-    Error, ObjectId, Result,
+    Error, ImmediateDevice, ObjectId, Result,
     abi::{Host, Interface, Write},
+    xfile,
 };
 use ringdx::graphics::PointerWidth;
 
 pub struct Guest {
     pub memory: Vec<u8>,
+    pub surface: Option<ringdx::directdraw::Surface>,
+    pub immediate: Option<ImmediateDevice>,
+    pub file: Option<Vec<u8>>,
     width: PointerWidth,
     views: Vec<Option<Interface>>,
 }
@@ -16,6 +20,9 @@ impl Guest {
             memory: vec![0; 4096],
             width,
             views: vec![],
+            surface: None,
+            immediate: None,
+            file: None,
         }
     }
     fn base(&self) -> u64 {
@@ -44,7 +51,53 @@ impl Guest {
     }
 }
 
+impl xfile::Files for Guest {
+    fn open(&mut self, source: xfile::Source<'_>) -> Result<Box<dyn std::io::Read>> {
+        if !matches!(
+            source,
+            xfile::Source::File("triangle.x") | xfile::Source::Resource(592)
+        ) {
+            return Err(Error::FILE_NOT_FOUND);
+        }
+        Ok(Box::new(std::io::Cursor::new(
+            self.file.clone().ok_or(Error::FILE_NOT_FOUND)?,
+        )))
+    }
+}
 impl Host for Guest {
+    fn stream(&mut self, p: u64) -> Result<Box<dyn std::io::Read>> {
+        if p != 576 {
+            return Err(Error::BAD_FILE);
+        }
+        Ok(Box::new(std::io::Cursor::new(
+            self.file.clone().ok_or(Error::BAD_FILE)?,
+        )))
+    }
+    fn surface(&self, driver: u64, draw: u64, surface: u64) -> Result<ringdx::directdraw::Surface> {
+        if driver != 0 || draw != 512 || surface != 528 {
+            return Err(Error::BAD_DEVICE);
+        }
+        self.surface.clone().ok_or(Error::BAD_DEVICE)
+    }
+    fn immediate(&self, d3d: u64, p: u64, v2: bool) -> Result<ImmediateDevice> {
+        if d3d != 544 || p != if v2 { 560 } else { 552 } {
+            return Err(Error::BAD_DEVICE);
+        }
+        self.immediate.clone().ok_or(Error::BAD_DEVICE)
+    }
+    fn publish_immediate(&mut self, out: u64, d: ImmediateDevice, v2: bool) -> Result<()> {
+        if self
+            .immediate
+            .as_ref()
+            .is_some_and(|v| !std::rc::Rc::ptr_eq(v, &d))
+        {
+            return Err(Error::BAD_DEVICE);
+        }
+        let ptr = if v2 { 560u64 } else { 552 };
+        self.publish(&[Write::Bytes(out, &ptr.to_le_bytes()[..self.size()])])?;
+        self.immediate = Some(d);
+        Ok(())
+    }
     fn pointer_width(&self) -> PointerWidth {
         self.width
     }
@@ -99,4 +152,89 @@ impl Host for Guest {
             }
         }
     }
+}
+
+// A second device view wraps the same Immediate device. Draw through it after
+// releasing the original retained device and retiring the guest's source span.
+pub fn draw_file(
+    renderer: &mut impl ringdx::graphics::Renderer,
+    front: &ringdx::directdraw::Surface,
+    back: &ringdx::directdraw::Surface,
+    bytes: &[u8],
+    width: PointerWidth,
+    mode: u64,
+) -> Result<()> {
+    let mut h = Guest::new(width);
+    let p = ringdx::direct3d::retained::abi::Process::default();
+    macro_rules! call {
+        ($this:expr,$slot:expr,$args:expr) => {
+            p.invoke(&mut h, renderer, $this, $slot, $args)
+        };
+    }
+    macro_rules! get {($this:expr,$slot:expr,$($args:expr),*)=>{{
+        call!($this,$slot,&[$($args,)*64])?;
+        h.pointer(64)
+    }}}
+    h.surface = Some(back.clone());
+    p.direct3drm_create(&mut h, 64)?;
+    let base = h.pointer(64);
+    h.memory[80..96].copy_from_slice(&[
+        0x83, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b, 0xc3,
+    ]);
+    let factory = get!(base, 0, 80);
+    let root = get!(factory, 4, 0);
+    let camera = get!(factory, 4, root);
+    let model = get!(factory, 4, root);
+    let dev = get!(factory, 15, 0, 512, 528, 0);
+    let immediate = get!(dev, 38,);
+    let device = get!(factory, 16, 544, immediate);
+    assert_eq!(get!(device, 38,), immediate);
+    assert_eq!(get!(device, 33,), 552);
+    assert_eq!(call!(dev, 2, &[])?, 0);
+    let view = get!(factory, 20, device, camera, 0, 0, 32, 32);
+    assert_eq!(get!(view, 26,), device);
+    assert_eq!(get!(view, 25,), camera);
+    h.memory[96..107].copy_from_slice(b"triangle.x\0");
+    let n = h.size();
+    h.memory[120..120 + n].copy_from_slice(&1024u64.to_le_bytes()[..n]);
+    h.memory[120 + n..124 + n].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    h.memory.resize(1024 + bytes.len(), 0);
+    h.memory[1024..].copy_from_slice(bytes);
+    h.file = Some(bytes.to_vec());
+    let source = match mode {
+        0 => 96,
+        1 => 592,
+        2 => 120,
+        4 => 576,
+        _ => return Err(Error::BAD_VALUE),
+    };
+    if mode == 2 {
+        h.memory[120 + n..124 + n].copy_from_slice(&12u32.to_le_bytes());
+        assert!(call!(model, 34, &[source, 0, 2, 0, 0]).is_err());
+        let children = get!(model, 19,);
+        assert_eq!(call!(children, 3, &[])?, 0);
+        call!(children, 2, &[])?;
+        h.memory[120 + n..124 + n].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    }
+    call!(model, 34, &[source, 0, mode, 0, 0])?;
+    h.memory[96..].fill(0xcd);
+    h.file = None;
+    for (i, bg) in [0xff00_ff00, 0xff00_00ff].into_iter().enumerate() {
+        let x = (0.75 * i as f32).to_bits() as u64;
+        call!(model, 60, &[root, x, 0, 0])?;
+        call!(root, 47, &[bg])?;
+        call!(view, 12, &[7])?;
+        call!(view, 13, &[root])?;
+        call!(device, 14, &[])?;
+        if i == 0 {
+            front.flip(None)?;
+        }
+    }
+    for o in [
+        view, camera, camera, model, root, device, device, factory, base,
+    ] {
+        call!(o, 2, &[])?;
+    }
+    assert!(h.views.iter().all(Option::is_none));
+    Ok(())
 }

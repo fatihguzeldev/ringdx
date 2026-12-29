@@ -5,7 +5,7 @@ use super::*;
 use decode::Record;
 pub use save::Format;
 use std::io::Read;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub enum Source<'a> {
     Memory(&'a [u8]),
     Stream(&'a mut dyn Read),

@@ -469,3 +469,22 @@ impl Frame {
         Ok(scene)
     }
 }
+
+impl Frame {
+    /// Only a private, freshly decoded .x root can be adopted. Its descendants
+    /// have already passed cycle and reference checks. Reserve both lists before
+    /// exposing either to the target.
+    pub(super) fn adopt_loaded(&self, staged: Frame) -> Result<()> {
+        self.factory().owns(&staged)?;
+        let children = staged.children();
+        let visuals = staged.visuals();
+        self.reserve_children(children.len())?;
+        self.edit().node.visuals.try_reserve(visuals.len())?;
+        for child in children {
+            self.add_child(&child)?;
+        }
+        self.edit().node.visuals.extend(visuals);
+        self.touch();
+        Ok(())
+    }
+}

@@ -1,3 +1,7 @@
+mod retained_guest {
+    include!("../support/retained_host.rs");
+}
+
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_retained(&mut self) -> Result<(), JsValue> {
@@ -75,6 +79,9 @@ impl Probe {
         let camera = factory.create_frame(None).map_err(js)?;
         let view = factory
             .create_viewport(&device, &camera, d3d::Viewport::full(32, 32))
+            .map_err(js)?;
+        let mut guest_source = Vec::new();
+        root.save_x(xfile::Format::Compressed, 15, &mut guest_source)
             .map_err(js)?;
         let mut expected = None;
         for (source, root) in roots.into_iter().enumerate() {
@@ -166,6 +173,41 @@ impl Probe {
                 return Err(js(format!(
                     "retained .x scene {source} changed the rendered frames"
                 )));
+            }
+        }
+        let expected = expected.unwrap();
+        use ringdx::graphics::PointerWidth::{Bits32, Bits64};
+        for (width, mode) in [(Bits32, 2), (Bits64, 0), (Bits32, 1), (Bits64, 4)] {
+            let reads = self.renderer.statistics().readbacks;
+            retained_guest::draw_file(
+                &mut self.renderer,
+                &front,
+                &back,
+                &guest_source,
+                width,
+                mode,
+            )
+            .map_err(js)?;
+            if self.renderer.statistics().readbacks != reads {
+                return Err(js("retained guest performed an internal readback"));
+            }
+            for (surface, pixels) in [(&front, &expected[..1024]), (&back, &expected[1024..])] {
+                let image = surface.backing_image().map_err(js)?;
+                self.renderer.readback(&image).await.map_err(js)?;
+                let equal = image
+                    .try_read(|bytes| {
+                        bytes
+                            .chunks_exact(image.pitch() as usize)
+                            .take(32)
+                            .zip(pixels.chunks_exact(32))
+                            .all(|(row, expected)| &row[..128] == bytemuck::cast_slice(expected))
+                    })
+                    .map_err(js)?;
+                if !equal {
+                    return Err(js(format!(
+                        "Retained guest {width:?} source {mode} mismatch"
+                    )));
+                }
             }
         }
         Ok(())

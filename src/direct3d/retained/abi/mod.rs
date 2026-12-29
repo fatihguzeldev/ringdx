@@ -3,7 +3,9 @@
 //! errors to HRESULTs. Scene ownership stays in the retained session.
 use super::*;
 use crate::graphics::{PointerWidth, Renderer};
+mod drawing;
 mod frames;
+mod load;
 mod slots;
 pub use slots::Signature;
 
@@ -38,7 +40,20 @@ pub enum Write<'a> {
     Interface(u64, Interface),
 }
 
-pub trait Host {
+pub trait Host: xfile::Files {
+    /// Validate the DirectDraw identity and return the same logical surface.
+    fn surface(&self, _driver: u64, _draw: u64, _surface: u64) -> Result<Surface> {
+        Err(Error::BAD_DEVICE)
+    }
+    fn immediate(&self, _d3d: u64, _device: u64, _v2: bool) -> Result<ImmediateDevice> {
+        Err(Error::BAD_DEVICE)
+    }
+    fn publish_immediate(&mut self, _out: u64, _device: ImmediateDevice, _v2: bool) -> Result<()> {
+        Err(Error::NO_INTERFACE)
+    }
+    fn stream(&mut self, _address: u64) -> Result<Box<dyn std::io::Read>> {
+        Err(Error::BAD_FILE)
+    }
     fn pointer_width(&self) -> PointerWidth;
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
     fn interface(&self, address: u64) -> Result<Interface>;
@@ -155,7 +170,14 @@ impl Lease {
         })
     }
     fn typed<T: 'static>(&self) -> Result<Object<T>> {
-        self.factory.resolve(self.id())
+        // Resolve the actual view. Factory::resolve selects a revision for
+        // new objects and would map an existing Viewport2 back to Viewport1.
+        let (_, entry) = self.object.as_ref().ok_or(Error::BAD_OBJECT)?;
+        let value = entry
+            .clone()
+            .downcast::<Entry<T>>()
+            .map_err(|_| Error::BAD_TYPE)?;
+        Ok(Object(value, self.factory.version))
     }
 }
 
@@ -240,7 +262,11 @@ impl Process {
         if lease.view(iid)? != view {
             return Err(Error::BAD_OBJECT);
         }
-        lease.factory.version = view.version;
+        lease.factory.version = if view.class == lease.class() {
+            view.version
+        } else {
+            Version::V1
+        };
         Ok((view, lease))
     }
     fn get<T: 'static>(&self, h: &impl Host, p: u64) -> Result<Object<T>> {
@@ -264,7 +290,7 @@ impl Process {
     pub fn invoke(
         &self,
         h: &mut impl Host,
-        _renderer: &mut impl Renderer,
+        renderer: &mut impl Renderer,
         this: u64,
         slot: usize,
         args: &[u64],
@@ -313,6 +339,8 @@ impl Process {
         }
         match view.class {
             Class::Frame => self.frame(h, &lease.typed()?, slot, args),
+            Class::Device => self.device(h, &lease.typed()?, slot, args),
+            Class::Viewport => self.viewport(h, renderer, &lease.typed()?, slot, args),
             _ => Err(NOT_IMPL),
         }
     }
@@ -324,7 +352,7 @@ impl Process {
                     (parent != 0).then(|| self.get(h, parent)).transpose()?;
                 if let Some(p) = &parent {
                     f.owns(p)?;
-                    p.reserve_child()?;
+                    p.reserve_children(1)?;
                 }
                 let child = f.create_frame(None)?;
                 self.give(h, out, &child)?;
@@ -339,6 +367,27 @@ impl Process {
             (9, &[out]) => return self.give(h, out, &f.create_animation_set()?),
             (14, &[w, height, out]) => {
                 return self.give(h, out, &f.create_device(w as u32, height as u32)?);
+            }
+            (15, &[guid, draw, surface, out]) | (15, &[guid, draw, surface, 0, out]) => {
+                let surface = h.surface(guid, draw, surface)?;
+                return self.give(h, out, &f.device_from_surface(&surface)?);
+            }
+            (16, &[d3d, immediate, out]) => {
+                let immediate = h.immediate(d3d, immediate, f.version() != Version::V1)?;
+                return self.give(h, out, &f.device_from_immediate(immediate)?);
+            }
+            (18, &[surface, out]) => {
+                let surface = h.surface(0, 0, surface)?;
+                return self.give(h, out, &f.texture_from_surface(&surface)?);
+            }
+            (20, &[device, camera, x, y, w, height, out]) => {
+                let rect = crate::direct3d::Viewport {
+                    x: x as u32,
+                    y: y as u32,
+                    ..crate::direct3d::Viewport::full(w as u32, height as u32)
+                };
+                let view = f.create_viewport(&self.get(h, device)?, &self.get(h, camera)?, rect)?;
+                return self.give(h, out, &view);
             }
             (30, &[out]) => {
                 let list = f
@@ -365,6 +414,11 @@ impl Process {
                     )),
                 };
                 return self.publish(h, out, lease, Class::Object.iids()[0]);
+            }
+            (33, &[source, object, _, 0, flags, 0, _, 0, _, parent]) if parent != 0 => {
+                let parent: Frame = self.get(h, parent)?;
+                f.owns(&parent)?;
+                load::frame(h, &parent, source, object, flags as u32)?
             }
             (34, &[delta]) => f.tick(float(delta))?,
             (35, &[out]) => return self.give(h, out, &f.create_progressive_mesh()?),

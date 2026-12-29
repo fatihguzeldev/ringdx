@@ -92,3 +92,30 @@ fn frame_views_keep_identity_and_children_on_failed_publication() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn guest_x_sources_render_two_storage_generations_through_immediate2() -> Result<()> {
+    use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc, Version as V};
+    use crate::graphics::PixelFormat;
+    let dd = DirectDraw::new(V::V7);
+    dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })?;
+    let front = dd.create_surface(SurfaceDesc::flip_chain(32, 32, PixelFormat::Argb8888, 1))?;
+    let back = front.back_buffer(0)?;
+    let bytes =
+        b"xof 0303txt 0032\nFrame Node { Mesh M { 3;-1;-1;2;,0;1;2;,1;-1;2;;1;3;0,1,2;; } }";
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for mode in [0, 1, 2, 4] {
+            let mut r = Recorder::default();
+            let first = back.render_image()?.id();
+            draw_file(&mut r, &front, &back, bytes, width, mode)?;
+            let second = back.render_image()?.id();
+            assert_ne!(first, second);
+            assert_eq!(r.clears, [first, second]);
+            assert_eq!(
+                r.draws.iter().map(|d| d.0).collect::<Vec<_>>(),
+                [first, second]
+            );
+        }
+    }
+    Ok(())
+}

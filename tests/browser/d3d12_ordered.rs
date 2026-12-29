@@ -9,7 +9,7 @@ async fn verify_ordered(renderer: &mut Renderer, device: &d3d12::Device) -> Resu
     }
     let before = renderer.statistics().readbacks;
     let words = ordered_words(renderer, device).await.map_err(js)?;
-    if words != [37, 37] || renderer.statistics().readbacks != before + 1 {
+    if words != [37, 37, 40, 117, 154] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!(
             "D3D12 ordered buffer and texture {words:?}, readbacks {}",
             renderer.statistics().readbacks - before
@@ -18,7 +18,7 @@ async fn verify_ordered(renderer: &mut Renderer, device: &d3d12::Device) -> Resu
     Ok(())
 }
 
-async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 2]> {
+async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 5]> {
     use ringdx::graphics::{
         BufferImageCopy, PixelFormat, Rect, TypedFormat,
         modern::{VertexAttribute, VertexFormat},
@@ -37,7 +37,7 @@ async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12
         4,
         S::UNORDERED_ACCESS,
     )?;
-    let result = device.create_buffer(HeapType::Readback, 516, S::COPY_DEST)?;
+    let result = device.create_buffer(HeapType::Readback, 1028, S::COPY_DEST)?;
     let pipeline = |increment| {
         device
             .create_graphics_pipeline(
@@ -79,25 +79,81 @@ async fn ordered_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12
         Transition::Full,
     );
     list.copy_buffer_region(&result, 0, &storage, 0, 4);
+    let pixel = BufferImageCopy {
+        offset: 512,
+        pitch: 256,
+        region: Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        },
+        to_image: false,
+    };
+    list.copy_buffer_texture(&result, &texture, pixel);
+
+    // Consume the same bytes through a separately compiled DXIL shader.
+    // Starting at 37, the three ordered increments give 38 + 39 + 40 = 117.
+    // The structured buffer starts at zero and the image starts at 37.
+    let structured = device.create_buffer(HeapType::Default, 4, S::UNORDERED_ACCESS)?;
+    let color = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
+    let table = device
+        .create_graphics_pipeline(
+            &modern_shader_bytes::position_only_vertex_shader(),
+            include_bytes!("../support/dxil/ordered.ps.dxil"),
+            Assembly::Triangles,
+            &[VertexAttribute {
+                location: 0,
+                offset: 0,
+                format: VertexFormat::Float4,
+            }],
+        )?
+        .create_table()?;
+    table.pixel().write_uav(1, Some((&storage, 0..4)))?;
+    table.pixel().write_uav(2, Some((&structured, 0..4)))?;
+    table.pixel().write_texture_uav(3, Some(&texture))?;
+    list.transition_buffer(
+        &storage,
+        S::COPY_SOURCE,
+        S::UNORDERED_ACCESS,
+        Transition::Full,
+    );
+    list.transition_texture(
+        &texture,
+        S::COPY_SOURCE,
+        S::UNORDERED_ACCESS,
+        Transition::Full,
+    );
+    list.set_render_target(&color);
+    list.set_graphics_table(&table);
+    list.draw_instanced(0..3, 0..3);
+    for (buffer, offset) in [(&storage, 4), (&structured, 8)] {
+        list.transition_buffer(
+            buffer,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(&result, offset, buffer, 0, 4);
+    }
+    list.transition_texture(
+        &texture,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
     list.copy_buffer_texture(
         &result,
         &texture,
         BufferImageCopy {
-            offset: 512,
-            pitch: 256,
-            region: Rect {
-                left: 0,
-                top: 0,
-                right: 1,
-                bottom: 1,
-            },
-            to_image: false,
+            offset: 1024,
+            ..pixel
         },
     );
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    let data = result.readback(renderer, 0, 516).await?;
-    Ok([0, 512].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap())))
+    let data = result.readback(renderer, 0, 1028).await?;
+    Ok([0, 512, 4, 8, 1024].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap())))
 }

@@ -117,7 +117,11 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         )));
     }
     let before = renderer.statistics().readbacks;
-    let width = if device.feature_level().is_some() { 16_384 } else { device.texture_limit().min(16_384) };
+    let width = if device.feature_level().is_some() {
+        16_384
+    } else {
+        device.texture_limit().min(16_384)
+    };
     let sampled = sample_edge(renderer, &device, width, false)
         .await
         .map_err(stage("wide texture"))?;
@@ -333,7 +337,8 @@ const WIDE_FACTORS: [[u64; 2]; 4] = [
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
-const DXIL_TEXTURE_OFFSET: u32 = (DXIL_BUFFER_TESTS as u32 * 32).next_multiple_of(256);
+const DXIL_WAVE_OFFSET: u32 = DXIL_BUFFER_TESTS as u32 * 32;
+const DXIL_TEXTURE_OFFSET: u32 = (DXIL_WAVE_OFFSET + 128).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
 
 fn nested_wave_sums(input: [u32; 8]) -> [u32; 8] {
@@ -888,7 +893,17 @@ async fn verify_dxil_control_flow(
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }
+    // Only odd lanes enter WaveActiveSum. Inactive lanes retain their input.
+    let active: u32 = (1..=32).filter(|v| v % 2 == 0).sum();
+    let wave = std::array::from_fn::<_, 32, _>(|i| if i % 2 == 0 { i as u32 + 1 } else { active });
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
+    let start = DXIL_WAVE_OFFSET as usize;
+    if &scalars[start..start + 128] != bytemuck::cast_slice::<u32, u8>(&wave) {
+        return Err(js(format!(
+            "Divergent wave words {:?}",
+            &scalars[start..start + 128]
+        )));
+    }
     // SRV width, height and mip count, followed by the UAV dimensions.
     let shape = 8 + (1 << 4) + (1 << 8) + (8 << 12) + (1 << 16);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32 + shape);
@@ -957,6 +972,22 @@ async fn dispatch_dxil_control_flow(
         );
         list.copy_buffer_region(&result, i as u32 * 32, &output, 0, 32);
     }
+    let lanes = device.create_buffer(HeapType::Upload, 128, S::GENERIC_READ)?;
+    let initial = std::array::from_fn::<_, 32, _>(|i| i as u32 + 1);
+    lanes.write(0, bytemuck::cast_slice(&initial))?;
+    let sums = device.create_buffer(HeapType::Default, 128, S::COPY_DEST)?;
+    list.copy_buffer_region(&sums, 0, &lanes, 0, 128);
+    list.transition_buffer(&sums, S::COPY_DEST, S::UNORDERED_ACCESS, Transition::Full);
+    let wave = device
+        .create_compute_pipeline(include_bytes!("../support/dxil/divergent.cs.dxil"))?
+        .create_table()?;
+    wave.write_srv(0, Some((&lanes, 0..128)))?;
+    wave.write_uav(0, Some((&sums, 0..128)))?;
+    list.set_compute_table(&wave);
+    list.dispatch([1; 3]);
+    list.transition_buffer(&sums, S::UNORDERED_ACCESS, S::COPY_SOURCE, Transition::Full);
+    list.copy_buffer_region(&result, DXIL_WAVE_OFFSET, &sums, 0, 128);
+
     use ringdx::graphics::{BufferImageCopy, PixelFormat, Rect, TypedFormat};
     let format = PixelFormat::Typed(TypedFormat::R32Uint);
     let src = device.create_texture_2d([8, 1], format, 1, 0, S::COPY_DEST)?;

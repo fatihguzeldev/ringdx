@@ -347,3 +347,80 @@ fn device3_preference_and_state_notifications_share_immediate2() -> Result<()> {
     Ok(())
 }
 mod texture;
+
+#[test]
+fn v2_guests_share_device_views_and_render_user_visuals_without_holding_a_borrow() -> Result<()> {
+    use super::VisualReason;
+    use std::{cell::RefCell, rc::Rc};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let p = abi::Process::default();
+        let mut r = Recorder::default();
+        macro_rules! call {
+            ($this:expr,$slot:expr,$args:expr) => {
+                p.invoke(&mut h, &mut r, $this, $slot, $args)
+            };
+        }
+        macro_rules! get {($this:expr,$slot:expr,$($args:expr),*)=>{{
+            call!($this,$slot,&[$($args,)*64])?;
+            h.pointer(64)
+        }}}
+        p.direct3drm_create(&mut h, 64)?;
+        let old = h.pointer(64);
+        h.memory[80..96].copy_from_slice(&[
+            0xc8, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b,
+            0xc3,
+        ]);
+        let f = get!(old, 0, 80);
+        let d = get!(f, 14, 32, 32);
+        let im = get!(d, 38,);
+        let device = get!(f, 16, 544, im);
+        let root = get!(f, 4, 0);
+        let camera = get!(f, 4, root);
+        for o in [d, device, root, camera] {
+            assert_eq!(h.interface(o)?.version, Version::V2);
+        }
+        let view = get!(f, 20, device, camera, 0, 0, 32, 32);
+        let v1 = get!(view, 26,);
+        assert_eq!(h.interface(v1)?.version, Version::V1);
+        assert_eq!(h.interface(v1)?.object, h.interface(device)?.object);
+        assert_eq!(get!(device, 38,), im);
+        h.memory[128..152].copy_from_slice(
+            [-1f32, -2., -3., 1., 2., 3.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(root, 76, &[128])?;
+        call!(root, 70, &[160])?;
+        assert_eq!(&h.memory[128..152], &h.memory[160..184]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        h.visual = Some(Rc::new(move |id, reason, d, v| {
+            assert_eq!(d.version(), Version::V1);
+            assert_eq!(d.id(), v.device().id());
+            assert!(d.immediate().try_borrow_mut().is_ok());
+            let mut log = observed.borrow_mut();
+            log.push((id, reason));
+            Ok(log.len() != 1)
+        }));
+        let visual = get!(f, 22, 704, 720);
+        let id = h.interface(visual)?.object;
+        call!(root, 18, &[visual])?;
+        call!(visual, 2, &[])?;
+        call!(view, 13, &[root])?;
+        call!(view, 13, &[root])?;
+        assert_eq!(
+            &*events.borrow(),
+            &[
+                (id, VisualReason::CanSee),
+                (id, VisualReason::CanSee),
+                (id, VisualReason::Render)
+            ]
+        );
+        for o in [view, v1, camera, root, device, d, f, old] {
+            call!(o, 2, &[])?;
+        }
+        assert!(h.views.iter().all(Option::is_none));
+    }
+    Ok(())
+}

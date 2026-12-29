@@ -180,7 +180,15 @@ impl Factory {
         }
     }
     fn object<T: 'static>(&self, class: Class, value: T) -> Result<Object<T>> {
+        self.object_with_id(class, |_| value)
+    }
+    fn object_with_id<T: 'static>(
+        &self,
+        class: Class,
+        make: impl FnOnce(ObjectId) -> T,
+    ) -> Result<Object<T>> {
         let id = ObjectId(token()?);
+        let value = make(id);
         let meta = Rc::new(Meta {
             id,
             class,

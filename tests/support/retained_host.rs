@@ -18,6 +18,8 @@ pub struct Guest {
     width: PointerWidth,
     views: Vec<Option<Interface>>,
     #[cfg(test)]
+    visual: Option<abi::VisualCallback>,
+    #[cfg(test)]
     movement: Option<abi::Movement>,
     #[cfg(test)]
     destroyed: Option<abi::Destruction>,
@@ -27,6 +29,8 @@ impl Guest {
     pub fn new(width: PointerWidth) -> Self {
         Self {
             memory: vec![0; 4096],
+            #[cfg(test)]
+            visual: None,
             #[cfg(test)]
             movement: None,
             #[cfg(test)]
@@ -188,6 +192,13 @@ impl Host for Guest {
             }
         }
         Ok(())
+    }
+    #[cfg(test)]
+    fn user_visual(&mut self, entry: u64, cookie: u64) -> Result<abi::VisualCallback> {
+        if entry != 704 || cookie != 720 {
+            return Err(Error::BAD_VALUE);
+        }
+        self.visual.clone().ok_or(Error::NOT_FOUND)
     }
     #[cfg(test)]
     fn movement(&mut self, entry: u64, cookie: u64, version: Version) -> Result<abi::Movement> {

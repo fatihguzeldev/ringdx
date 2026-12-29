@@ -49,7 +49,13 @@ pub enum Write<'a> {
     Interface(u64, Interface),
 }
 
+pub type VisualCallback = Rc<dyn Fn(ObjectId, VisualReason, &Device, &Viewport) -> Result<bool>>;
+
 pub trait Host: xfile::Files {
+    fn user_visual(&mut self, _entry: u64, _cookie: u64) -> Result<VisualCallback> {
+        Err(NOT_IMPL)
+    }
+
     /// The host captures the originating guest thread, callback and cookie.
     /// A bound callback may reenter after the originating invocation returns.
     fn movement(&mut self, _entry: u64, _cookie: u64, _version: Version) -> Result<Movement> {
@@ -508,6 +514,20 @@ impl Process {
                 };
                 let view = f.create_viewport(&self.get(h, device)?, &self.get(h, camera)?, rect)?;
                 return self.give(h, out, &view);
+            }
+            (22, &[entry, cookie, out]) => {
+                if entry == 0 {
+                    return Err(Error::BAD_VALUE);
+                }
+                let invoke = h.user_visual(entry, cookie)?;
+                let obj = f.object_with_id(Class::UserVisual, |id| {
+                    Rc::new(move |reason, _frame: &Frame, v: &Viewport| {
+                        let device = v.device().query_interface(Class::Device.iids()[0])?;
+                        let view = v.query_interface(Class::Viewport.iids()[0])?;
+                        invoke(id, reason, &device, &view)
+                    }) as UserCallback
+                })?;
+                return self.give(h, out, &obj);
             }
             (30, &[out]) => {
                 let list = f

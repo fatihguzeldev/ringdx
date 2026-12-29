@@ -125,10 +125,19 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
     use crate::graphics::tiled::TILE_BYTES;
 
     #[derive(Default)]
-    struct TileBackend(u32);
+    struct TileBackend(u32, u32, u32);
     impl Renderer for TileBackend {
+        fn draw_modern(
+            &mut self,
+            draw: &crate::graphics::modern::Draw<'_>,
+        ) -> std::result::Result<(), RenderError> {
+            assert!(draw.indices.is_some());
+            assert_eq!(draw.range, 0..3);
+            self.1 += 1;
+            Ok(())
+        }
         fn tiled_resources_tier(&self) -> u32 {
-            2
+            self.2
         }
         fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
             self.0 += 1;
@@ -142,12 +151,73 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
         }
     }
 
-    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (width, tier) in [PointerWidth::Bits32, PointerWidth::Bits64]
+        .into_iter()
+        .flat_map(|width| [(width, 0), (width, 2)])
+    {
         let factory = factory();
-        let mut renderer = TileBackend::default();
+        let mut renderer = TileBackend(0, 0, tier);
         let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
         let mut process = Process::new(factory);
         let mut host = Guest::new(width);
+        use crate::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, Texture2DDesc, TextureBind, TextureUsage,
+                test_dxbc,
+            },
+            graphics::{
+                PixelFormat,
+                modern::Viewport,
+                programmable::{Assembly, IndexWidth},
+            },
+        };
+        let ctx = device.immediate_context();
+        let target = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 2,
+                    height: 2,
+                    mip_levels: 1,
+                    format: PixelFormat::Abgr8888,
+                    bind: TextureBind::RENDER_TARGET,
+                    usage: TextureUsage::Default,
+                },
+                None,
+            )
+            .unwrap();
+        ctx.set_render_target(Some(&device.create_render_target_view(&target).unwrap()))
+            .unwrap();
+        let [vs, _] = test_dxbc::draw_auto_stream_shaders(2);
+        ctx.set_vertex_shader(Some(&device.create_vertex_shader(&vs).unwrap()))
+            .unwrap();
+        ctx.set_pixel_shader(Some(
+            &device
+                .create_pixel_shader(&test_dxbc::flat_pixel_shader())
+                .unwrap(),
+        ))
+        .unwrap();
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .unwrap();
+        ctx.set_topology(Some(Assembly::Triangles)).unwrap();
+        let index = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 6,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(&[0, 0, 1, 0, 2, 0]),
+            )
+            .unwrap();
+        ctx.set_index_buffer(Some(&index), IndexWidth::U16, 0)
+            .unwrap();
         let device_out = host.base + 32;
         let context_out = host.base + 48;
         let tiled_out = host.base + 64;
@@ -176,6 +246,17 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
             .map(u32::to_le_bytes)
             .concat();
         let pool_desc = host.store(160, &pool_desc);
+        if tier == 0 {
+            host.store(64, &[0xcd; 8]);
+            assert_eq!(
+                call!(device, 3, &[tiled_desc, 0, tiled_out]),
+                Err(Error::UNSUPPORTED)
+            );
+            assert_eq!(&host.memory[64..72], &[0xcd; 8]);
+            call!(context, 12, &[3, 0, 0]).unwrap();
+            assert_eq!(renderer.1, 1);
+            continue;
+        }
         call!(device, 3, &[tiled_desc, 0, tiled_out]).unwrap();
         call!(device, 3, &[pool_desc, 0, pool_out]).unwrap();
         let tiled = memory::pointer(&host, tiled_out).unwrap();
@@ -245,6 +326,9 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
         assert_eq!(host.interfaces.len(), before);
         assert_eq!(renderer.0, 1);
         assert_eq!(memory::pointer(&host, pool_out).unwrap(), pool);
+        call!(context, 12, &[3, 0, 0]).unwrap();
+        assert_eq!(renderer.1, 1);
+        assert_eq!([page(0), page(2)], input);
         let offsets = host.store(240, [2u32, 1].map(u32::to_le_bytes).as_flattened());
         call!(
             context,

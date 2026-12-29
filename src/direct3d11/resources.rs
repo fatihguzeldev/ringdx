@@ -702,11 +702,13 @@ impl ImmediateContext {
             BufferUsage::Dynamic => match mode {
                 MapMode::WriteDiscard => true,
                 MapMode::WriteNoOverwrite => {
-                    !desc.bind.contains(BufferBind::SHADER_RESOURCE)
-                        || self.0.feature_level().is_none()
-                        || self
-                            .0
-                            .supports_multisample_forced_one_and_no_overwrite_srv()
+                    self.0.feature_level().is_none()
+                        || ((!desc.bind.contains(BufferBind::CONSTANT)
+                            || self.0.2.versioned_transfers)
+                            && (!desc.bind.contains(BufferBind::SHADER_RESOURCE)
+                                || self
+                                    .0
+                                    .supports_multisample_forced_one_and_no_overwrite_srv()))
                 }
                 _ => false,
             },

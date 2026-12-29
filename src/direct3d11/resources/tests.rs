@@ -276,3 +276,71 @@ fn versioned_buffer_transfers_and_dynamic_mapping_preserve_unwritten_bytes() {
         assert_eq!(&latest[17..], &input[17..]);
     }
 }
+
+#[test]
+fn dynamic_constant_and_srv_maps_match_each_advertised_no_overwrite_bit() {
+    use crate::direct3d11::{creation::Profile, queries::FormatSupport};
+    struct Views;
+    impl Renderer for Views {
+        fn supports_shader_buffer_views(&self) -> bool {
+            true
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+    for (transfers, forced) in [(false, false), (false, true), (true, false), (true, true)] {
+        let level = Some(FeatureLevel::Level11_0);
+        let mut profile = Profile::for_renderer(&Views, FormatSupport::for_renderer(&Views), level);
+        profile.versioned_transfers = transfers;
+        profile.forced_sampling = forced;
+        let options = profile.d3d11_options(level);
+        assert_eq!(&options[8..10], &[transfers, transfers && forced]);
+        let device = Device::with_profile(factory.enum_adapter(0).unwrap(), &Views, profile);
+        let context = device.immediate_context();
+        for (bind, allowed) in [
+            (BufferBind::CONSTANT, options[8]),
+            (BufferBind::SHADER_RESOURCE, options[9]),
+            (BufferBind::VERTEX, true),
+        ] {
+            let initial = [0x33; 64];
+            let buffer = device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: 64,
+                        bind,
+                        usage: BufferUsage::Dynamic,
+                    },
+                    Some(&initial),
+                )
+                .unwrap();
+            let old = buffer.1.snapshot().unwrap();
+            let result = context.map_buffer(&buffer, MapMode::WriteNoOverwrite);
+            if allowed {
+                let mut mapped = result.unwrap();
+                mapped.bytes_mut().unwrap()[16..32].fill(0x5a);
+                mapped.unmap().unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(Error::INVALID_ARGUMENT)),
+                    "{bind:?} transfers={transfers} forced={forced}"
+                );
+            }
+            let mut expected = initial;
+            if allowed {
+                expected[16..32].fill(0x5a);
+            }
+            assert_eq!(&*old, &initial);
+            assert_eq!(&*buffer.1.snapshot().unwrap(), &expected);
+            let mut discard = context.map_buffer(&buffer, MapMode::WriteDiscard).unwrap();
+            discard.bytes_mut().unwrap().fill(0x77);
+            discard.unmap().unwrap();
+            assert_eq!(&*buffer.1.snapshot().unwrap(), &[0x77; 64]);
+            assert_eq!(&*old, &initial);
+        }
+    }
+}

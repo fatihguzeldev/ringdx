@@ -18,10 +18,11 @@ async fn record_sampler_feedback(
     const GRAD: &[u8] = include_bytes!("../support/dxil/write_feedback_grad.cs.dxil");
     const IMPLICIT: &[u8] = include_bytes!("../support/dxil/write_feedback.ps.dxil");
     const BIAS: &[u8] = include_bytes!("../support/dxil/write_feedback_bias.ps.dxil");
+    const ADDRESS: &[u8] = include_bytes!("../support/dxil/write_feedback_address.cs.dxil");
     const ANISOTROPIC: &[u8] = include_bytes!("../support/dxil/write_feedback_anisotropic.cs.dxil");
     const DISCARD: &[u8] = include_bytes!("../support/dxil/write_feedback_discard.ps.dxil");
     const TINT: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
-    let mut h = mapped_guest::Guest::new(&[], 176);
+    let mut h = mapped_guest::Guest::new(&[], 256);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(67)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -42,6 +43,15 @@ async fn record_sampler_feedback(
     h.host.memory[80..96].copy_from_slice(&Interface::Device12_8.iid());
     call!(base, 0, &[80, 64]);
     let dev = h.host.pointer(64).map_err(js)?;
+    // OPTIONS7 is output-only. The operation probes below do not grant a tier.
+    for tier in [90, 100] {
+        h.host.words(128, &[10, tier]);
+        if call!(dev, 13, &[32, 128, 8]) != 0 || h.host.memory[128..136] != [0; 8] {
+            return Err(js(
+                "D3D12 OPTIONS7 unexpectedly advertised an optional tier",
+            ));
+        }
+    }
     macro_rules! create {
         ($iid:ident,$slot:expr,$($args:expr),*) => {{
             h.host.memory[80..96].copy_from_slice(&Interface::$iid.iid());
@@ -98,7 +108,7 @@ async fn record_sampler_feedback(
         ],
     );
     let root = create!(RootSignature12, 16, 0, 128, 168);
-    let mut pipelines = [0; 8];
+    let mut pipelines = [0; 9];
     let (vs, _) = modern_shader_bytes::graphics_open_textures();
     h.host.memory[1024..1024 + vs.len()].copy_from_slice(&vs);
     for (i, shader) in [
@@ -110,13 +120,14 @@ async fn record_sampler_feedback(
         ANISOTROPIC,
         DISCARD,
         TINT,
+        ADDRESS,
     ]
     .into_iter()
     .enumerate()
     {
         let address = h.map_shader(shader);
         h.host.memory[256..944].fill(0);
-        pipelines[i] = if matches!(i, 0..=2 | 5) {
+        pipelines[i] = if matches!(i, 0..=2 | 5 | 8) {
             h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
                 root,
                 address,
@@ -182,11 +193,11 @@ async fn record_sampler_feedback(
             (heap, h.host.pointer(64).map_err(js)?)
         }};
     }
-    let (heap, cpu) = heap!(0, 20, 1);
+    let (heap, cpu) = heap!(0, 30, 1);
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
     let (_, clear) = heap!(0, 1, 0);
-    let (samplers, samp) = heap!(1, 2, 1);
+    let (samplers, samp) = heap!(1, 7, 1);
     call!(samplers, 10, &[64]);
     let sampler = h.host.pointer(64).map_err(js)?;
     h.host
@@ -195,6 +206,10 @@ async fn record_sampler_feedback(
     let sampler_step = call!(dev, 15, &[1]);
     h.host.words(672, &[0x55, 1, 3, 3, 0, 8]);
     call!(dev, 22, &[672, samp + sampler_step]);
+    for mode in 1..=5 {
+        h.host.words(672, &[0, mode, 3, 3, 0, 1]);
+        call!(dev, 22, &[672, samp + (mode as u64 + 1) * sampler_step]);
+    }
     let (_, rtv) = heap!(2, 1, 0);
     h.host.memory[480..496].copy_from_slice(bytemuck::cast_slice(&[heap, samplers]));
     call!(list, 28, &[2, 480]);
@@ -231,7 +246,7 @@ async fn record_sampler_feedback(
             create!(Resource12_2, 69, 384, 0, 416, $state, 0, 0)
         }};
     }
-    let result = buffer!(3, 176, 0x400);
+    let result = buffer!(3, 256, 0x400);
     let one_hit = buffer!(1, 16, 0x400);
     let scratch = buffer!(1, 1024, 0x400);
     let target = texture!(16, 0x10001, 28, 1, 4);
@@ -245,7 +260,11 @@ async fn record_sampler_feedback(
     // Clear values, including non-zero values for region-used, are ignored.
     h.host.words(560, &[37; 4]);
     h.host.words(576, &[0, 0, 1, 1]);
-    for (i, pipeline) in [0, 1, 2, 3, 4, 0, 0, 5, 6, 7].into_iter().enumerate() {
+    for (i, pipeline) in [0, 1, 2, 3, 4, 0, 0, 5, 6, 7]
+        .into_iter()
+        .chain([8; 5])
+        .enumerate()
+    {
         let slot = 2 * i as u64 * step;
         let side = if i == 0 { 15 } else { 16 };
         let shape = match i {
@@ -269,6 +288,26 @@ async fn record_sampler_feedback(
             18,
             &[paired, if matches!(i, 1 | 6) { 768 } else { 0 }, cpu + slot]
         );
+        if i == 1 {
+            // Each invalid replacement must preserve the live restricted SRV.
+            for [mip, levels, layer, layers] in [
+                [3, 1, 0, 1],
+                [1, 3, 0, 1],
+                [0, 0, 0, 1],
+                [0, 1, 2, 1],
+                [0, 1, 1, 2],
+                [0, 1, 1, 0],
+                [0, 1, u32::MAX, 2],
+            ] {
+                h.host.words(784, &[mip, levels, layer, layers]);
+                if p.invoke(&mut h, renderer, dev, 18, &[paired, 768, cpu + slot])
+                    .await
+                    != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+                {
+                    return Err(js("accepted invalid mip or array range for feedback"));
+                }
+            }
+        }
         call!(dev, 71, &[texture, map, cpu + slot + step]);
         call!(dev, 71, &[texture, map, clear]);
         call!(list, 49, &[gpu + slot + step, clear, map, 560, 1, 576]);
@@ -283,11 +322,20 @@ async fn record_sampler_feedback(
             call!(list, 32, &[0, gpu + slot]);
             call!(list, 12, &[3, 1, 0, 0]);
         } else {
-            if i == 7 {
-                call!(list, 31, &[1, sampler + sampler_step]);
-            }
+            let groups = match i {
+                0 => 5,
+                2 => 9,
+                5 => 16,
+                _ => 1,
+            };
+            let state = match i {
+                7 => 1,
+                10.. => 2 + (i - 10) as u64,
+                _ => 0,
+            };
+            call!(list, 31, &[1, sampler + state * sampler_step]);
             call!(list, 31, &[0, gpu + slot]);
-            call!(list, 14, &[[5, 1, 9, 0, 0, 16, 1, 1, 0][i], 1, 1]);
+            call!(list, 14, &[groups, 1, 1]);
         }
         transition!(map, 8, 0x800);
         let copy = texture!(side, shape, format, 4, 0x400);
@@ -319,7 +367,7 @@ async fn record_sampler_feedback(
                 transition!(decoded, 0x800, 0x1000);
                 call!(list, 64, &[decoded, ALL, 0, 0, encoded, ALL, 0, 62, 5]);
                 transition!(decoded, 0x1000, 0x800);
-                call!(list, 15, &[result, 160, decoded, 0, 16]);
+                call!(list, 15, &[result, 240, decoded, 0, 16]);
             }
         } else {
             // Padding leaves four readable bytes in each row at mip one.
@@ -374,7 +422,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     p.invoke(&mut h, renderer, result, 8, &[0, 0, 64])
         .await
         .map_err(stage("sampler feedback readback"))?;
-    let mut expected = [255u8; 176];
+    let mut expected = [255u8; 256];
     expected[..2].fill(0);
     expected[16] = 2;
     expected[32..48].fill(0);
@@ -392,7 +440,23 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     expected[128 + 10] = 0;
     // Vertex, geometry, hull and domain lanes write distinct cells of the same map.
     expected[156..160].fill(0);
-    expected[160..].fill(4);
+    // U=-5.5/16 and 21.5/16 land in different rows. Compare all 16
+    // decoded cells for each address mode, including no writes for border.
+    for (mode, hits) in [
+        [2, 5].as_slice(), // wrap
+        &[1, 6],           // mirror
+        &[0, 7],           // clamp
+        &[],               // border
+        &[1, 7],           // mirror once
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for &cell in hits {
+            expected[160 + 16 * mode + cell] = 0;
+        }
+    }
+    expected[240..].fill(4);
     if *h.bytes() != expected {
         return Err(js(format!(
             "sampler feedback decoded {:?}, expected {expected:?}",

@@ -900,3 +900,49 @@ pub(super) fn qualified_renderer() -> impl Renderer {
         ordered: true,
     }
 }
+
+#[test]
+fn options7_does_not_advertise_either_feedback_tier_on_a_12_1_device() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut renderer = ExplicitProfile {
+            width: 16384,
+            logic: true,
+            folded: true,
+            waves: Some([32, 64]),
+            ordered: true,
+        };
+        let iid = h.store(96, &Interface::Device12_8.iid());
+        let out = h.base + 64;
+        let frame = frame(&mut h, 800, &[0, 0xc100, iid, out], None);
+        assert_eq!(
+            ready(p.invoke_export(&mut h, &mut renderer, Export::D3D12CreateDevice, frame))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0)
+        );
+        let dev = memory::pointer(&h, out).unwrap();
+        // SDK OPTIONS7 is output-only. Seeding either enum must neither
+        // request that tier nor leave the caller with a stale capability.
+        for tier in [90u32, 100] {
+            let initial = [0xfeed, 10, tier, 0xbeef].map(u32::to_le_bytes);
+            let options = h.store(256, initial.as_flattened()) + 4;
+            for size in [0, 4, 7, 9, 12] {
+                assert_eq!(
+                    ready(p.invoke(&mut h, &mut renderer, dev, 13, &[32, options, size])),
+                    Err(Error::INVALID_ARGUMENT)
+                );
+                assert_eq!(&h.memory[256..272], initial.as_flattened());
+            }
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut renderer, dev, 13, &[32, options, 8])),
+                Ok(0)
+            );
+            assert_eq!(
+                [256, 260, 264, 268].map(|at| memory::at_u32(&h.memory, at)),
+                [0xfeed, 0, 0, 0xbeef]
+            );
+        }
+    }
+}

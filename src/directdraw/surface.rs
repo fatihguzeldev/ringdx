@@ -777,6 +777,12 @@ impl Surface {
         Ok(())
     }
     pub fn page_lock(&self) -> Result<(), Error> {
+        self.page_lock_native(0)
+    }
+    pub fn page_lock_native(&self, flags: u32) -> Result<(), Error> {
+        if flags != 0 {
+            return Err(Error::InvalidParams);
+        }
         self.backing_image()?;
         if self.descriptor().system_memory {
             self.inner.pin_count.set(
@@ -790,6 +796,12 @@ impl Surface {
         Ok(())
     }
     pub fn page_unlock(&self) -> Result<(), Error> {
+        self.page_unlock_native(0)
+    }
+    pub fn page_unlock_native(&self, flags: u32) -> Result<(), Error> {
+        if flags != 0 {
+            return Err(Error::InvalidParams);
+        }
         self.backing_image()?;
         if self.descriptor().system_memory {
             self.inner.pin_count.set(

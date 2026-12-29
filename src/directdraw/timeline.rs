@@ -264,6 +264,7 @@ mod tests {
     struct Async {
         done: BlitCompletion,
         jobs: Vec<(u64, u64)>,
+        sources: Vec<Image>,
     }
     impl Renderer for Async {
         fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
@@ -281,6 +282,7 @@ mod tests {
             _: u32,
         ) -> Result<(), RenderError> {
             self.jobs.push((src.id(), dst.id()));
+            self.sources.push(src.clone());
             dst.mark_gpu_write();
             Ok(())
         }
@@ -330,6 +332,50 @@ mod tests {
         gpu.done.complete();
         assert_eq!(dst.get_blt_status(2), Ok(()));
         assert_eq!(src.get_blt_status(2), Ok(()));
+    }
+
+    #[test]
+    fn page_pins_balance_independently_of_a_pending_upload() {
+        let dd = factory();
+        let desc = SurfaceDesc::offscreen(2, 2, PixelFormat::Argb8888);
+        let sys = dd
+            .create_surface(SurfaceDesc {
+                system_memory: true,
+                ..desc
+            })
+            .unwrap()
+            .query_interface(Version::V2);
+        let video = dd.create_surface(desc).unwrap();
+        for s in [&sys, &video] {
+            assert_eq!(s.page_lock_native(1), Err(Error::InvalidParams));
+            assert_eq!(s.page_unlock_native(1), Err(Error::InvalidParams));
+        }
+        assert_eq!(sys.page_unlock_native(0), Err(Error::NotPageLocked));
+        video.page_unlock_native(0).unwrap();
+        video.page_lock_native(0).unwrap();
+        video.page_unlock_native(0).unwrap();
+        sys.page_lock_native(0).unwrap();
+        sys.page_lock_native(0).unwrap();
+        let image = sys.backing_image().unwrap().downgrade();
+        let mut gpu = Async::default();
+        video
+            .blt_with_renderer(&mut gpu, None, Some(&sys), None, Blit::default())
+            .unwrap();
+        assert_eq!(sys.get_blt_status(2), Err(Error::WasStillDrawing));
+        sys.page_unlock_native(0).unwrap();
+        assert_eq!(sys.page_unlock_native(2), Err(Error::InvalidParams));
+        sys.page_unlock_native(0).unwrap();
+        assert_eq!(sys.page_unlock_native(0), Err(Error::NotPageLocked));
+        drop(sys);
+        assert!(image.upgrade().is_some());
+        assert_eq!(video.get_blt_status(2), Err(Error::WasStillDrawing));
+        gpu.done.complete();
+        gpu.sources.clear();
+        assert!(image.upgrade().is_none());
+        assert_eq!(video.get_blt_status(2), Ok(()));
+        video.lose();
+        assert_eq!(video.page_lock_native(0), Err(Error::SurfaceLost));
+        assert_eq!(video.page_unlock_native(0), Err(Error::SurfaceLost));
     }
 
     #[test]

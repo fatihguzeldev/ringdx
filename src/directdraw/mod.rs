@@ -2,7 +2,7 @@ mod activation;
 mod adapter;
 pub use activation::{
     CLSID_CLIPPER, CLSID_DIRECTDRAW, CLSID_DIRECTDRAW7, ClassFactory, ClassInstance, IID_CLIPPER,
-    IID_IUNKNOWN,
+    IID_IUNKNOWN, IID_PALETTE,
 };
 mod clip_region;
 mod texture_stats;

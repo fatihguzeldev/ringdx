@@ -195,3 +195,70 @@ pub enum PrivateData {
     Bytes(Vec<u8>),
     Object(Rc<dyn Any>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::directdraw::*;
+
+    #[test]
+    fn iid_queries_retain_one_canonical_reference_per_success() {
+        let dd = DirectDraw::new(Version::V1);
+        dd.set_cooperative_level(CooperativeLevel::Normal { window: None })
+            .unwrap();
+        let surface = dd
+            .create_surface(SurfaceDesc::offscreen(2, 2, PixelFormat::Index8))
+            .unwrap();
+        let palette = Palette::new(4, &[PaletteEntry::default(); 256]).unwrap();
+        let clipper = dd.create_clipper(0, 0).unwrap();
+        // Native GUID bytes from ddraw.h, deliberately independent of the encoder.
+        let mut iid = [
+            0x80, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0, 0x20, 0xaf, 0x0b, 0xe5,
+            0x60,
+        ];
+        macro_rules! check {
+            ($object:ident, $storage:expr, $query:ident, $valid:expr) => {{
+                let before = Rc::strong_count(&$storage);
+                let alias = $object.$query($valid).unwrap();
+                let unknown = alias.$query(IID_IUNKNOWN).unwrap();
+                assert_eq!(unknown.id(), $object.id());
+                assert_eq!(Rc::strong_count(&$storage), before + 2);
+                let rejected = alias.$query([0xff; 16]);
+                assert_eq!(rejected.err().unwrap().hresult() as u32, 0x8000_4002);
+                assert_eq!(Rc::strong_count(&$storage), before + 2);
+                drop(alias);
+                assert_eq!(Rc::strong_count(&$storage), before + 1);
+                drop(unknown);
+                assert_eq!(Rc::strong_count(&$storage), before);
+            }};
+        }
+        check!(dd, dd.inner, query_draw_interface, iid);
+        iid[0] = 0x81;
+        check!(surface, surface.inner, query_surface_interface, iid);
+        iid[0] = 0x84;
+        check!(palette, palette.0, query_interface, iid);
+        iid[0] = 0x85;
+        check!(clipper, clipper.0, query_interface, iid);
+        for version in [Version::V2, Version::V3, Version::V4, Version::V7] {
+            check!(dd, dd.inner, query_draw_interface, version.draw_iid());
+            check!(
+                surface,
+                surface.inner,
+                query_surface_interface,
+                version.surface_iid()
+            );
+            assert_eq!(
+                surface
+                    .query_surface_interface(version.surface_iid())
+                    .unwrap()
+                    .version(),
+                version
+            );
+        }
+        assert_eq!(
+            surface.query_surface_interface(iid).err(),
+            Some(Error::NoInterface)
+        );
+        assert_eq!(palette.query_interface(iid).err(), Some(Error::NoInterface));
+    }
+}

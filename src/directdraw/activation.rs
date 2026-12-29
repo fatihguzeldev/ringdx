@@ -9,6 +9,7 @@ pub const CLSID_DIRECTDRAW: [u8; 16] = guid(0xd7b70ee0_4340_11cf_b063_0020afc2cd
 pub const CLSID_DIRECTDRAW7: [u8; 16] = guid(0x3c305196_50db_11d3_9cfe_00c04fd930c5);
 pub const CLSID_CLIPPER: [u8; 16] = guid(0x593817a0_7db3_11cf_a2de_00aa00b93356);
 pub const IID_IUNKNOWN: [u8; 16] = guid(0x00000000_0000_0000_c000_000000000046);
+pub const IID_PALETTE: [u8; 16] = guid(0x6c14db84_a733_11ce_a521_0020af0be560);
 pub const IID_CLIPPER: [u8; 16] = guid(0x6c14db85_a733_11ce_a521_0020af0be560);
 impl Version {
     pub const fn draw_iid(self) -> [u8; 16] {
@@ -18,6 +19,15 @@ impl Version {
             Self::V3 => guid(0x618f8ad4_8b7a_11d0_8fcc_00c04fd9189d),
             Self::V4 => guid(0x9c59509a_39bd_11d1_8c4a_00c04fd930c5),
             Self::V7 => IID_DIRECTDRAW7,
+        }
+    }
+    pub const fn surface_iid(self) -> [u8; 16] {
+        match self {
+            Self::V1 => guid(0x6c14db81_a733_11ce_a521_0020af0be560),
+            Self::V2 => guid(0x57805885_6eec_11cf_9441_a82303c10e27),
+            Self::V3 => guid(0xda044e00_69b2_11d0_a1d5_00aa00b8dfbb),
+            Self::V4 => guid(0x0b2b8630_ad35_11d0_8ea6_00609797ea5b),
+            Self::V7 => guid(0x06675a80_3b9b_11d2_b92f_00609797ea5b),
         }
     }
     fn from_iid(iid: [u8; 16]) -> Result<Self, Error> {
@@ -188,7 +198,38 @@ impl DirectDraw {
         renderer.compact().map_err(Error::from)
     }
 }
+impl Surface {
+    pub fn query_surface_interface(&self, iid: [u8; 16]) -> Result<Self, Error> {
+        let version = if iid == IID_IUNKNOWN {
+            Version::V1
+        } else {
+            [
+                Version::V1,
+                Version::V2,
+                Version::V3,
+                Version::V4,
+                Version::V7,
+            ]
+            .into_iter()
+            .find(|v| v.surface_iid() == iid)
+            .ok_or(Error::NoInterface)?
+        };
+        Ok(self.query_interface(version))
+    }
+}
+impl Palette {
+    pub fn query_interface(&self, iid: [u8; 16]) -> Result<Self, Error> {
+        matches!(iid, IID_PALETTE | IID_IUNKNOWN)
+            .then(|| self.clone())
+            .ok_or(Error::NoInterface)
+    }
+}
 impl Clipper {
+    pub fn query_interface(&self, iid: [u8; 16]) -> Result<Self, Error> {
+        matches!(iid, IID_CLIPPER | IID_IUNKNOWN)
+            .then(|| self.clone())
+            .ok_or(Error::NoInterface)
+    }
     pub fn initialize(&self, _owner: Option<&DirectDraw>, _flags: u32) -> Result<(), Error> {
         Err(Error::AlreadyInitialized)
     }

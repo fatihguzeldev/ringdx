@@ -83,14 +83,16 @@ async function run() {
     await check("D3D12 indirect execution", () => candidate.verify_d3d12(observer.phase));
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
-    const bitmapLevel = await check("Direct2D clipped effects and cache invalidation", async () => {
-      const level = await candidate.verify_effects();
+    await check("Direct2D clipped effects and cache invalidation", () => candidate.verify_effects());
+    const bitmapLevel = await check("Direct2D guest bitmap readback", async () => {
+      const level = await candidate.verify_bitmap_readback();
       const best = [0xb000, 0xa100, 0xa000].find(l => profiles[l].supported);
-      if (best ? level !== best : ![0x9300, 0x9200, 0x9100].includes(level)) {
+      if (best ? level !== best : ![0x9300, 0x9200, 0x9100, 0].includes(level)) {
         throw Error(`Unexpected D2D backing feature level ${level}`);
       }
       return level;
     });
+    if (!bitmapLevel) checks.at(-1).status = "unavailable";
     const d3d9on12Samples = await check("D3D9On12 surface handoff", async () => {
       const raw = await candidate.verify_d3d9on12(() => performance.now(), observer.phase);
       const samples = [];

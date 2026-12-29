@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_effects(&mut self) -> Result<u32, JsValue> {
+    pub async fn verify_effects(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct2d::{
                 self as d2,
@@ -602,15 +602,21 @@ impl Probe {
                 )));
             }
         }
-        verify_bitmap_maps(renderer).await
+        Ok(())
+    }
+
+    pub async fn verify_bitmap_readback(&mut self) -> Result<u32, JsValue> {
+        verify_bitmap_maps(&mut self.renderer).await
     }
 }
 
 async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<u32, JsValue> {
     use ringdx::{
         direct3d11::{
+            Error,
             abi::{Export, Interface, Process, ReturnValue},
             creation::{DRIVER_HARDWARE, SDK_VERSION},
+            qualify_feature_level,
         },
         dxgi::{AdapterDesc, Factory},
         graphics::PointerWidth,
@@ -637,6 +643,13 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<u32, JsValue> {
         .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, create)
         .await
         .map_err(js)?;
+    if result.value == ReturnValue::HResult(Error::UNSUPPORTED.0)
+        && qualify_feature_level(renderer, None) == Err(Error::UNSUPPORTED)
+        && host.pointer(24).map_err(js)? == 0
+        && host.interfaces.is_empty()
+    {
+        return Ok(0);
+    }
     if result.value != ReturnValue::HResult(0) {
         return Err(js(format!("Readback D3D11 device returned {result:?}")));
     }

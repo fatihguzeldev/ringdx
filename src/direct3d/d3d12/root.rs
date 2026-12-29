@@ -11,8 +11,11 @@ use crate::shaders::dxbc::{
 use std::{borrow::Cow, rc::Rc};
 
 pub(super) mod heap;
+mod indirect;
 mod projection;
 mod signature;
+pub(crate) use indirect::Layout;
+pub(super) use indirect::{Pending, Resolved, Transfer};
 mod static_samplers;
 pub(crate) use heap::{Descriptor, Heap, UavResource};
 pub(crate) use signature::sampler;
@@ -521,6 +524,7 @@ enum Value {
     View(Buffer, u32),
     Table(Rc<heap::Bound>),
     Constants(Vec<u8>),
+    Indirect(crate::graphics::modern::BufferMemory),
 }
 
 /// Arguments are list state until a draw or dispatch. Each changed set is frozen into
@@ -617,6 +621,7 @@ impl Arguments {
                     array: input.array,
                 });
             }
+            (kind, Value::Indirect(memory)) => table.bind_indirect(slot, kind, memory, size)?,
             (Kind::Constants(_), Value::Constants(bytes)) => {
                 table.write_constants(slot, &bytes[..size as usize])?
             }

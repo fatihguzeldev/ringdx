@@ -1306,6 +1306,10 @@ impl Render for Renderer {
         self.render_counted_indirect(draw, span, scopes, false)
     }
 
+    fn transfer_indirect_view(&mut self, view: crate::graphics::IndirectView<'_>) -> Result<()> {
+        self.project_indirect(view)
+    }
+
     fn addressed_indirect_limit(&self) -> u64 {
         self.limits
             .max_storage_buffer_binding_size

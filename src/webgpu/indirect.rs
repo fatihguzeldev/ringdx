@@ -8,6 +8,7 @@ pub(super) struct Normalizer {
     pipeline: Option<wgpu::ComputePipeline>,
     scratch: Option<BufferMemory>,
     mesh_children: Option<wgpu::ComputePipeline>,
+    project: Option<wgpu::ComputePipeline>,
 }
 
 impl Renderer {
@@ -91,6 +92,93 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.mark_buffer_memory_written(batch.children);
         self.mark_buffer_memory_written(batch.arguments);
+        Ok(())
+    }
+
+    pub(super) fn project_indirect(
+        &mut self,
+        view: crate::graphics::IndirectView<'_>,
+    ) -> Result<()> {
+        if view
+            .offset
+            .checked_add(8)
+            .is_none_or(|end| end > view.args.size())
+            || view
+                .start
+                .checked_add(view.bytes)
+                .is_none_or(|end| end > view.buffer.size())
+            || !(view.start | view.offset | view.scratch.size()).is_multiple_of(4)
+            || view.scratch.id() == view.buffer.id()
+            || view.args.id() == view.scratch.id()
+            || view.write_back && view.args.id() == view.buffer.id()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let words = view.scratch.size().min(view.bytes) / 4;
+        if words == 0 {
+            return Ok(());
+        }
+        let [x, y] = grid(words, self.limits.max_compute_workgroups_per_dimension)?;
+        self.flush()?;
+        let (args, offset) = self.indirect_binding(view.args, view.offset.into(), 8)?;
+        let align = u64::from(self.limits.min_storage_buffer_offset_alignment);
+        let base = offset / align * align;
+        let buffer = self.realize_buffer_memory(view.buffer)?;
+        let scratch = self.realize_buffer_memory(view.scratch)?;
+        let (src, dst, target) = if view.write_back {
+            (&scratch, &buffer, view.buffer)
+        } else {
+            (&buffer, &scratch, view.scratch)
+        };
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Root descriptor range"),
+                contents: bytemuck::cast_slice(&[
+                    view.base as u32,
+                    (view.base >> 32) as u32,
+                    ((offset - base) / 4) as u32,
+                    if view.constant { 255 } else { 3 },
+                    view.start / 4,
+                    view.bytes,
+                    view.scratch.size() / 4,
+                    u32::from(view.write_back),
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self.indirect.project.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::include_wgsl!("indirect_view.wgsl"));
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Indirect root descriptor"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("project"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Indirect descriptor views"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                binding(0, &args, base, offset - base + 8),
+                binding(1, src, 0, src.size()),
+                binding(2, dst, 0, dst.size()),
+                binding(3, &params, 0, 32),
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(target);
         Ok(())
     }
 

@@ -93,6 +93,10 @@ mod mapped_guest {
             self.bytecode.get(offset..)?.get(..len)
         }
 
+        pub(super) fn upload(&self, bytes: &[u8]) {
+            self.src.0.borrow_mut().copy_from_slice(bytes);
+        }
+
         pub(super) fn bytes(&self) -> std::cell::Ref<'_, [u8]> {
             std::cell::Ref::map(self.result.0.borrow(), Vec::as_slice)
         }

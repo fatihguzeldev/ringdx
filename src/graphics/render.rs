@@ -775,7 +775,24 @@ pub struct CountedIndirect<'a> {
     pub width: u32,
 }
 
+/// A GPU-provided 64-bit address may select part of one captured allocation.
+pub struct IndirectView<'a> {
+    pub args: &'a super::modern::BufferMemory,
+    pub offset: u32,
+    pub base: u64,
+    pub buffer: &'a super::modern::BufferMemory,
+    pub start: u32,
+    pub bytes: u32,
+    pub scratch: &'a super::modern::BufferMemory,
+    pub constant: bool,
+    pub write_back: bool,
+}
+
 pub trait Renderer {
+    fn transfer_indirect_view(&mut self, _view: IndirectView<'_>) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     /// Submit the ordered overlay together, preserving GPU-produced source images.
     fn overlay(&mut self, _frame: &super::overlay::Overlay) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)

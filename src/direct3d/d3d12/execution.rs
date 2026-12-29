@@ -14,6 +14,7 @@ use std::rc::Rc;
 pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
     live_inputs: Vec<super::Buffer>,
+    roots: Vec<super::root::Resolved>,
     tables: Vec<ComputeBindings>,
     graphics_tables: Vec<TableSnapshot>,
     kind: QueueType,
@@ -55,13 +56,22 @@ impl Group {
         let mut graphics_tables = Vec::new();
         let mut shared = Default::default();
         let mut live_inputs = None;
+        let mut roots = Vec::new();
         let mut capture = |command: &Command| -> Result<()> {
             if let Command::Indirect(cmd) = command
-                && !cmd.inputs.is_empty()
+                && (!cmd.inputs.is_empty() || cmd.roots.is_some())
                 && cmd.max != 0
             {
                 live_inputs.get_or_insert_with(|| device.owner().addresses().live_inputs());
             }
+            let command = if let Command::Indirect(cmd) = command
+                && let Some(pending) = &cmd.roots
+            {
+                roots.push(pending.resolve(live_inputs.as_deref().unwrap_or_default())?);
+                &roots.last().unwrap().binding
+            } else {
+                command
+            };
             if let Command::Graphics(Binding::Table(table)) = command {
                 graphics_tables
                     .try_reserve(1)
@@ -90,6 +100,7 @@ impl Group {
         Ok(Self {
             streams,
             live_inputs: live_inputs.unwrap_or_default(),
+            roots,
             tables,
             graphics_tables,
             kind,
@@ -115,6 +126,7 @@ impl Group {
         let mut states = GroupStates::new(self.kind);
         let mut pending = super::queries::Pending::default();
         let mut tables = Vec::<super::indirect::AddressTable>::new();
+        let mut projections = Vec::new();
         self.visit(|command, bindings| {
             if let Command::Indirect(cmd) = command
                 && !cmd.inputs.is_empty()
@@ -125,21 +137,58 @@ impl Group {
                     renderer.addressed_indirect_limit(),
                 )?);
             }
+            if let Command::Indirect(cmd) = command
+                && let Some(root) = bindings.resolved
+            {
+                projections.push(cmd.prepare_roots(
+                    root,
+                    &self.live_inputs,
+                    &mut states,
+                    renderer.addressed_indirect_limit(),
+                )?);
+            }
             command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
         })?;
         let leases = states.tile_leases()?;
         states.uploads.capture()?;
         let mut inputs = tables.into_iter();
+        let mut projections = projections.into_iter();
         if let Err(error) = self.visit(|command, bindings| {
-            if let Command::Indirect(cmd) = command
-                && !cmd.inputs.is_empty()
-            {
-                return cmd.draw_inputs(
-                    renderer,
-                    &bindings.graphics,
-                    &bindings.queries,
-                    inputs.next().unwrap(),
-                );
+            if let Command::Indirect(cmd) = command {
+                if bindings.resolved.is_some() {
+                    let roots = projections.next().unwrap();
+                    for i in 0..cmd.max {
+                        let record = cmd.record_at(i);
+                        record.transfer_roots(renderer, &roots, false)?;
+                        if !cmd.inputs.is_empty() {
+                            record.draw_inputs(
+                                renderer,
+                                &bindings.graphics,
+                                &bindings.queries,
+                                inputs.next().unwrap(),
+                            )?;
+                        } else {
+                            Command::Indirect(record.clone()).encode(
+                                renderer,
+                                bindings,
+                                &mut deliver,
+                            )?;
+                        }
+                        record.transfer_roots(renderer, &roots, true)?;
+                    }
+                    if cmd.max == 0 && !cmd.inputs.is_empty() {
+                        inputs.next();
+                    }
+                    return Ok(());
+                }
+                if !cmd.inputs.is_empty() {
+                    return cmd.draw_inputs(
+                        renderer,
+                        &bindings.graphics,
+                        &bindings.queries,
+                        inputs.next().unwrap(),
+                    );
+                }
             }
             command.encode(renderer, bindings, &mut deliver)
         }) {
@@ -167,6 +216,7 @@ impl Group {
     ) -> Result<()> {
         let mut tables = self.tables.iter();
         let mut graphics_tables = self.graphics_tables.iter();
+        let mut roots = self.roots.iter();
         for stream in &self.streams {
             let mut bindings = Bindings::default();
             for command in &stream.commands {
@@ -177,6 +227,22 @@ impl Group {
                         bindings.graphics = Graphics::cleared();
                         bindings.queries.predicate = None;
                         bindings.predicated = false;
+                    }
+                    Command::Indirect(cmd) if cmd.roots.is_some() => {
+                        let resolved = roots.next().unwrap();
+                        if let Command::Compute(_) = &resolved.binding {
+                            bindings.compute = tables.next();
+                            bindings.graphics.pipeline = None;
+                        } else {
+                            bindings.apply(
+                                &resolved.binding,
+                                &mut graphics_tables,
+                                &mut operation,
+                            )?;
+                        }
+                        bindings.resolved = Some(resolved);
+                        bindings.apply(command, &mut graphics_tables, &mut operation)?;
+                        bindings.resolved = None;
                     }
                     Command::Compute(_) => {
                         bindings.compute = tables.next();
@@ -202,6 +268,7 @@ impl Group {
 #[derive(Default)]
 struct Bindings<'a> {
     compute: Option<&'a ComputeBindings>,
+    resolved: Option<&'a super::root::Resolved>,
     graphics: Graphics<'a>,
     queries: super::queries::Active,
     predicated: bool,

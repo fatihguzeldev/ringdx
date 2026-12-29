@@ -7652,3 +7652,16 @@ pub fn compute_write_arguments(words: &[u32]) -> Vec<u8> {
     code.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &code)
 }
+
+#[allow(dead_code)]
+pub fn store_root_word() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0059, 0x0020_8e46, 0, 1, // dcl_constantbuffer cb0[1]
+        0x0300_009d, 0x0011_e000, 0, // dcl_uav_raw u0
+        0x0400_009b, 1, 1, 1,
+        0x0800_00a6, 0x0011_e012, 0, 0x0000_4001, 0, 0x0020_800a, 0, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}

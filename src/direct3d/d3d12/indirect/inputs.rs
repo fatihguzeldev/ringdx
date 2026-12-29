@@ -25,7 +25,8 @@ impl Indirect {
         let mut bytes = u64::from(HEADER * 4) + u64::from(self.max) * u64::from(self.stride);
         if self.max != 0 {
             for buffer in live {
-                let rights = states.indirect_inputs(buffer)?;
+                let rights = states
+                    .indirect_inputs(buffer, S::VERTEX_AND_CONSTANT_BUFFER | S::INDEX_BUFFER)?;
                 if rights == 0 {
                     continue;
                 }
@@ -61,9 +62,15 @@ impl Indirect {
         let n = table.buffers.len() as u32;
         let mut header = [0u32; HEADER as usize];
         for (i, input) in self.inputs.iter().enumerate() {
-            header[input.slot()] = 1 + i as u32 * 4;
+            header[input.slot()] = 1 + self
+                .roots
+                .as_ref()
+                .map_or(i as u32 * 4, |r| r.layout.ia[i] / 4);
         }
-        header[33] = self.inputs.len() as u32 * 4;
+        header[33] = self
+            .roots
+            .as_ref()
+            .map_or(self.inputs.len() as u32 * 4, |_| self.prefix / 4);
         header[34] = n;
         let mut words = header.to_vec();
         let mut offset = (HEADER + n * ENTRY) * 4;
@@ -111,5 +118,112 @@ impl Indirect {
             IndirectDraw::Addressed(span),
             queries,
         )
+    }
+}
+
+pub(in crate::direct3d::d3d12) struct Projection<'a> {
+    transfer: &'a root::Transfer,
+    buffers: Vec<(&'a Buffer, u32)>,
+}
+
+impl Indirect {
+    pub(in crate::direct3d::d3d12) fn record_at(&self, i: u32) -> Self {
+        Self {
+            offset: self.offset + i * self.stride,
+            max: 1,
+            ..self.clone()
+        }
+    }
+
+    pub(in crate::direct3d::d3d12) fn prepare_roots<'a>(
+        &self,
+        root: &'a root::Resolved,
+        live: &'a [Buffer],
+        states: &mut GroupStates<'a>,
+        limit: u64,
+    ) -> Result<Vec<Projection<'a>>> {
+        if self.max == 0 {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::new();
+        for transfer in &root.transfers {
+            let mut buffers = Vec::new();
+            let state = transfer.state;
+            if state != S::COMMON {
+                if u64::from(transfer.bytes) > limit {
+                    return Err(Error::UNSUPPORTED);
+                }
+                let mut end = 0;
+                for buffer in live {
+                    if state == S::UNORDERED_ACCESS
+                        && (!buffer.allows_uav()
+                            || buffer.memory().id() == self.args.memory().id()
+                            || self
+                                .count
+                                .as_ref()
+                                .is_some_and(|(b, _)| b.memory().id() == buffer.memory().id()))
+                    {
+                        continue;
+                    }
+                    if states.indirect_inputs(buffer, state)? != state.0 {
+                        continue;
+                    }
+                    let address = buffer.gpu_virtual_address();
+                    // Ambiguous aliases must never pick a winner based on enumeration order.
+                    if address < end
+                        || buffer.memory().tiled_resource().is_some()
+                        || u64::from(buffer.memory().size()) > limit
+                    {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    end = address + u64::from(buffer.size());
+                    buffers.push((buffer, buffer.offset(0, buffer.size())?));
+                }
+            }
+            result.push(Projection { transfer, buffers });
+        }
+        Ok(result)
+    }
+
+    pub(in crate::direct3d::d3d12) fn transfer_roots(
+        &self,
+        gpu: &mut impl Renderer,
+        projections: &[Projection<'_>],
+        write_back: bool,
+    ) -> Result<()> {
+        for projection in projections {
+            let t = projection.transfer;
+            if write_back && t.state != S::UNORDERED_ACCESS {
+                continue;
+            }
+            let offset = self.offset + t.source;
+            if t.state == S::COMMON {
+                gpu.copy_modern_buffer(
+                    self.args.memory(),
+                    offset,
+                    &t.memory,
+                    t.destination,
+                    t.bytes,
+                )?;
+                continue;
+            }
+            if !write_back {
+                gpu.copy_modern_buffer(&BufferMemory::zeroed(t.bytes), 0, &t.memory, 0, t.bytes)?;
+            }
+            for &(buffer, start) in &projection.buffers {
+                gpu.transfer_indirect_view(crate::graphics::IndirectView {
+                    args: self.args.memory(),
+                    offset,
+                    base: buffer.gpu_virtual_address(),
+                    buffer: buffer.memory(),
+                    start,
+                    bytes: buffer.size(),
+                    scratch: &t.memory,
+                    constant: t.state == S::VERTEX_AND_CONSTANT_BUFFER,
+                    write_back,
+                })?;
+            }
+        }
+        Ok(())
     }
 }

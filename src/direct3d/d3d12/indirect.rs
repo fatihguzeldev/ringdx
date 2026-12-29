@@ -32,6 +32,7 @@ impl IndirectOperation {
 }
 
 mod inputs;
+use super::root;
 pub(super) use inputs::AddressTable;
 use std::rc::Rc;
 
@@ -55,13 +56,8 @@ pub struct CommandSignature {
     device: super::device::Owner,
     operation: IndirectOperation,
     inputs: Rc<[IndirectInput]>,
+    pub(crate) layout: Option<Rc<root::Layout>>,
     stride: u32,
-}
-
-impl CommandSignature {
-    pub(crate) fn operation(&self) -> IndirectOperation {
-        self.operation
-    }
 }
 
 impl Device {
@@ -107,15 +103,34 @@ impl Device {
             }
         }
         Ok(CommandSignature {
+            layout: None,
             inputs: inputs.into(),
             device: self.owner(),
             operation,
             stride,
         })
     }
+    pub(crate) fn create_mixed_signature(
+        &self,
+        inputs: &[IndirectInput],
+        layout: root::Layout,
+        operation: IndirectOperation,
+        stride: u32,
+        mask: u32,
+    ) -> Result<CommandSignature> {
+        let mut sig = self.create_input_signature(inputs, operation, stride, mask)?;
+        if layout.width + operation.width() > stride {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        sig.layout = Some(Rc::new(layout));
+        Ok(sig)
+    }
 }
 
+#[derive(Clone)]
 pub(super) struct Indirect {
+    pub(super) roots: Option<Rc<root::Pending>>,
+    pub(super) prefix: u32,
     pub operation: IndirectOperation,
     pub(super) inputs: Rc<[IndirectInput]>,
     stride: u32,
@@ -134,20 +149,34 @@ impl CommandList {
         offset: u32,
         count: Option<(&Buffer, u32)>,
     ) {
-        let check = |buffer: &Buffer, start: u32, size: u32| {
-            if !buffer.device().same_device(self.device())
-                || !start.is_multiple_of(4)
-                || buffer.heap_type() == HeapType::Readback
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            buffer.offset(start, size)
-        };
-        self.record((|| {
+        self.execute_bound(signature, max, args, offset, count, None);
+    }
+
+    pub(crate) fn execute_bound(
+        &mut self,
+        signature: &CommandSignature,
+        max: u32,
+        args: &Buffer,
+        offset: u32,
+        count: Option<(&Buffer, u32)>,
+        state: Option<&mut root::State>,
+    ) {
+        let command = (|| {
+            let check = |buffer: &Buffer, start: u32, size: u32| {
+                if !buffer.device().same_device(self.device())
+                    || !start.is_multiple_of(4)
+                    || buffer.heap_type() == HeapType::Readback
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                buffer.offset(start, size)
+            };
             if !signature.device.same_device(self.device())
                 || !signature.operation.supports(self.kind())
                 || self.kind() == QueueType::Bundle
-                    && (count.is_some() || !signature.inputs.is_empty())
+                    && (count.is_some()
+                        || !signature.inputs.is_empty()
+                        || signature.layout.is_some())
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -172,7 +201,30 @@ impl CommandList {
                     }
                 }
             }
+            let mut prefix = 0;
+            let roots = if let Some(layout) = &signature.layout {
+                let state = state.ok_or(Error::INVALID_ARGUMENT)?;
+                prefix = layout.width;
+                Some(Rc::new(state.indirect(
+                    layout,
+                    signature.operation,
+                    max,
+                    count.is_some(),
+                )?))
+            } else {
+                if let Some(state) = state {
+                    if state.mesh_stage()
+                        != (signature.operation == IndirectOperation::DispatchMesh)
+                    {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    state.bind(self, signature.operation != IndirectOperation::Dispatch)?;
+                }
+                None
+            };
             Ok(Command::Indirect(Indirect {
+                roots,
+                prefix,
                 operation: signature.operation,
                 inputs: signature.inputs.clone(),
                 stride: signature.stride,
@@ -181,7 +233,8 @@ impl CommandList {
                 offset,
                 count,
             }))
-        })());
+        })();
+        self.record(command);
     }
 }
 
@@ -249,7 +302,7 @@ impl Indirect {
         let args = self.args.memory().cpu_contents()?;
         // Recording checked the full range, including padding and placed offsets.
         Some((0..count).map(move |i| {
-            let start = self.offset + i * self.stride;
+            let start = self.offset + self.prefix + i * self.stride;
             [start, start + 4, start + 8].map(|at| word(&args, at))
         }))
     }
@@ -264,7 +317,7 @@ impl Indirect {
         }
         let mut grid = [0; 3];
         memory
-            .read_known_words(self.offset + self.stride * record, &mut grid)
+            .read_known_words(self.offset + self.prefix + self.stride * record, &mut grid)
             .then_some(grid)
     }
 
@@ -280,7 +333,7 @@ impl Indirect {
     ) -> CountedIndirect<'a> {
         CountedIndirect {
             source: self.args.memory(),
-            offset: self.offset,
+            offset: self.offset + self.prefix,
             stride: self.stride,
             count,
             count_offset,
@@ -303,7 +356,11 @@ impl Indirect {
             consume(renderer, &packed, 0)?;
         } else {
             for i in 0..self.max {
-                consume(renderer, self.args.memory(), self.offset + i * self.stride)?;
+                consume(
+                    renderer,
+                    self.args.memory(),
+                    self.offset + self.prefix + i * self.stride,
+                )?;
             }
         }
         Ok(())

@@ -443,7 +443,11 @@ impl<'a> GroupStates<'a> {
 
     // An opaque GPU address may select any accessible view. Looking it up
     // must not promote an unrelated resource or activate a placed alias.
-    pub(super) fn indirect_inputs(&mut self, buffer: &'a Buffer) -> Result<u32> {
+    pub(super) fn indirect_inputs(
+        &mut self,
+        buffer: &'a Buffer,
+        inputs: ResourceState,
+    ) -> Result<u32> {
         let tracking = buffer.tracking();
         let usage = self
             .touched
@@ -459,13 +463,13 @@ impl<'a> GroupStates<'a> {
         {
             return Ok(0);
         }
-        let inputs = ResourceState::VERTEX_AND_CONSTANT_BUFFER | ResourceState::INDEX_BUFFER;
-        let rights =
-            if usage.state == ResourceState::COMMON || usage.promoted && usage.state.read_only() {
-                inputs.0
-            } else {
-                usage.state.0 & inputs.0
-            };
+        let rights = if usage.state == ResourceState::COMMON
+            || inputs.read_only() && usage.promoted && usage.state.read_only()
+        {
+            inputs.0
+        } else {
+            usage.state.0 & inputs.0
+        };
         if rights != 0 {
             let start = buffer.offset(0, buffer.size())?;
             self.uploads

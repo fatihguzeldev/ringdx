@@ -140,7 +140,7 @@ impl Process {
                 let width = memory::pointer_bytes(h);
                 let desc = memory::read_vec(h, a[0], if width == 8 { 24 } else { 16 })?;
                 let count = memory::at_u32(&desc, 4);
-                if !(1..=34).contains(&count) {
+                if !(1..=98).contains(&count) {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let raw =
@@ -155,23 +155,50 @@ impl Process {
                     _ => return Err(Error::INVALID_ARGUMENT),
                 };
                 let mut inputs = Vec::with_capacity(args.len());
+                let mut layout = (a[1] != 0)
+                    .then(|| self.root12(h, &d, a[1]).map(api::root::Layout::new))
+                    .transpose()?;
                 for arg in args {
-                    inputs.push(match memory::at_u32(arg, 0) {
-                        3 => api::IndirectInput::Vertex(memory::at_u32(arg, 4)),
-                        4 => api::IndirectInput::Index,
-                        5..=8 if a[1] != 0 => return Err(Error::UNSUPPORTED),
+                    let tag = memory::at_u32(arg, 0);
+                    let index = memory::at_u32(arg, 4);
+                    match tag {
+                        3 | 4 => {
+                            if let Some(layout) = &mut layout {
+                                layout.view();
+                            }
+                            inputs.push(if tag == 3 {
+                                api::IndirectInput::Vertex(index)
+                            } else {
+                                api::IndirectInput::Index
+                            });
+                        }
+                        5..=8 => {
+                            use api::root::Kind;
+                            let (kind, first) = match tag {
+                                5 => (
+                                    Kind::Constants(memory::at_u32(arg, 12)),
+                                    memory::at_u32(arg, 8),
+                                ),
+                                6 => (Kind::Cbv, 0),
+                                7 => (Kind::Srv, 0),
+                                _ => (Kind::Uav, 0),
+                            };
+                            layout
+                                .as_mut()
+                                .ok_or(Error::INVALID_ARGUMENT)?
+                                .push(index, kind, first)?;
+                        }
                         _ => return Err(Error::INVALID_ARGUMENT),
-                    });
+                    }
                 }
-                if a[1] != 0 {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                let signature = d.create_input_signature(
-                    &inputs,
-                    op,
-                    memory::at_u32(&desc, 0),
-                    memory::at_u32(&desc, 8 + width),
-                )?;
+                let stride = memory::at_u32(&desc, 0);
+                let mask = memory::at_u32(&desc, 8 + width);
+                let signature = if let Some(layout) = layout {
+                    layout.finish()?;
+                    d.create_mixed_signature(&inputs, layout, op, stride, mask)?
+                } else {
+                    d.create_input_signature(&inputs, op, stride, mask)?
+                };
                 (Object::Signature(Child::new(d, signature)), 2)
             }
             _ => return Err(Error::UNSUPPORTED),
@@ -378,20 +405,13 @@ impl Process {
                 } else {
                     Some((self.buffer12(h, a[4])?, narrow(a[5])?))
                 };
-                if state.mesh_stage() != (sig.value.operation() == IndirectOperation::DispatchMesh)
-                {
-                    list.defer_error(api::Error::INVALID_ARGUMENT);
-                } else if let Err(error) =
-                    state.bind(list, sig.value.operation() != IndirectOperation::Dispatch)
-                {
-                    list.defer_error(error);
-                }
-                list.execute_indirect(
+                list.execute_bound(
                     &sig.value,
                     a.u32(1),
                     &args,
                     narrow(a[3])?,
                     count.as_ref().map(|(b, n)| (b, *n)),
+                    Some(state),
                 );
             }
             _ => return Err(Error::UNSUPPORTED),

@@ -768,6 +768,63 @@ impl ShaderTable {
         self.bind_constant_buffer(slot, view)
     }
 
+    pub(super) fn bind_indirect(
+        &self,
+        slot: u32,
+        kind: super::root::Kind,
+        memory: &BufferMemory,
+        stride: u32,
+    ) -> Result<()> {
+        use super::root::Kind;
+        match kind {
+            Kind::Constants(_) | Kind::Cbv => {
+                self.update(Register::Constant, slot, None, |views| {
+                    let data = memory.range_view(0, stride);
+                    match self.0.shader {
+                        Layout::Graphics(..) => set(
+                            &mut views.graphics_constants,
+                            slot,
+                            Some(BufferData::Device(data)),
+                        ),
+                        _ => set(&mut views.constants, slot, Some(data)),
+                    }
+                })
+            }
+            Kind::Srv | Kind::Uav => {
+                let descriptor = StorageView {
+                    offset: 0,
+                    size: memory.size() - memory.size() % stride,
+                    buffer: memory.clone(),
+                    counter: None,
+                    components: Default::default(),
+                    typed_format: None,
+                };
+                let write = kind == Kind::Uav;
+                self.update(
+                    if write {
+                        Register::Unordered
+                    } else {
+                        Register::Resource
+                    },
+                    slot,
+                    None,
+                    |views| {
+                        set(
+                            if write {
+                                &mut views.writes
+                            } else {
+                                &mut views.reads
+                            },
+                            slot,
+                            Some(descriptor),
+                        )
+                    },
+                )
+            }
+            Kind::Table(_) => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
     pub(super) fn write_constants(&self, slot: u32, bytes: &[u8]) -> Result<()> {
         self.update(Register::Constant, slot, None, |views| {
             match self.0.shader {

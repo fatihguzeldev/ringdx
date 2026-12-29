@@ -60,6 +60,18 @@ impl Process {
                 }
                 v.set_projection(p)?
             }
+            (19, &[kind @ 0..=3]) => {
+                let mut p = v.projection();
+                p.orthographic = kind & 1 != 0;
+                p.right_handed = kind & 2 != 0;
+                v.set_projection(p)?
+            }
+            (37, []) => {
+                let p = v.projection();
+                return Ok(u64::from(p.orthographic) | u64::from(p.right_handed) << 1);
+            }
+            (20 | 21, &[out, p]) => return transform_batch(h, v, 1, out, p, slot == 21),
+            (39 | 40, &[n, out, p]) => return transform_batch(h, v, n, out, p, slot == 40),
             (25 | 26, &[out]) => {
                 let i = if v.version() == Version::V2 { 2 } else { 0 };
                 let lease = if slot == 25 {
@@ -87,4 +99,53 @@ impl Process {
         }
         Ok(0)
     }
+}
+
+fn transform_batch(
+    h: &mut impl Host,
+    v: &Viewport,
+    n: u64,
+    out: u64,
+    p: u64,
+    reverse: bool,
+) -> Result<u64> {
+    if n == 0 {
+        return Ok(0);
+    }
+    if p == 0 || out == 0 {
+        return Err(POINTER);
+    }
+    if n > 1 << 20 {
+        return Err(Error::BAD_VALUE);
+    }
+    let m = v.screen_matrix(reverse)?;
+    let (src, dst) = if reverse { (16, 12) } else { (12, 16) };
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(n as usize * 16)?;
+    bytes.resize(n as usize * 16, 0u8);
+    h.read(p, &mut bytes[..n as usize * src])?;
+    // Expanding a vector must not destroy the input for the next element.
+    for i in 0..n as usize {
+        let index = if reverse { i } else { n as usize - 1 - i };
+        let input = &bytes[index * src..][..src];
+        let mut a = [1.; 4];
+        for (value, b) in a.iter_mut().zip(input.chunks_exact(4)) {
+            *value = f32::from_le_bytes(b.try_into().unwrap());
+        }
+        let mut b = transform(a, m);
+        if reverse {
+            let w = b[3];
+            if w == 0. || !w.is_finite() {
+                return Err(Error::BAD_VALUE);
+            }
+            for x in &mut b[..3] {
+                *x /= w
+            }
+        }
+        if !b.iter().all(|x| x.is_finite()) {
+            return Err(Error::BAD_VALUE);
+        }
+        bytes[index * dst..][..dst].copy_from_slice(&b.map(f32::to_le_bytes).as_flattened()[..dst]);
+    }
+    write(h, out, &bytes[..n as usize * dst])
 }

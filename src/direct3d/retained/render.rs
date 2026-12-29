@@ -290,6 +290,37 @@ impl Viewport {
     pub fn projection(&self) -> Projection {
         self.data().projection
     }
+    // Native D3DRMVECTOR4D contains homogeneous screen coordinates.
+    // Fold the viewport into the projection once for the entire batch.
+    pub(super) fn screen_matrix(&self, reverse: bool) -> Result<Matrix> {
+        let r = self.rect();
+        let (x, y) = (r.width as f32 * 0.5, r.height as f32 * 0.5);
+        let viewport = [
+            [x, 0., 0., 0.],
+            [0., -y, 0., 0.],
+            [0., 0., 1., 0.],
+            [x + r.x as f32, y + r.y as f32, 0., 1.],
+        ];
+        let m = self.projection().matrix(r);
+        let camera = self.camera().world_matrix();
+        if !reverse {
+            return Ok(multiply(inverse(camera)?, multiply(m, viewport)));
+        }
+        let det = m[2][2] * m[3][3] - m[3][2] * m[2][3];
+        if det == 0. || !det.is_finite() {
+            return Err(Error::BAD_VALUE);
+        }
+        let projection_inverse = [
+            [m[0][0].recip(), 0., 0., 0.],
+            [0., m[1][1].recip(), 0., 0.],
+            [0., 0., m[3][3] / det, -m[2][3] / det],
+            [0., 0., -m[3][2] / det, m[2][2] / det],
+        ];
+        Ok(multiply(
+            multiply(inverse(viewport)?, projection_inverse),
+            camera,
+        ))
+    }
     pub fn transform_vectors(&self, vectors: &mut [Vec3], reverse: bool) -> Result<()> {
         let rect = self.rect();
         let p = self.projection();
@@ -309,7 +340,7 @@ impl Viewport {
         }
         for v in vectors {
             if reverse {
-                let w = if p.orthographic { 1. } else { v[2].abs() };
+                let w = v[2] * m[2][3] + m[3][3];
                 let x = ((v[0] - rect.x as f32) * 2. / rect.width as f32 - 1.) * w / m[0][0];
                 let y = (1. - (v[1] - rect.y as f32) * 2. / rect.height as f32) * w / m[1][1];
                 *v = point([x, y, v[2]], basis);

@@ -218,3 +218,64 @@ fn animated_guest_keeps_client_cookie_and_callback_order_through_reentry() -> Re
     Ok(())
 }
 mod progressive;
+
+#[test]
+fn viewport_vectors_use_homogeneous_coordinates_and_stage_overlaps() -> Result<()> {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let p = abi::Process::default();
+        let mut r = Recorder::default();
+        macro_rules! call {
+            ($this:expr,$slot:expr,$args:expr) => {
+                p.invoke(&mut h, &mut r, $this, $slot, $args)
+            };
+        }
+        macro_rules! get {($this:expr,$slot:expr,$($args:expr),*)=>{{
+            call!($this,$slot,&[$($args,)*64])?;
+            h.pointer(64)
+        }}}
+        p.direct3drm_create(&mut h, 64)?;
+        let old = h.pointer(64);
+        h.memory[80..96].copy_from_slice(&[
+            0x83, 0xec, 0x16, 0x45, 0x20, 0x8f, 0xd0, 0x11, 0x9b, 0x6d, 0, 0, 0xc0, 0x78, 0x1b,
+            0xc3,
+        ]);
+        let f = get!(old, 0, 80);
+        let d = get!(f, 14, 100, 72);
+        let c = get!(f, 4, 0);
+        let v = get!(f, 20, d, c, 8, 6, 64, 32);
+        let read = |h: &Guest, i: usize| f32::from_le_bytes(h.memory[i..i + 4].try_into().unwrap());
+        call!(v, 39, &[0, 0, 0])?;
+        for kind in 0..4 {
+            call!(v, 19, &[kind])?;
+            assert_eq!(call!(v, 37, &[])?, kind);
+            let z = if kind >= 2 { -2f32 } else { 2. };
+            let values = [0., 0., z, 1., -1., z];
+            h.memory[100..124].copy_from_slice(values.map(f32::to_le_bytes).as_flattened());
+            call!(v, 20, &[160, 100])?;
+            call!(v, 39, &[2, 104, 100])?;
+            assert_eq!(&h.memory[104..120], &h.memory[160..176]);
+            let w = if kind % 2 == 0 { 2. } else { 1. };
+            assert_eq!(
+                [read(&h, 104), read(&h, 108), read(&h, 116)],
+                [40. * w, 22. * w, w]
+            );
+            assert_eq!(
+                [read(&h, 120), read(&h, 124)],
+                [40. * w + 16., 22. * w + 16.]
+            );
+            call!(v, 40, &[2, 104, 104])?;
+            for (i, value) in values.into_iter().enumerate() {
+                assert!((read(&h, 104 + i * 4) - value).abs() < 1e-4);
+            }
+        }
+        h.memory[116..120].copy_from_slice(&f32::NAN.to_le_bytes());
+        h.memory[200..232].fill(0xa5);
+        assert!(call!(v, 39, &[2, 200, 104]).is_err());
+        assert_eq!(&h.memory[200..232], &[0xa5; 32]);
+        for o in [v, c, d, f, old] {
+            call!(o, 2, &[])?;
+        }
+    }
+    Ok(())
+}

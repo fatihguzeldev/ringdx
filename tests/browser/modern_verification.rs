@@ -14,8 +14,9 @@ impl Probe {
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, Device, InputElement,
-                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind,
+                TextureUsage, UavCounter,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -142,7 +143,7 @@ impl Probe {
         let output = device
             .create_buffer(
                 BufferDesc {
-                    byte_width: 96,
+                    byte_width: 192,
                     bind: BufferBind::STREAM_OUTPUT | BufferBind::VERTEX,
                     usage: BufferUsage::Default,
                 },
@@ -164,6 +165,42 @@ impl Probe {
                 false,
             )
             .map_err(js)?;
+        // Keep this predicate on the GPU. The rejected append must not
+        // advance either the SO cursor consumed by DrawAuto below or the
+        // structured UAV counter read by CopyStructureCount.
+        let empty = device.create_occlusion_predicate().map_err(js)?;
+        ctx.begin_occlusion_predicate(&empty).map_err(js)?;
+        ctx.end_occlusion_predicate(renderer, &empty).map_err(js)?;
+        let storage = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Structured { stride: 4 },
+                None,
+            )
+            .map_err(js)?;
+        let counter = device
+            .create_buffer_unordered_access_view_with_counter(&storage, 0..8, UavCounter::Counter)
+            .map_err(js)?;
+        let stage = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 8,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let increment = device
+            .create_compute_shader(&modern_shader_bytes::compute_counter_shader(true, false))
+            .map_err(js)?;
+        ctx.set_compute_shader(Some(&increment)).map_err(js)?;
+        ctx.set_compute_unordered_access_view_with_initial_count(0, Some(&counter), 2)
+            .map_err(js)?;
         ctx.set_geometry_shader(Some(&stream)).map_err(js)?;
         ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
             buffer: &output,
@@ -171,6 +208,21 @@ impl Probe {
         })])
         .map_err(js)?;
         ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.set_stream_output_targets(&[Some(StreamOutputTarget {
+            buffer: &output,
+            offset: u32::MAX,
+        })])
+        .map_err(js)?;
+        ctx.set_predication(Some(&empty), false).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.dispatch(renderer, [1; 3]).map_err(js)?;
+        ctx.set_predication(None, false).map_err(js)?;
+        ctx.copy_structure_count(renderer, &stage, 0, &counter)
+            .map_err(js)?;
+        ctx.dispatch(renderer, [1; 3]).map_err(js)?;
+        ctx.copy_structure_count(renderer, &stage, 4, &counter)
+            .map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
         ctx.set_stream_output_targets(&[]).map_err(js)?;
         ctx.set_geometry_shader(None).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&output), 32, 0).map_err(js)?;
@@ -238,6 +290,7 @@ impl Probe {
                     _ => ctx.dispatch_indirect(renderer, &args, 40),
                 }
                 .map_err(js)?;
+                ctx.flush(renderer).map_err(js)?;
                 phase("")?;
                 if renderer.statistics().readbacks != reads {
                     return Err(js("unexpected indirect readback"));
@@ -263,6 +316,19 @@ impl Probe {
                     return Err(js(format!("{name} {iteration}: {result:?}")));
                 }
             }
+        }
+        let counts = ctx
+            .map_buffer_with_renderer(renderer, &stage, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if counts.bytes().unwrap() != bytemuck::bytes_of(&[2u32, 3]) {
+            return Err(js(format!("predicated counter {:?}", counts.bytes())));
+        }
+        counts.unmap().map_err(js)?;
+        if observe_query(renderer, || ctx.get_occlusion_predicate_data(&empty)).await?
+            != Some(false)
+        {
+            return Err(js("unexpected empty predicate"));
         }
         for bytes in [256, 65_536, 4_194_304] {
             let buffer = device

@@ -5,7 +5,7 @@ import { gpuTimers } from "./gpu-time.mjs";
 
 const send = (path, body) => fetch(path, { method: "POST", body });
 const checks = [], records = [], errors = [];
-let active, start, mapCount = 0;
+let active, start, mapCount = 0, submits = 0, offsets = 0;
 function phase(name) {
   const now = performance.now();
   if (active) {
@@ -31,7 +31,8 @@ function observe() {
     "createComputePipelineAsync", "createCommandEncoder"]) {
     instrument(GPUDevice, method, () => count(method));
   }
-  instrument(GPUDevice, "createBuffer", ({size}) => {
+  instrument(GPUDevice, "createBuffer", ({size,label}) => {
+    if (label==="Direct3D indirect draw system offsets") offsets++;
     count("createBuffer");
     count("allocatedBytes", size);
     if (active) active.largestBuffer = Math.max(active.largestBuffer || 0, size);
@@ -53,7 +54,10 @@ function observe() {
     count("uploadedBytes", length == null ? data.byteLength : length * (data.BYTES_PER_ELEMENT ?? 1));
   });
   for (const method of ["submit", "writeTexture", "onSubmittedWorkDone"]) {
-    instrument(GPUQueue, method, () => count(method));
+    instrument(GPUQueue, method, () => {
+      if (method==="submit") submits++;
+      count(method);
+    });
   }
 }
 async function check(name, work) {
@@ -68,8 +72,18 @@ async function check(name, work) {
   }
 }
 function distribution() {
-  return Array.from(new Set(records.map(r=>r.name)), name => {
-    const values = records.filter(r=>!r.timestampRun && r.name===name).map(r=>r.ms).sort((a,b)=>a-b);
+  const ordinary = records.filter(r=>!r.timestampRun);
+  const frames = [];
+  for (const [i,r] of ordinary.entries()) {
+    if (r.name!=="on12 direct2d warm") continue;
+    if (ordinary[i+1]?.name!=="on12 present" || ordinary[i+2]?.name!=="on12 completion")
+      throw Error("missing shared frame completion");
+    frames.push({name:"on12 warm through completion",ms:r.ms+ordinary[i+1].ms+ordinary[i+2].ms});
+  }
+  if (frames.length!==21) throw Error("missing shared frames");
+  const samples = ordinary.concat(frames);
+  return Array.from(new Set(samples.map(r=>r.name)), name => {
+    const values = samples.filter(r=>r.name===name).map(r=>r.ms).sort((a,b)=>a-b);
     const quantile = q=>values[Math.ceil(q*values.length)-1];
     return {name, n:values.length, p50ms:quantile(.5), p95ms:quantile(.95)};
   });
@@ -162,6 +176,20 @@ async function run() {
   await check("D3D11.1 context replay",()=>probe.verify_modern_constant_slots());
   await check("D3D11 shared NV12 views",()=>probe.verify_d3d11_shared_video_planes());
   await check("D3D11 paired occlusion", ()=>probe.verify_d3d11_occlusion(()=>mapCount));
+  await check("D3D11 layered UAV and clip boundaries",async()=>{
+    await probe.verify_opaque_layered_pixel_fences(()=>mapCount);
+    await probe.verify_d3d11_clip_distances(()=>mapCount);
+    await probe.verify_d3d11_centroid_helper_lanes();
+  });
+  await check("D3D11 wide and signed indirect arguments", async()=>{
+    await probe.verify_modern_indirect_draw(()=>offsets);
+    await probe.verify_opaque_indexed_missing_vertex_elements();
+    await probe.verify_geometry_gpu_indirect(()=>submits);
+    await probe.verify_gpu_indexed_stream_output();
+    await probe.verify_opaque_passthrough_adjacency(()=>mapCount);
+    await probe.verify_opaque_tessellation_statistics();
+    await probe.verify_d3d11_uav_counters();
+  });
   await check("D3D11 indexed and resident packets", ()=>probe.measure_d3d11_commands(phase, 100000));
   await check("D3D12 descriptors, PSOs and fences", ()=>probe.measure_d3d12_commands(phase,10000,4));
   await check("D3D11on12 D2D composition swapchain", ()=>probe.verify_11on12_d2d_present(phase));

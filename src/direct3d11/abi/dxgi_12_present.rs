@@ -109,7 +109,7 @@ impl Process {
                 return Err(Error::UNSUPPORTED);
             }
         }
-        let fullscreen = if request.fullscreen != 0 {
+        let windowed = if request.fullscreen != 0 {
             let bytes = memory::read::<20>(host, request.fullscreen)?;
             let word = |index: usize| memory::at_u32(&bytes, 4 * index);
             details.refresh = [word(0), word(1)];
@@ -119,9 +119,6 @@ impl Process {
         } else {
             true
         };
-        if !fullscreen && details.flags & dxgi::FRAME_LATENCY_WAITABLE_OBJECT != 0 {
-            return Err(Error::INVALID_CALL);
-        }
         let restriction = if request.restriction == 0 {
             None
         } else {
@@ -168,7 +165,7 @@ impl Process {
         if let Some(lease) = lease {
             chain.retain_core_window(lease);
         }
-        let status = if fullscreen {
+        let status = if windowed {
             0
         } else {
             super::fullscreen::enter_fullscreen(host, chain, restriction, true, self.process_id)?

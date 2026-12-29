@@ -96,7 +96,11 @@ pub(super) fn enter_fullscreen(
     process_id: u64,
 ) -> Result<u64> {
     chain.device().check_live()?;
-    if chain.frame_latency_event().is_some() {
+    // A present queue exists only on D3D12 direct-queue flip chains. Both
+    // creation and SetFullscreenState must enforce the same HWND restriction.
+    if chain.details().flags & dxgi::FRAME_LATENCY_WAITABLE_OBJECT != 0
+        && (chain.target() != SwapChainTarget::Hwnd || chain.present_queue().is_none())
+    {
         return Err(dxgi::Error::INVALID_CALL.into());
     }
     let Output::Window { handle, .. } = chain.desc().output else {

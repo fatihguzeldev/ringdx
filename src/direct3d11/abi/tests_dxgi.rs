@@ -1096,6 +1096,103 @@ fn dxgi_virtual_stereo_window_cookies_unregister_only_as_stereo() {
 }
 
 #[test]
+fn dxgi_waitable_fullscreen_requires_a_d3d12_direct_queue_for_the_same_window() {
+    use crate::dxgi::{AdapterDesc, AdapterRegistry, AdapterSnapshot, MonitorDesc};
+    let mut guest = Guest::new(PointerWidth::Bits32);
+    let window = 13;
+    let monitor = MonitorDesc {
+        adapter_luid: 7,
+        handle: 14,
+        device_name: [0; 32],
+        desktop_rect: [0, 0, 64, 64],
+        attached_to_desktop: true,
+        rotation: 1,
+    };
+    guest.dxgi_monitor = Some((window, monitor));
+    guest.exclusive = Some(Rc::new(ExclusiveOutput::default()));
+    let registry = AdapterRegistry::new(vec![AdapterSnapshot::new(
+        AdapterDesc::new(7),
+        vec![monitor],
+    )])
+    .unwrap();
+    let factory = registry.create_factory();
+    let mut renderer = WindowBackend::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let mut process = Process::new(factory.clone());
+    for (offset, object, interface) in [
+        (8, Object::Device(device), Interface::Device),
+        (16, Object::Factory(factory), Interface::DxgiFactory2),
+    ] {
+        let output = guest.base + offset;
+        process
+            .output(&mut guest, output, object, interface)
+            .unwrap();
+    }
+    let device = address(&guest, 8);
+    let factory = address(&guest, 16);
+    let desc = store_words(
+        &mut guest,
+        64,
+        [64, 64, 28, 0, 1, 0, 0x20, 2, 0, 3, 3, 0x40],
+    );
+    let mode = store_words(&mut guest, 112, [60, 1, 0, 0, 0]);
+    let out = guest.base + 24;
+
+    let parameters = [device, window, desc, mode, 0, out];
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, factory, 15, &parameters)),
+        Err(Error::INVALID_CALL)
+    );
+    let slot = guest.base + 32;
+    process
+        .bind_d3d12_device(&mut guest, &renderer, 0, slot)
+        .unwrap();
+    let device12 = address(&guest, 32);
+    let iid = guest.store(256, &Interface::CommandQueue12.iid());
+    let queue_desc = store_words(&mut guest, 288, [0; 4]);
+    ready(process.invoke(
+        &mut guest,
+        &mut renderer,
+        device12,
+        8,
+        &[queue_desc, iid, slot],
+    ))
+    .unwrap();
+    let queue = address(&guest, 32);
+    ready(process.invoke(
+        &mut guest,
+        &mut renderer,
+        factory,
+        15,
+        &[queue, window, desc, mode, 0, out],
+    ))
+    .unwrap();
+    let chain = address(&guest, 24);
+    let iid = guest.store(256, &Interface::DxgiSwapChain2.iid());
+    ready(process.invoke(&mut guest, &mut renderer, chain, 0, &[iid, slot])).unwrap();
+    let chain2 = address(&guest, 32);
+    ready(process.invoke(&mut guest, &mut renderer, chain2, 32, &[out])).unwrap();
+    assert_eq!(memory::at_u32(&guest.memory, 24), 1);
+    for limit in [0, 1, 16, 17] {
+        assert_eq!(
+            ready(process.invoke(&mut guest, &mut renderer, chain2, 31, &[limit])),
+            if (1..=16).contains(&limit) {
+                Ok(0)
+            } else {
+                Err(Error::INVALID_CALL)
+            }
+        );
+    }
+    for fullscreen in [0, 1, 0] {
+        ready(process.invoke(&mut guest, &mut renderer, chain, 10, &[fullscreen, 0])).unwrap();
+    }
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, chain, 13, &[0, 64, 64, 0, 0])),
+        Err(Error::INVALID_CALL)
+    );
+}
+
+#[test]
 fn dxgi_flip_created_fullscreen_presents_before_any_explicit_transition() {
     use crate::dxgi::{AdapterDesc, AdapterRegistry, AdapterSnapshot, MonitorDesc};
     let mut guest = Guest::new(PointerWidth::Bits32);

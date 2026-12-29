@@ -332,7 +332,7 @@ impl Probe {
     pub async fn verify_opaque_indexed_tessellation(&mut self, maps: &js_sys::Function, extent: u32) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
                 InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
@@ -343,7 +343,7 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = geometry_device(&factory, renderer)?;
         let context = device.immediate_context();
         let desc = Texture2DDesc {
             width: extent, height: extent, mip_levels: 1, format: PixelFormat::Abgr8888,

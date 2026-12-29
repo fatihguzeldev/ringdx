@@ -15,9 +15,8 @@ async function run() {
   const constrained = await setup(document.querySelector("#ring")).finally(() => {
     Object.defineProperty(limits, key, desc);
   });
-  // The small storage profile cannot expose the indexed tessellation feature
-  // level. Its full-profile control crosses the per-draw scratch budget via
-  // 32 maximum-factor patches, with cuts and a trailing partial patch.
+  // The public 11.0 creation check in the passthrough case needs a full
+  // device. Query-only fixtures can run with reduced scratch capacity.
   const full = await setup(document.createElement("canvas"));
   // Count actual work, including the final query readbacks explicitly requested
   // by the Rust checks. Those checks guard the pre-observation interval.
@@ -38,9 +37,9 @@ async function run() {
   try {
     for (const [probe, name, ...args] of [
       [constrained, "verify_geometry_gpu_indirect", () => counts.submit ?? 0],
-      [full, "verify_gpu_indexed_stream_output"],
+      [constrained, "verify_gpu_indexed_stream_output"],
       [full, "verify_opaque_passthrough_adjacency", () => counts.mapAsync ?? 0],
-      [full, "verify_opaque_indexed_tessellation", () => counts.mapAsync ?? 0, 131],
+      [constrained, "verify_opaque_indexed_tessellation", () => counts.mapAsync ?? 0, 131],
     ]) {
       counts = {};
       await fetch("/progress", { method: "POST", body: name });

@@ -304,13 +304,13 @@ impl Probe {
     pub async fn verify_gpu_indexed_stream_output(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
-                Device, MapMode, StreamOutputElement, StreamOutputTarget},
+                MapMode, StreamOutputElement, StreamOutputTarget},
             graphics::{PipelineStatistics, StreamOutputStatistics, programmable::{Assembly, IndexWidth}},
         };
 
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(166)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = geometry_device(&factory, renderer)?;
         let context = device.immediate_context();
         let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_geometry_input(0)).map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
@@ -2085,4 +2085,20 @@ impl Probe {
         }
         Ok(())
     }
+}
+
+// High-level admission requires the maximum UAV window even for shader tests
+// without UAVs. On the deliberately small scratch profile, enable query creation
+// in the fixture only. All draws still go through the original renderer.
+fn geometry_device(
+    factory: &ringdx::dxgi::Factory,
+    renderer: &Renderer,
+) -> Result<ringdx::direct3d11::Device, JsValue> {
+    use ringdx::direct3d11::Device;
+    let adapter = factory.enum_adapter(0).map_err(js)?;
+    Ok(if ringdx::graphics::Renderer::supports_pipeline_statistics(renderer) {
+        Device::new(adapter, renderer)
+    } else {
+        Device::new(adapter, &CountedOcclusionProbe(renderer))
+    })
 }

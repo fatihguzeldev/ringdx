@@ -181,6 +181,30 @@ impl Probe {
             }
         }
 
+        // Numeric and boolean results must agree for the same primitive and
+        // generation, even when a single sample survives a 4x draw.
+        let count = device.create_occlusion_query().map_err(js)?;
+        let one = SignedRect::new(0,0,1,1);
+        for (clip, mask, depth_value, expected) in [
+            (full, 0, 1., 0),
+            (one, 1, 1., 1),
+            (full, 15, 1., 64),
+            (full, 15, 0.25, 0),
+        ] {
+            context.clear_depth_stencil_view(renderer, &depth, Some(depth_value), None).map_err(js)?;
+            context.set_scissor_rects(&[clip, empty]).map_err(js)?;
+            context.set_blend_state(None, None, mask).map_err(js)?;
+            context.begin_occlusion_query(&count).map_err(js)?;
+            context.begin_occlusion_predicate(&visible).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.end_occlusion_predicate(renderer, &visible).map_err(js)?;
+            context.end_occlusion_query(renderer, &count).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_occlusion_query_data(&count)).await?;
+            let flag = observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await?;
+            if actual != Some(expected) || flag != Some(expected != 0) {
+                return Err(js(format!("4x mask {mask} depth {depth_value}: {actual:?}, {flag:?}; expected {expected}")));
+            }
+        }
         let color = device.create_texture_2d(desc, None).map_err(js)?;
         let color = device.create_render_target_view(&color).map_err(js)?;
         let depth = device

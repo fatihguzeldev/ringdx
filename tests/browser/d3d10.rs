@@ -225,6 +225,61 @@ async fn verify_d3d10_draw(
         };
     }
     call!(standalone, 2, []);
+    if revision1 && workload.is_none() {
+        let shader = modern_shader_bytes::lod_pixel_shader(0x41, 3);
+        host.memory[960..960 + shader.len()].copy_from_slice(&shader);
+        for requested in [0x9100, 0x9200, 0x9300, 0xa000] {
+            host.memory[24..32].fill(0xcd);
+            let frame = host.export_frame(&[0, 0, 0, 0, requested, 32, 24]);
+            let result = process
+                .invoke_export(&mut host, renderer, plain_export, frame)
+                .await
+                .map_err(js)?;
+            // The 9.x shader and conditional NPOT paths are not qualified.
+            // A recognized request must fail atomically, never silently upgrade.
+            if requested < 0xa000 {
+                if result.value != ReturnValue::HResult(ringdx::direct3d11::Error::UNSUPPORTED.0)
+                    || host.memory[24..32] != [0xcd; 8]
+                {
+                    return Err(js(
+                        "failed D3D10.1 9.x request changed output or substituted a level",
+                    ));
+                }
+                continue;
+            }
+            if result.value != ReturnValue::HResult(0) {
+                return Err(js(format!("D3D10.1 {requested:#x} create: {result:?}")));
+            }
+            let selected = host.pointer(24).map_err(js)?;
+            if call!(selected, 100, []) != u64::from(requested) {
+                return Err(js("D3D10.1 silently changed the requested level"));
+            }
+            host.memory[48..56].fill(0xcc);
+            if process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    selected,
+                    82,
+                    &[960, shader.len() as u64, 48],
+                )
+                .await
+                != Err(ringdx::direct3d11::Error::UNSUPPORTED)
+                || host.memory[48..56] != [0xcc; 8]
+            {
+                return Err(js(format!(
+                    "D3D10.1 {requested:#x} accepted SM4.1 LOD or changed output"
+                )));
+            }
+            for (samples, expected) in [(1, 1), (32, 0)] {
+                call!(selected, 91, [28, samples, 48]);
+                if host.memory[48..52] != u32::to_le_bytes(expected) {
+                    return Err(js(format!("D3D10.1 {requested:#x}, {samples} samples")));
+                }
+            }
+            call!(selected, 2, []);
+        }
+    }
 
     let desc = 256;
     host.words(desc, &[4, 4, 60, 1, 28, 0, 0, 1, 0, 0x30, 1]);
@@ -459,6 +514,69 @@ async fn verify_d3d10_draw(
     host.words(desc, &[1, 0]);
     call!(device, 87, [desc as u64, 80]);
     let query = host.pointer(80).map_err(js)?;
+    // One 4x4 primitive, varying only viewport, sample mask and depth.
+    // Reuse both query handles to catch stale results across generations.
+    host.words(desc, &[5, 0]);
+    call!(device, 88, [desc as u64, 80]);
+    let coverage = host.pointer(80).map_err(js)?;
+    for (format, bind, view_method, output) in [(28, 0x20, 76, 104), (55, 0x40, 77, 112)] {
+        host.words(desc, &[4, 4, 1, 1, format, 4, 0, 0, bind, 0, 0]);
+        call!(device, 73, [desc as u64, 0, 80]);
+        let texture = host.pointer(80).map_err(js)?;
+        call!(device, view_method, [texture, 0, output]);
+    }
+    let dsv = host.pointer(112).map_err(js)?;
+    call!(device, 24, [1, 104, dsv]);
+    for (extent, mask, depth, expected) in [
+        (4, 0, 1f32, 0),
+        (1, 1, 1., 1),
+        (4, 15, 1., 64),
+        (4, 15, 0., 0),
+    ] {
+        host.words(desc, &[0, 0, extent, extent, 0, 1f32.to_bits()]);
+        call!(device, 30, [1, desc as u64]);
+        call!(device, 25, [0, 0, mask]);
+        call!(device, 36, [dsv, 1, u64::from(depth.to_bits()), 0]);
+        call!(query, 7, []);
+        call!(coverage, 7, []);
+        host.memory[512..524].fill(0xcc);
+        for (handle, addr, bytes) in [(query, 512, 8), (coverage, 520, 4)] {
+            let result = process
+                .invoke(&mut host, renderer, handle, 9, &[addr, bytes, 1])
+                .await;
+            if result != Err(ringdx::direct3d11::Error::INVALID_CALL)
+                || host.memory[512..524] != [0xcc; 12]
+            {
+                return Err(js("D3D10 DONOTFLUSH exposed an active query generation"));
+            }
+        }
+        call!(device, 15, [3, 1, 0, 0]);
+        call!(coverage, 8, []);
+        call!(query, 8, []);
+        for (handle, bytes, want) in [
+            (query, 8, expected),
+            (coverage, 4, u64::from(expected != 0)),
+        ] {
+            let mut got = None;
+            for _ in 0..16 {
+                host.memory[512..520].fill(0);
+                if call!(handle, 9, [512, bytes, 0]) == 0 {
+                    got = Some(u64::from_le_bytes(
+                        host.memory[512..520].try_into().unwrap(),
+                    ));
+                    break;
+                }
+                renderer.wait().await.map_err(js)?;
+            }
+            if got != Some(want) {
+                return Err(js(format!(
+                    "D3D10 {bytes}-byte query {extent}x{extent}, mask={mask}, depth={depth}: {got:?}, want {want}"
+                )));
+            }
+        }
+    }
+    call!(device, 25, [0, 0, u64::from(u32::MAX)]);
+    call!(device, 24, [1, 88, 0]);
     let before = renderer.statistics().readbacks;
     call!(query, 7, []);
     call!(device, 15, [3, 1, 0, 0]);
@@ -698,6 +816,28 @@ async fn verify_d3d10_draw(
         .await?;
     }
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
+    if !revision1 {
+        // Keep only the live RTV, then check the old image through an independent copy.
+        let rtv = host.pointer(88).map_err(js)?;
+        call!(device, 69, []);
+        call!(device, 33, [staging, target]);
+        call!(srv, 2, []);
+        call!(target, 2, []);
+        let resize = SwapChainMethod::ResizeBuffers as u32;
+        let args = [1, 8, 8, 28, 0];
+        if process
+            .invoke(&mut host, renderer, chain, resize, &args)
+            .await
+            != Err(ringdx::direct3d11::Error::INVALID_CALL)
+        {
+            return Err(js("D3D10 ResizeBuffers did not reject the live RTV"));
+        }
+        call!(rtv, 2, []);
+        call!(chain, resize, [1, 8, 8, 28, 0]);
+        call!(staging, 10, [0, 1, 0, 512]);
+        check_d3d10_pixels(&host, "retired backbuffer", [64, 64, 96, 128])?;
+        call!(staging, 11, [0]);
+    }
     process.retire(&mut host);
     Ok(())
 }

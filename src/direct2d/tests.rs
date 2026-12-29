@@ -846,3 +846,51 @@ fn explicit_gradient_spaces_convert_after_alpha_interpolation_and_preserve_input
     options.pre_interpolation = ColorSpace::Custom;
     assert!(matches!(gradient(options), Err(Error::INVALID_ARGUMENT)));
 }
+
+#[test]
+fn bitmap_flush_orders_independent_readers_and_promotes_low_after_eight() {
+    for count in [7, 8, 9, 17] {
+        let (mut gpu, d, source) = setup();
+        let shared = source.target().unwrap();
+        let mut contexts = Vec::new();
+        let mut order = Vec::new();
+        for i in 0..=count {
+            d.set_rendering_priority(if i == 0 {
+                RenderingPriority::Low
+            } else {
+                RenderingPriority::Normal
+            });
+            let dst = d
+                .create_bitmap(
+                    [8, 8],
+                    PixelFormat::Argb8888,
+                    AlphaMode::Premultiplied,
+                    [96.; 2],
+                    None,
+                )
+                .unwrap();
+            order.push(dst.storage_id());
+            let mut context = d.create_render_target(&dst).unwrap();
+            context.begin_draw();
+            context.draw_bitmap(&shared, [0., 0., 4., 4.], None, 1., Interpolation::Nearest);
+            contexts.push(context);
+        }
+        // A writer cannot get ahead of either priority's outstanding reads.
+        assert!(shared.acquire().is_err());
+        RenderTarget::flush_bitmap(&mut gpu, &shared, contexts.iter_mut().rev());
+        let low = order.remove(0);
+        order.insert(count.min(8), low);
+        assert_eq!(
+            gpu.frames
+                .iter()
+                .map(|f| f.spans[0].target.id())
+                .collect::<Vec<_>>(),
+            order
+        );
+        assert!(shared.acquire().is_ok());
+        for context in &mut contexts {
+            context.end_draw(&mut gpu).unwrap();
+        }
+        assert_eq!(gpu.frames.len(), count + 1);
+    }
+}

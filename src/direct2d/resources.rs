@@ -41,6 +41,7 @@ struct Resources {
     glyphs: RefCell<Weak<RefCell<text::Strikes>>>,
     effects: RefCell<Weak<effects::Graph>>,
     priority: Cell<RenderingPriority>,
+    admission: Cell<u64>,
     factory: Factory,
     device: dxgi::Device,
     limit: u32,
@@ -58,6 +59,7 @@ impl Factory {
             glyphs: Default::default(),
             effects: Default::default(),
             priority: Cell::default(),
+            admission: Cell::default(),
             factory: self.clone(),
             device: device.clone(),
             limit: renderer.device_limits().texture_2d,
@@ -101,6 +103,11 @@ impl Device {
         let arena = Rc::new(effects::Graph::default());
         *graph = Rc::downgrade(&arena);
         arena
+    }
+    pub(super) fn admit(&self) -> (u64, RenderingPriority) {
+        let ticket = self.0.admission.get();
+        self.0.admission.set(ticket.wrapping_add(1));
+        (ticket, self.rendering_priority())
     }
     pub fn rendering_priority(&self) -> RenderingPriority {
         self.0.priority.get()

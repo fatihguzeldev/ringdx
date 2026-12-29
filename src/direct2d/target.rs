@@ -131,6 +131,7 @@ pub struct RenderTarget {
     readers: std::collections::HashMap<u64, resources::Reader>,
     failure: Option<DrawError>,
     recording: bool,
+    admission: (u64, RenderingPriority),
     pub(super) frame: Overlay,
     pub(super) effects: Vec<effects::Publication>,
     pub(super) masks: super::shapes::Masks,
@@ -164,6 +165,7 @@ impl Device {
             readers: Default::default(),
             failure: None,
             recording: false,
+            admission: Default::default(),
             frame: Default::default(),
             effects: vec![],
             masks: Default::default(),
@@ -392,6 +394,7 @@ impl RenderTarget {
             return self.fail(Error::WRONG_STATE);
         }
         self.recording = true;
+        self.admission = self.device.admit();
         if let Some(list) = self.command_target.clone() {
             if let Err(error) = self.set_command_target(&list) {
                 self.fail(error);
@@ -427,18 +430,43 @@ impl RenderTarget {
         self.frame.quads.clear();
         self.frame.spans.clear();
         self.readers.clear();
+        self.admission = self.device.admit();
         self.failure.take().map_or(Ok(()), Err)
     }
-    // Device-level flushes submit only pending users of the bitmap, retaining
-    // active writer leases and tagged errors for the caller's Flush/EndDraw.
-    pub(crate) fn flush_bitmap(&mut self, renderer: &mut impl Renderer, bitmap: &Bitmap) {
+    // The image leases already exclude a writer from any other reader or
+    // writer, including aliases. Each context contributes one indivisible
+    // batch. Only concurrent readers can compete for a bitmap flush.
+    pub(crate) fn flush_bitmap<'a>(
+        renderer: &mut impl Renderer,
+        bitmap: &Bitmap,
+        contexts: impl Iterator<Item = &'a mut RenderTarget>,
+    ) {
         let id = bitmap.storage_id();
-        if self.recording
-            && self.device().same_object(bitmap.device())
-            && (self.readers.contains_key(&id) || self.writers.iter().any(|w| w.id == id))
-            && let Err(draw) = self.submit(renderer)
-        {
-            self.failure = Some(draw);
+        let mut ready: Vec<_> = contexts
+            .filter(|ctx| {
+                ctx.recording
+                    && ctx.device.same_object(bitmap.device())
+                    && (ctx.readers.contains_key(&id) || ctx.writers.iter().any(|w| w.id == id))
+            })
+            .collect();
+        ready.sort_unstable_by_key(|ctx| ctx.admission.0);
+        let (mut normal, mut low): (std::collections::VecDeque<_>, _) = ready
+            .into_iter()
+            .partition(|ctx| ctx.admission.1 == RenderingPriority::Normal);
+        let mut streak = 0;
+        while !normal.is_empty() || !low.is_empty() {
+            let promote = normal.is_empty() || streak == 8 && !low.is_empty();
+            let context = if promote {
+                low.pop_front()
+            } else {
+                normal.pop_front()
+            }
+            .unwrap();
+            match context.submit(renderer) {
+                Ok(()) if promote => streak = 0,
+                Ok(()) => streak += 1,
+                Err(draw) => context.failure = Some(draw),
+            }
         }
     }
     pub(super) fn prepare_copy(&mut self, renderer: &mut impl Renderer) -> Result<()> {

@@ -462,12 +462,10 @@ impl Process {
                     if !device.same_object(bitmap.device()) {
                         return Err(d2::Error::WRONG_RESOURCE_DOMAIN.into());
                     }
-                    // Object IDs follow creation order. Multiple interface views
-                    // share one entry and must not trigger duplicate submissions.
-                    let mut contexts: Vec<_> = self
+                    let mut contexts = self
                         .entries
-                        .iter()
-                        .filter_map(|(&id, e)| {
+                        .values()
+                        .filter_map(|e| {
                             let Object::Canvas(value) = &e.object else {
                                 return None;
                             };
@@ -476,17 +474,14 @@ impl Process {
                             else {
                                 return None;
                             };
-                            Some((id, target))
+                            Some(target.try_borrow_mut().map_err(|_| Error::INVALID_CALL))
                         })
-                        .collect();
-                    contexts.sort_unstable_by_key(|(id, _)| *id);
-                    for (_, context) in contexts {
-                        context
-                            .try_borrow_mut()
-                            .map_err(|_| Error::INVALID_CALL)?
-                            .context
-                            .flush_bitmap(renderer, bitmap);
-                    }
+                        .collect::<Result<Vec<_>>>()?;
+                    d2::RenderTarget::flush_bitmap(
+                        renderer,
+                        bitmap,
+                        contexts.iter_mut().map(|ctx| &mut ctx.context),
+                    );
                     Ok(0)
                 }
                 14 => {

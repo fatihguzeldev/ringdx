@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_effects(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_effects(&mut self) -> Result<u32, JsValue> {
         use ringdx::{
             direct2d::{
                 self as d2,
@@ -606,7 +606,7 @@ impl Probe {
     }
 }
 
-async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
+async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<u32, JsValue> {
     use ringdx::{
         direct3d11::{
             abi::{Export, Interface, Process, ReturnValue},
@@ -630,8 +630,9 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
                 .map_err(js)?
         };
     }
-    host.words(8, &[0xb000]);
-    let create = host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 0, 0]);
+    // The D2D bitmap round trip needs a DXGI device. Let D3D11 select its
+    // highest default level, and report which level actually ran these checks.
+    let create = host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 0, 0, SDK_VERSION, 24, 8, 0]);
     let result = process
         .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, create)
         .await
@@ -639,6 +640,7 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
     if result.value != ReturnValue::HResult(0) {
         return Err(js(format!("Readback D3D11 device returned {result:?}")));
     }
+    let level = u32::from_le_bytes(host.memory[8..12].try_into().unwrap());
     let d3d = host.pointer(24).map_err(js)?;
     host.memory[256..272].copy_from_slice(&Interface::DxgiDevice.iid());
     call!(d3d, 0, &[256, 32]);
@@ -739,5 +741,5 @@ async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(staging, 15, &[]);
     }
     process.retire(&mut host);
-    Ok(())
+    Ok(level)
 }

@@ -23,19 +23,63 @@ fn indexed_mapping(format: PixelFormat, mapping: ComponentMapping) -> u16 {
 }
 
 fn selector_word(base: u32, format: PixelFormat, mapping: ComponentMapping) -> u32 {
+    debug_assert!((1..=TextureUse::LAYER_MASK).contains(&base));
     let routes = indexed_mapping(format, mapping) ^ ComponentMapping::default().bits();
     base | (u32::from(routes) << TextureUse::LAYER_BITS)
 }
 
-// Reserve the full span before installing a selector. Zero stays reserved
-// for a null descriptor. Cubes use a logical index into consecutive faces.
-fn reserve_layers(planes: &mut u32, count: u32, faces: u32) -> Result<u32> {
-    let base = *planes / faces;
-    *planes = planes
-        .checked_add(count)
-        .filter(|&end| end > *planes && end <= TextureUse::LAYER_MASK)
-        .ok_or(Error::UNSUPPORTED)?;
-    Ok(base + 1)
+// Contiguous slices from one backing range can be captured once even
+// when many selectors overlap. Never bridge a hole, retain slices from
+// another mip range, or merge incompatible typed interpretations.
+fn project_slices(
+    layers: &mut Vec<(Texture, SampleRange)>,
+    rows: &mut [u8],
+    stride: usize,
+    faces: u32,
+) -> u32 {
+    let mut groups = HashMap::new();
+    let mut order = Vec::with_capacity(layers.len());
+    for (index, (texture, range)) in layers.iter().enumerate() {
+        let key = (
+            Rc::as_ptr(&texture.color),
+            range.mip,
+            range.levels,
+            range.format,
+            range.aspect,
+        );
+        let group = *groups.entry(key).or_insert(index);
+        order.push((group, range.layer, index));
+    }
+    order.sort_unstable();
+    let mut bases = vec![0u32; layers.len()];
+    let original = std::mem::take(layers);
+    let mut previous = None;
+    let mut planes = 0;
+    for (group, first, index) in order {
+        let (texture, range) = &original[index];
+        if previous == Some(group)
+            && let Some((_, merged)) = layers.last_mut()
+            && first <= merged.layer + merged.layers
+        {
+            let offset = first - merged.layer;
+            bases[index] = (planes - merged.layers + offset) / faces + 1;
+            let added = (offset + range.layers).saturating_sub(merged.layers);
+            planes += added;
+            merged.layers += added;
+        } else {
+            bases[index] = planes / faces + 1;
+            planes += range.layers;
+            layers.push((texture.clone(), *range));
+        }
+        previous = Some(group);
+    }
+    for row in rows.chunks_exact_mut(stride) {
+        let ordinal = u32::from_le_bytes(row[..4].try_into().unwrap());
+        if ordinal != 0 {
+            row[..4].copy_from_slice(&bases[ordinal as usize - 1].to_le_bytes());
+        }
+    }
+    planes
 }
 
 impl Heap {
@@ -113,30 +157,31 @@ impl Heap {
                         range.layer,
                         range.layers,
                         range.format,
+                        range.aspect,
                     );
-                    let base = if let Some(&(index, base)) = indices.get(&key) {
+                    let ordinal = if let Some(&index) = indices.get(&key) {
                         let (_, previous): &(Texture, SampleRange) = &layers[index];
                         if *previous != range {
                             return Err(Error::UNSUPPORTED);
                         }
-                        base
+                        index + 1
                     } else {
-                        let base = reserve_layers(&mut planes, range.layers, faces)?;
-                        // Volume headers are dense even when depths differ.
-                        let base = if volume {
-                            layers.len() as u32 + 1
-                        } else {
-                            base
-                        };
-                        indices.insert(key, (layers.len(), base));
+                        // At most one million descriptors of 2048 layers.
+                        planes += range.layers;
+                        indices.insert(key, layers.len());
                         layers.push((texture, range));
-                        base
-                    };
+                        layers.len()
+                    } as u32;
                     let row = &mut rows[index * stride..(index + 1) * stride];
-                    let selector = selector_word(base, range.format, mapping);
-                    row[..4].copy_from_slice(&selector.to_le_bytes());
+                    // A descriptor index fits in 20 bits. An array slice
+                    // base may not, so pack the mapping with its count.
                     if array {
-                        row[4..8].copy_from_slice(&(range.layers / faces).to_le_bytes());
+                        row[..4].copy_from_slice(&ordinal.to_le_bytes());
+                        let count = selector_word(range.layers / faces, range.format, mapping);
+                        row[4..8].copy_from_slice(&count.to_le_bytes());
+                    } else {
+                        let selector = selector_word(ordinal, range.format, mapping);
+                        row[..4].copy_from_slice(&selector.to_le_bytes());
                     }
                     if clamp != 0. {
                         row[stride - 4..].copy_from_slice(&clamp.to_le_bytes());
@@ -144,6 +189,10 @@ impl Heap {
                 }
                 _ => continue,
             }
+        }
+        drop(indices);
+        if array && planes > layers.len() as u32 * faces {
+            planes = project_slices(&mut layers, &mut rows, stride, faces);
         }
         table.bind_texture_layers(slot + 1, &layers, declared, planes, maximum_clamp)?;
         let format = match (array, maximum_clamp > 0.) {
@@ -162,21 +211,10 @@ impl Heap {
 }
 
 #[test]
-fn indexed_layer_span_preserves_null_and_the_last_one_based_layer() {
-    let mut planes = 0;
-    assert_eq!(reserve_layers(&mut planes, 0, 1), Err(Error::UNSUPPORTED));
-    assert_eq!(reserve_layers(&mut planes, 65_535, 1), Ok(1));
-    assert_eq!(reserve_layers(&mut planes, 1, 1), Ok(65_536));
-    let max = 1_048_575;
-    assert_eq!(TextureUse::LAYER_MASK, max);
-    planes = max - 1;
-    assert_eq!(reserve_layers(&mut planes, 2, 1), Err(Error::UNSUPPORTED));
-    let last = reserve_layers(&mut planes, 1, 1).unwrap();
-    assert_eq!(last, max);
-    assert_eq!(reserve_layers(&mut planes, 1, 1), Err(Error::UNSUPPORTED));
-    assert_eq!(planes, max);
+fn indexed_selector_pack_preserves_the_full_descriptor_count() {
+    let last = 1_000_000;
     let mapping = ComponentMapping::new(0x1b6d).unwrap();
     let mapped = selector_word(last, PixelFormat::Abgr8888, mapping);
-    assert_eq!(mapped & TextureUse::LAYER_MASK, max);
+    assert_eq!(mapped & TextureUse::LAYER_MASK, last);
     assert_eq!((mapped >> TextureUse::LAYER_BITS) ^ 0x1688, 0x1b6d);
 }

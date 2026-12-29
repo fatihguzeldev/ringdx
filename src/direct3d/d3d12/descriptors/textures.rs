@@ -102,7 +102,7 @@ impl ShaderTable {
                     .is_some()
         };
         let mut fits_atlas = fits(width, height, base);
-        let plane_count = |range: SampleRange| {
+        let plane_count = |range: SampleRange| -> u32 {
             if volume {
                 (0..range.levels)
                     .map(|mip| (range.layers >> mip).max(1))
@@ -121,7 +121,9 @@ impl ShaderTable {
             let [w, h, _] = texture.layout().extent(next.mip);
             variable_mips |= next.levels != base.levels;
             max_mips = max_mips.max(next.levels);
-            count += plane_count(next);
+            count = count
+                .checked_add(plane_count(next))
+                .ok_or(Error::OUT_OF_MEMORY)?;
             mixed_aspect |= next.aspect != base.aspect;
             let mixed = [w, h] != [width, height] || variable_mips || next.format != base.format;
             if texture.sample_count() != samples

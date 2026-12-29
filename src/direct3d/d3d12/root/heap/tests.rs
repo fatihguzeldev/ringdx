@@ -1159,7 +1159,8 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         (9, D2MsArray, D2MsArray, 4, 2, Color),
         (10, CubeArray, CubeArray, 1, 12, Color),
     ] {
-        let heap = Heap::new(false, 129, None).unwrap();
+        let extra = if input == D2Array { 96 * 100 } else { 0 };
+        let heap = Heap::new(false, 129 + extra, None).unwrap();
         let (vs, ps) = crate::test_dxbc::graphics_indexed_textures(shape);
         let ps = if aspect == Stencil {
             crate::test_dxbc::indexed_stencil_pixel_shader()
@@ -1293,7 +1294,79 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
                 image.subresource(layer).unwrap().color.image.id()
             );
         }
+        if input == D2Array {
+            check_overlapping_array_views(&device, &heap, table);
+        }
     }
+}
+
+fn check_overlapping_array_views(device: &Device, heap: &Heap, table: &ShaderTable) {
+    use crate::direct3d::d3d12::texture::layout::Layout;
+    let image = device
+        .create_texture_layout(
+            Layout {
+                dimension: 3,
+                width: 1,
+                height: 1,
+                layers: 256,
+                mips: 1,
+                format: 28,
+            },
+            1,
+            0,
+            ResourceState::COMMON,
+        )
+        .unwrap();
+    // 1,060,800 logical layers cover only 255 images. The untouched
+    // last slice must stay outside the captured set of resources.
+    let last = 129 + 96 * 100 - 1;
+    for i in 129..=last {
+        let mut range = image.full_range();
+        range.layer = 95 - (i - 129) / 100;
+        range.layers = 61 + (i - 129) % 100;
+        if i == last {
+            range.min_lod = 0.5;
+            range.components = ComponentMapping::new(0x1681).unwrap();
+        }
+        heap.write(
+            i,
+            Rc::new(Descriptor::texture_view(&image, false, range).unwrap()),
+        )
+        .unwrap();
+    }
+    let snapshot = table.snapshot().unwrap();
+    let view = snapshot.textures[1].as_ref().unwrap();
+    assert_eq!(view.depth_or_array_layers, 3 + 255);
+    assert_eq!(view.levels[3].id(), image.color.image.id());
+    assert_eq!(
+        view.levels[257].id(),
+        image.subresource(254).unwrap().color.image.id()
+    );
+    let rows = snapshot.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(&rows[12..24], &[0; 12]);
+    assert_eq!(
+        &rows[129 * 12..130 * 12],
+        [99u32, 61, 0].map(u32::to_le_bytes).as_flattened()
+    );
+    let at = last as usize * 12;
+    heap.write(
+        last,
+        Rc::new(Descriptor::null_texture(false, TextureDimension::D2Array, 28).unwrap()),
+    )
+    .unwrap();
+    let newer = table.snapshot().unwrap();
+    assert_eq!(newer.textures[1].as_ref().unwrap().resource_min_lod, 0.);
+    assert_eq!(
+        &rows[at..],
+        [4u32, 160 | (9 << 20), 0.5f32.to_bits()]
+            .map(u32::to_le_bytes)
+            .as_flattened()
+    );
 }
 
 fn check_indexed_volumes(device: &Device, heap: &Heap, table: &ShaderTable) {

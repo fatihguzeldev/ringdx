@@ -290,7 +290,7 @@ pub(super) fn prepare(
     };
     let fields = if !query && !shape.dimension.is_multisampled() {
         0x70 // layer, slice count, view-relative minimum LOD
-    } else if shape.has_slices() && !sample_query {
+    } else if shape.has_slices() {
         0x30
     } else {
         0x10
@@ -300,11 +300,26 @@ pub(super) fn prepare(
     let coord = layer + 1;
     let value = layer + 2;
     let swizzle = selector.operand[0] & 0xfff;
+    // W holds the full one-based layer for both dimensions queries and
+    // sampling. X retains the component routes and is zero only for a
+    // null selector. Arrays pack the routes with their local slice count
+    // in Y, leaving all 32 bits available for the backing layer.
+    let packed = [0x0010_000a, layer];
+    let base = [0x0010_0082, layer];
+    let mask_bits = [0x4001, TextureUse::LAYER_MASK];
+    if shape.has_slices() {
+        let count = [0x0010_001a, layer];
+        op(54, &[&base, &packed]);
+        op(54, &[&[0x0010_0012, layer], &count]);
+        op(1, &[&[0x0010_0022, layer], &count, &mask_bits]);
+    } else {
+        op(1, &[&base, &packed, &mask_bits]);
+    }
     let destinations = |body: &mut Vec<u32>| {
         let lanes = if query { 0xf0 } else { mask };
         body.extend([0x0010_0002 | lanes, value]);
         if status.is_some() {
-            // The resolved base in W is dead once the coordinate is ready.
+            // The residency result replaces the base after sampling.
             body.extend([0x0010_0082, layer]);
         } else if feedback {
             body.push(0xd000);
@@ -351,16 +366,6 @@ pub(super) fn prepare(
         lanes |= 0x10 << axis;
     }
     op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
-    // Keep x intact for the mapped sample, and extract only its layer.
-    let packed = [0x0010_000a, layer];
-    op(
-        1,
-        &[
-            &[0x0010_0082, layer],
-            &packed,
-            &[0x4001, TextureUse::LAYER_MASK],
-        ],
-    );
     let base = [0x0010_003a, layer];
     let slice = [read_layer, coord];
     let target = [write_layer, coord];

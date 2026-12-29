@@ -341,6 +341,8 @@ impl FontFace {
         let mut start = 0;
         let mut simple = true;
         for end in GraphemeClusterSegmenter::new().segment_utf16(text).skip(1) {
+            #[cfg(test)]
+            crate::directwrite::cost::note(|counts| counts.units += (end - start) as u32);
             let id = if end - start == 1 {
                 table.get(text[start] as usize).copied().unwrap_or(0)
             } else {

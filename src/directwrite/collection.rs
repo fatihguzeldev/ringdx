@@ -359,6 +359,21 @@ impl FontCollection {
         &self.0.families
     }
     pub fn find_family_name(&self, name: &str) -> Option<usize> {
+        #[cfg(test)]
+        crate::directwrite::cost::note(|counts| counts.names += 1);
+        // Short ASCII names dominate the repeated MapCharacters path. Keep
+        // their folded key on the stack without changing Unicode case folding.
+        let mut folded = [0; 128];
+        if name.len() <= folded.len() && name.is_ascii() {
+            let key = &mut folded[..name.len()];
+            key.copy_from_slice(name.as_bytes());
+            key.make_ascii_lowercase();
+            return self
+                .0
+                .by_name
+                .get(std::str::from_utf8(key).unwrap())
+                .copied();
+        }
         self.0.by_name.get(&name.to_lowercase()).copied()
     }
     pub fn font_file(&self, canonical_path: &str) -> Result<&FontFile> {

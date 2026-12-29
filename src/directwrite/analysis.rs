@@ -372,6 +372,8 @@ impl TextAnalyzer {
             return Ok(hit.clone());
         }
         let mut buffer = Buffer::new();
+        #[cfg(test)]
+        crate::directwrite::cost::note(|counts| counts.shapes += 1);
         let script = Self::script_properties(key.script);
         if script.cursive {
             buffer

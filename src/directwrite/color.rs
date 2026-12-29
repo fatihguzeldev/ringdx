@@ -28,6 +28,8 @@ pub(super) struct Colors {
 
 impl Colors {
     pub fn read(face: &FontFace) -> Result<Self> {
+        #[cfg(test)]
+        crate::directwrite::cost::note(|counts| counts.palettes += 1);
         let mut result = Self::default();
         let font = face.font_ref();
         result.has_images = font.svg().is_ok() || font.sbix().is_ok() || font.cbdt().is_ok();

@@ -2,6 +2,8 @@
 //! application callbacks. Neither discovery nor measurement touches the browser.
 mod collection;
 mod container;
+#[cfg(test)]
+mod cost;
 pub(crate) use container::MAX_FILE_BYTES;
 mod set;
 pub use set::{FontAxisRange, FontProperty, FontSet, FontSetBuilder, FontSource};

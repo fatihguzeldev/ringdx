@@ -270,10 +270,16 @@ impl FontFallback {
     ) -> Option<(FontFace, f32, &FontCollection)> {
         let code = scalars(cluster).next()? as u32;
         let starts = &self.0.by_start;
-        let count = starts.partition_point(|&(start, _)| start <= code);
+        let count = starts.partition_point(|&(start, _)| {
+            #[cfg(test)]
+            super::cost::note(|counts| counts.comparisons += 1);
+            start <= code
+        });
         let (_, end) = *starts[..count].last()?;
         let begin = if count > 1 { starts[count - 2].1 } else { 0 };
         for &id in &self.0.candidates[begin..end] {
+            #[cfg(test)]
+            crate::directwrite::cost::note(|counts| counts.candidates += 1);
             let mapping = &self.0.mappings[id];
             let record = &mapping.record;
             if record

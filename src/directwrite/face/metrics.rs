@@ -18,6 +18,8 @@ pub struct ExtendedMetrics {
 
 impl ExtendedMetrics {
     fn read(face: &FontFace) -> Self {
+        #[cfg(test)]
+        crate::directwrite::cost::note(|counts| counts.metrics += 1);
         let font = face.font_ref();
         let deltas = font
             .mvar()

@@ -127,6 +127,8 @@ impl FontFile {
         if let Some(face) = self.0.faces.borrow().get(&index).and_then(Weak::upgrade) {
             return Ok(FontFace(face));
         }
+        #[cfg(test)]
+        crate::directwrite::cost::note(|counts| counts.faces += 1);
         let font = FontRef::from_index(self.bytes(), index).map_err(|_| Error::FILE_FORMAT)?;
         for table in font.table_directory().table_records() {
             self.fragment(table.offset().into(), table.length().into())

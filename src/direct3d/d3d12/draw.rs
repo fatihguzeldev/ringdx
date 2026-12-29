@@ -230,6 +230,7 @@ pub(super) enum Binding {
 pub(super) enum IndirectDraw<'a> {
     Packet(&'a BufferMemory, u32),
     Stream(CountedIndirect<'a>),
+    Addressed(CountedIndirect<'a>),
 }
 
 pub(super) struct Draw {
@@ -370,6 +371,7 @@ pub(super) struct Graphics<'a> {
     blend: Option<[f32; 4]>,
     stencil: u8,
     streams: [Option<&'a streams::Target>; 4],
+    pub(super) indirect_inputs: &'a [super::IndirectInput],
     vertex: [Option<&'a (input::View, u32)>; 32],
     index: Option<&'a (input::View, IndexWidth)>,
 }
@@ -699,6 +701,9 @@ impl<'a> Graphics<'a> {
         match indirect {
             Some(IndirectDraw::Packet(buffer, offset)) => {
                 renderer.draw_modern_indirect(&packet, buffer, offset, &queries.binary)?
+            }
+            Some(IndirectDraw::Addressed(span)) => {
+                renderer.draw_modern_addressed(&packet, span, &queries.binary)?
             }
             Some(IndirectDraw::Stream(span)) => {
                 renderer.draw_modern_counted(&packet, span, &queries.binary)?

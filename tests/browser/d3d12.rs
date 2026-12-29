@@ -10,6 +10,7 @@ use wasm_bindgen::JsValue;
 
 include!("nonuniform.rs");
 include!("d3d12_handles.rs");
+include!("d3d12_inputs.rs");
 include!("d3d12_feedback.rs");
 include!("d3d12_pixel.rs");
 include!("d3d12_mesh.rs");
@@ -40,6 +41,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
+    verify_indirect_inputs(renderer, &device).await?;
     nonuniform(renderer, &device)
         .await
         .map_err(stage("nonuniform"))?;

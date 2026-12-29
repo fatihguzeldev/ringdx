@@ -483,7 +483,12 @@ pub(super) fn passthrough_geometry<'a>(
     .then_some(geometry)
 }
 
-pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
+pub(super) fn shader_source(
+    draw: &Draw<'_>,
+    shader: &Shader,
+    mode: Mode,
+    addressed: bool,
+) -> String {
     use crate::graphics::modern::{Adjacency, InputTopology};
     let mut source = if draw
         .pipeline
@@ -493,7 +498,7 @@ pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Str
     {
         mesh_inputs(shader)
     } else {
-        fetch_source(draw, shader, mode)
+        fetch_source(draw, shader, mode, addressed)
     };
     let [width, step, flags] =
         match passthrough_geometry(draw).map(|geometry| geometry.pipeline.topology) {
@@ -538,8 +543,13 @@ fn software_inline_vertex(raw: u32, instance: u32) -> array<vec4u, 32> {{
     source
 }
 
-pub(super) fn fetch_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
-    input_source(draw, shader, mode, [5, 0], "captured_arguments")
+pub(super) fn fetch_source(
+    draw: &Draw<'_>,
+    shader: &Shader,
+    mode: Mode,
+    addressed: bool,
+) -> String {
+    input_source(draw, shader, mode, [5, 0], "captured_arguments", addressed)
 }
 
 pub(in crate::webgpu) fn capture_fetch_source(
@@ -552,7 +562,14 @@ pub(in crate::webgpu) fn capture_fetch_source(
         indexed: draw.indices.is_some(),
         arena,
     };
-    let mut result = input_source(draw, shader, mode, bindings, "dx_capture_result.arguments");
+    let mut result = input_source(
+        draw,
+        shader,
+        mode,
+        bindings,
+        "dx_capture_result.arguments",
+        false,
+    );
     result.push_str("fn dx_capture_index(row: u32) -> u32 { return inline_index(row); }\n");
     result
 }
@@ -588,6 +605,7 @@ fn input_source(
     mode: Mode,
     [metadata, data]: [u32; 2],
     packet: &str,
+    addressed: bool,
 ) -> String {
     let mut source = String::from(concat!(
         include_str!("../../../graphics/ia_vertex.wgsl"),
@@ -629,9 +647,14 @@ fn input_source(
         emit_arena_words(&mut source, mode, data);
         source.push_str(include_str!("inline_arena.wgsl"));
     }
+    let record_index = if addressed {
+        "if draw_records[32u] != 0u { return record_index(inline_argument(2u) + row); }"
+    } else {
+        ""
+    };
     if arena && indexed {
         source.push_str(include_str!("inline_arena_index.wgsl"));
-        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(inline_argument(2u) + row); }\n");
+        writeln!(source,"fn inline_index(row: u32) -> u32 {{ {record_index} return inline_arena_index(inline_argument(2u) + row); }}").unwrap();
     } else if indexed {
         writeln!(
             source,
@@ -639,7 +662,7 @@ fn input_source(
         )
         .unwrap();
         source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
-        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(inline_argument(2u) + row, inline_metadata[{}u]); }}\n", layouts.len()).unwrap();
+        writeln!(source, "fn inline_index(row: u32) -> u32 {{ {record_index} return dx_ia_index(inline_argument(2u) + row, inline_metadata[{}u]); }}\n", layouts.len()).unwrap();
     } else {
         source.push_str("fn inline_index(row: u32) -> u32 { return row; }\n");
     }
@@ -649,7 +672,12 @@ fn input_source(
         } else {
             (layouts.len(), "y")
         };
-        writeln!(source, "fn inline_is_cut(raw: u32) -> bool {{ return raw == select(65535u, 0xffffffffu, inline_metadata[{slot}u].{lane} == 4u); }}").unwrap();
+        let dynamic_cut = if addressed {
+            "if draw_records[32u] != 0u { return raw == select(65535u, 0xffffffffu, record_view(32u).w == 4u); }"
+        } else {
+            ""
+        };
+        writeln!(source, "fn inline_is_cut(raw: u32) -> bool {{ {dynamic_cut} return raw == select(65535u, 0xffffffffu, inline_metadata[{slot}u].{lane} == 4u); }}").unwrap();
     } else {
         source.push_str("fn inline_is_cut(raw: u32) -> bool { return false; }\n");
     }
@@ -723,6 +751,9 @@ fn inline_attribute_{index}(row: u32, field: u32, size: u32, format: u32, compon
                 } else {
                     format!("inline_attribute_{index}({row}")
                 };
+                if addressed {
+                    writeln!(source,"if draw_records[{0}u] != 0u {{ values[{slot}] = record_attribute({0}u, {row}, {1}u, {2}u, {format}u, {3}u, {default_w}u); }} else {{", layout.slot, attribute.offset, attribute.format.bytes(), attribute.format.components()).unwrap();
+                }
                 writeln!(
                     source,
                     "values[{slot}] = {fetch}, {}u, {}u, {format}u, {}u, {default_w}u);",
@@ -731,6 +762,9 @@ fn inline_attribute_{index}(row: u32, field: u32, size: u32, format: u32, compon
                     attribute.format.components()
                 )
                 .unwrap();
+                if addressed {
+                    source.push_str("}\n");
+                }
             }
             SystemValue::VertexId | SystemValue::InstanceId => {
                 let value = if input.system_value == SystemValue::VertexId {

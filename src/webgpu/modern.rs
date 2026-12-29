@@ -987,6 +987,7 @@ impl Renderer {
         draw: &Draw<'_>,
         span: crate::graphics::CountedIndirect<'_>,
         scopes: &[BufferMemory],
+        addressed: bool,
     ) -> Result<()> {
         let width = if draw.indices.is_some() { 20 } else { 16 };
         if span.width != width
@@ -1028,7 +1029,15 @@ impl Renderer {
                     .chain(&view.counter)
                     .any(|v| backing(v) == id)
             });
-        let (source, offset) = if isolate && span.source.tiled_resource().is_none() {
+        let (source, offset) = if addressed {
+            if isolate || span.source.tiled_resource().is_some() {
+                return Err(RenderError::InvalidCall);
+            }
+            (
+                self.realize_buffer_memory(span.source)?,
+                u64::from(span.offset),
+            )
+        } else if isolate && span.source.tiled_resource().is_none() {
             // The bounds check above proves the window fits a u32-sized allocation.
             let scratch = BufferMemory::zeroed(window as u32);
             self.copy_buffer_memory(span.source, span.offset, &scratch, 0, window as u32, None)?;
@@ -1039,6 +1048,7 @@ impl Renderer {
         let (count, count_offset) =
             self.indirect_binding(span.count, u64::from(span.count_offset), 4)?;
         let kind = InlinePacketKind::Counted {
+            addressed,
             count,
             count_offset: count_offset as u32,
             records: span.records,

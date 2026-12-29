@@ -14,7 +14,7 @@ fn software_pixel(at: vec2u) -> u32 {
     let words = primitive_page.arguments[4];
     var passed = 0u;
     for (var record = 0u; record < count; record++) {
-        let base = first + record * stride;
+        let base = stream_draw(first + record * stride);
         for (var slot = 0u; slot < words; slot++) {
             stream_arguments[slot] = draw_records[base + slot];
         }

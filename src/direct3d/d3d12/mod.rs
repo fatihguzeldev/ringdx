@@ -33,7 +33,7 @@ pub(crate) use draw::{
 pub use draw::{BufferRenderTarget, GraphicsPipeline, GraphicsTable, ShaderSet};
 pub use features::Qualification;
 pub use fence::Fence;
-pub use indirect::{CommandSignature, IndirectOperation};
+pub use indirect::{CommandSignature, IndirectInput, IndirectOperation};
 pub use queries::{QueryHeap, QueryHeapType, QueryType};
 pub use queue::CommandQueue;
 pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};

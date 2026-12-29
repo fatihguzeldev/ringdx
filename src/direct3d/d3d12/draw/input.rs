@@ -103,6 +103,21 @@ impl CommandList {
 }
 
 impl<'a> Graphics<'a> {
+    pub(in crate::direct3d::d3d12) fn reset_indirect_inputs(&mut self) {
+        for input in std::mem::take(&mut self.indirect_inputs) {
+            match *input {
+                super::super::IndirectInput::Index => self.index = None,
+                super::super::IndirectInput::Vertex(slot) => self.vertex[slot as usize] = None,
+            }
+        }
+    }
+
+    fn addressed(&self, slot: usize) -> bool {
+        self.indirect_inputs
+            .iter()
+            .any(|input| input.slot() == slot)
+    }
+
     pub(super) fn validate_inputs(
         &self,
         pipeline: &GraphicsPipeline,
@@ -110,6 +125,9 @@ impl<'a> Graphics<'a> {
         indexed: bool,
     ) -> Result<()> {
         for input in pipeline.inputs() {
+            if self.addressed(input.slot as usize) {
+                continue;
+            }
             let (view, _) = self.vertex[input.slot as usize].ok_or(Error::INVALID_ARGUMENT)?;
             states.access_buffer_range(
                 &view.buffer,
@@ -117,7 +135,7 @@ impl<'a> Graphics<'a> {
                 view.start..view.start + view.size,
             )?;
         }
-        if indexed {
+        if indexed && !self.addressed(32) {
             let (view, format) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
             let raster = pipeline
                 .strip
@@ -146,13 +164,17 @@ impl<'a> Graphics<'a> {
         let mut streams = [const { None }; 32];
         for input in pipeline.inputs() {
             let slot = input.slot as usize;
-            let (view, stride) = self.vertex[slot].ok_or(Error::INVALID_ARGUMENT)?;
-            let (data, byte_offset) = view.resolve(gpu)?;
+            let ((data, byte_offset), stride) = if self.addressed(slot) {
+                ((BufferData::Device(BufferMemory::zeroed(4)), 0), 0)
+            } else {
+                let (view, stride) = self.vertex[slot].ok_or(Error::INVALID_ARGUMENT)?;
+                (view.resolve(gpu)?, *stride)
+            };
             streams[slot] = Some(VertexStream {
                 slot: input.slot,
                 data,
                 byte_offset,
-                stride: *stride,
+                stride,
                 per_instance: input.per_instance,
             });
         }
@@ -160,6 +182,13 @@ impl<'a> Graphics<'a> {
     }
 
     pub(super) fn index_stream(&self, gpu: &mut impl Renderer) -> Result<IndexBuffer> {
+        if self.addressed(32) {
+            return Ok(IndexBuffer {
+                data: BufferData::Device(BufferMemory::zeroed(4)),
+                byte_offset: 0,
+                format: IndexWidth::U32,
+            });
+        }
         let (view, format) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
         let (data, byte_offset) = view.resolve(gpu)?;
         Ok(IndexBuffer {

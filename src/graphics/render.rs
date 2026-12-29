@@ -1158,6 +1158,18 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    /// Maximum address table, input bytes and record stream in a single binding.
+    fn addressed_indirect_limit(&self) -> u64 {
+        0
+    }
+    fn draw_modern_addressed(
+        &mut self,
+        _draw: &super::modern::Draw<'_>,
+        _span: CountedIndirect<'_>,
+        _scopes: &[super::modern::BufferMemory],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn draw_modern_indirect_with_readback(
         &mut self,
         draw: &super::modern::Draw<'_>,

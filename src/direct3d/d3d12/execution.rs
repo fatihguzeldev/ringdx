@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
+    live_inputs: Vec<super::Buffer>,
     tables: Vec<ComputeBindings>,
     graphics_tables: Vec<TableSnapshot>,
     kind: QueueType,
@@ -53,7 +54,14 @@ impl Group {
         let mut tables = Vec::new();
         let mut graphics_tables = Vec::new();
         let mut shared = Default::default();
+        let mut live_inputs = None;
         let mut capture = |command: &Command| -> Result<()> {
+            if let Command::Indirect(cmd) = command
+                && !cmd.inputs.is_empty()
+                && cmd.max != 0
+            {
+                live_inputs.get_or_insert_with(|| device.owner().addresses().live_inputs());
+            }
             if let Command::Graphics(Binding::Table(table)) = command {
                 graphics_tables
                     .try_reserve(1)
@@ -81,6 +89,7 @@ impl Group {
         }
         Ok(Self {
             streams,
+            live_inputs: live_inputs.unwrap_or_default(),
             tables,
             graphics_tables,
             kind,
@@ -105,14 +114,35 @@ impl Group {
     )> {
         let mut states = GroupStates::new(self.kind);
         let mut pending = super::queries::Pending::default();
+        let mut tables = Vec::<super::indirect::AddressTable>::new();
         self.visit(|command, bindings| {
+            if let Command::Indirect(cmd) = command
+                && !cmd.inputs.is_empty()
+            {
+                tables.push(cmd.prepare_inputs(
+                    &self.live_inputs,
+                    &mut states,
+                    renderer.addressed_indirect_limit(),
+                )?);
+            }
             command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
         })?;
         let leases = states.tile_leases()?;
         states.uploads.capture()?;
-        if let Err(error) =
-            self.visit(|command, bindings| command.encode(renderer, bindings, &mut deliver))
-        {
+        let mut inputs = tables.into_iter();
+        if let Err(error) = self.visit(|command, bindings| {
+            if let Command::Indirect(cmd) = command
+                && !cmd.inputs.is_empty()
+            {
+                return cmd.draw_inputs(
+                    renderer,
+                    &bindings.graphics,
+                    &bindings.queries,
+                    inputs.next().unwrap(),
+                );
+            }
+            command.encode(renderer, bindings, &mut deliver)
+        }) {
             // The renderer can have already submitted a prefix. Never replay or expose that
             // prefix under the previous group's state.
             let reason = if error == Error::DEVICE_REMOVED {
@@ -195,6 +225,14 @@ impl<'a> Bindings<'a> {
             // snapshots the actual predicate during encoding.
             if let Command::Query(super::queries::Operation::Predication(value)) = command {
                 self.predicated = value.is_some();
+            }
+            if let Command::Indirect(cmd) = command
+                && !cmd.inputs.is_empty()
+            {
+                self.graphics.indirect_inputs = &cmd.inputs;
+                operation(command, self)?;
+                self.graphics.reset_indirect_inputs();
+                return Ok(());
             }
             operation(command, self)
         }

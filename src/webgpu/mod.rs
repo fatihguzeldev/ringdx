@@ -1257,7 +1257,22 @@ impl Render for Renderer {
         span: crate::graphics::CountedIndirect<'_>,
         scopes: &[crate::graphics::modern::BufferMemory],
     ) -> Result<()> {
-        self.render_counted_indirect(draw, span, scopes)
+        self.render_counted_indirect(draw, span, scopes, false)
+    }
+
+    fn addressed_indirect_limit(&self) -> u64 {
+        self.limits
+            .max_storage_buffer_binding_size
+            .min(self.limits.max_buffer_size)
+    }
+
+    fn draw_modern_addressed(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        span: crate::graphics::CountedIndirect<'_>,
+        scopes: &[crate::graphics::modern::BufferMemory],
+    ) -> Result<()> {
+        self.render_counted_indirect(draw, span, scopes, true)
     }
 
     async fn draw_modern_indirect_with_readback(

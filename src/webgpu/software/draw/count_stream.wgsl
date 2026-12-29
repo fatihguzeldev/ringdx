@@ -4,7 +4,7 @@
 var<private> stream_arguments: array<u32, 5>;
 
 fn load_record(record: u32) {
-    let base = primitive_page.arguments[3] + record * primitive_page.arguments[2];
+    let base = stream_draw(primitive_page.arguments[3] + record * primitive_page.arguments[2]);
     for (var slot = 0u; slot < primitive_page.arguments[4]; slot++) {
         stream_arguments[slot] = draw_records[base + slot];
     }

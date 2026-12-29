@@ -193,11 +193,18 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
             ),
         ),
     ] {
-        for counted in [false, true].into_iter().take(if inline { 2 } else { 1 }) {
-            let entry = if counted {
-                include_str!("../src/webgpu/software/draw/count_stream.wgsl")
-            } else {
-                include_str!("../src/webgpu/software/draw/single_record.wgsl")
+        for mode in 0..if inline { 3 } else { 1 } {
+            let counted = mode != 0;
+            let entry = match mode {
+                1 => concat!(
+                    "fn stream_draw(base: u32) -> u32 { return base; }\n",
+                    include_str!("../src/webgpu/software/draw/count_stream.wgsl")
+                ),
+                2 => concat!(
+                    include_str!("../src/webgpu/software/draw/addressed.wgsl"),
+                    include_str!("../src/webgpu/software/draw/count_stream.wgsl")
+                ),
+                _ => include_str!("../src/webgpu/software/draw/single_record.wgsl"),
             };
             for (count, programmed) in [(0, false), (8, false), (0, true), (8, true)] {
                 let variant = format!("{source}\n{provider}\n{entry}").replace(

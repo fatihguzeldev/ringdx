@@ -131,6 +131,18 @@ impl BufferHeap {
 #[derive(Default)]
 pub(super) struct AddressSpace(RefCell<BTreeMap<(u64, usize), Weak<View>>>);
 
+impl AddressSpace {
+    pub(super) fn live_inputs(&self) -> Vec<Buffer> {
+        self.0
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .map(Buffer)
+            .filter(|b| b.heap_type() != HeapType::Readback)
+            .collect()
+    }
+}
+
 struct View {
     heap: BufferHeap,
     offset: u32,

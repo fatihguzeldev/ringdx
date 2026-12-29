@@ -7629,3 +7629,21 @@ pub fn compute_sparse_volume_alias(null_x: u32, z: u32) -> Vec<u8> {
     ];
     shader(0x0005_0050, &[], &[], &code)
 }
+
+#[allow(dead_code)]
+pub fn compute_write_arguments(words: &[u32]) -> Vec<u8> {
+    let mut code = vec![0x0300_009d, 0x0011_e000, 0, 0x0400_009b, 1, 1, 1];
+    for (i, &word) in words.iter().enumerate() {
+        code.extend([
+            0x0700_00a6,
+            0x0011_e012,
+            0,
+            0x0000_4001,
+            i as u32 * 4,
+            0x0000_4001,
+            word,
+        ]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
+}

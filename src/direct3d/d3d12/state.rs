@@ -441,6 +441,39 @@ impl<'a> GroupStates<'a> {
             .or_insert_with(|| (resource, resource.usage.get(), Default::default()))
     }
 
+    // An opaque GPU address may select any accessible view. Looking it up
+    // must not promote an unrelated resource or activate a placed alias.
+    pub(super) fn indirect_inputs(&mut self, buffer: &'a Buffer) -> Result<u32> {
+        let tracking = buffer.tracking();
+        let usage = self
+            .touched
+            .get(&Rc::as_ptr(&tracking.usage))
+            .map_or_else(|| tracking.usage.get(), |entry| entry.1);
+        if usage.target.is_some()
+            || usage.ownership.exclusive()
+            || tracking.check_resident().is_err()
+            || tracking
+                .placement
+                .as_ref()
+                .is_some_and(|p| !p.can_acquire())
+        {
+            return Ok(0);
+        }
+        let inputs = ResourceState::VERTEX_AND_CONSTANT_BUFFER | ResourceState::INDEX_BUFFER;
+        let rights =
+            if usage.state == ResourceState::COMMON || usage.promoted && usage.state.read_only() {
+                inputs.0
+            } else {
+                usage.state.0 & inputs.0
+            };
+        if rights != 0 {
+            let start = buffer.offset(0, buffer.size())?;
+            self.uploads
+                .use_range(buffer, start..start + buffer.size())?;
+        }
+        Ok(rights)
+    }
+
     pub(super) fn access_buffer(
         &mut self,
         buffer: &'a Buffer,

@@ -70,6 +70,7 @@ pub(in crate::webgpu) enum InlinePacketKind {
     Arguments,
     ControlPage,
     Counted {
+        addressed: bool,
         count: wgpu::Buffer,
         count_offset: u32,
         records: u32,
@@ -163,6 +164,7 @@ struct ProgramKey {
     ordered_stream: Option<ordered_stream::Layout>,
     inline_vertex: Option<inline::Mode>,
     counted: bool,
+    addressed: bool,
     shared_depth: bool,
     shared_tessellation: bool,
 }
@@ -834,7 +836,7 @@ fn software_select_layer(row: u32) {}"
                         key.packed_constants,
                     ),
                 );
-                let mut source = inline::fetch_source(draw, vertex, mode);
+                let mut source = inline::fetch_source(draw, vertex, mode, key.addressed);
                 source.push_str(&producer);
                 resident_source = Some(source);
                 fragment
@@ -872,7 +874,7 @@ fn software_select_layer(row: u32) {}"
                     )
                     .map_err(|_| RenderError::Unsupported)?
                     .ok_or(RenderError::Unsupported)?;
-                let mut source = inline::fetch_source(draw, vertex, mode);
+                let mut source = inline::fetch_source(draw, vertex, mode, key.addressed);
                 source.push_str(&producer);
                 resident_source = Some(source);
                 fragment
@@ -1117,6 +1119,13 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             key.dual_source,
         )
         .unwrap();
+        if key.counted {
+            fragment.push_str(if key.addressed {
+                include_str!("draw/addressed.wgsl")
+            } else {
+                "fn stream_draw(base: u32) -> u32 { return base; }\n"
+            });
+        }
         fragment.push_str(if key.counted && resident_source.is_some() {
             include_str!("draw/resident_count_stream.wgsl")
         } else if key.counted {
@@ -1268,7 +1277,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         let input_source = if let Some(producer) = resident_source {
             std::borrow::Cow::Owned(producer)
         } else if let Some((vertex, mode)) = inline_vertex.zip(key.inline_vertex) {
-            let source = inline::shader_source(draw, vertex, mode);
+            let source = inline::shader_source(draw, vertex, mode, key.addressed);
             std::borrow::Cow::Owned(if key.ordered_vertices {
                 source
                     .replace(
@@ -2772,6 +2781,15 @@ impl Renderer {
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
             counted: counted.is_some(),
+            addressed: counted.is_some_and(|args| {
+                matches!(
+                    args.kind,
+                    InlinePacketKind::Counted {
+                        addressed: true,
+                        ..
+                    }
+                )
+            }),
             shared_depth,
             shared_tessellation: shared.patches != 0,
         };
@@ -3029,6 +3047,7 @@ impl Renderer {
                     .0
                 }
                 InlinePacketKind::Counted {
+                    addressed: _,
                     count,
                     count_offset,
                     records,

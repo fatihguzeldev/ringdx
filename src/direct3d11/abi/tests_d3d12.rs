@@ -1066,3 +1066,45 @@ fn device9_queue_accepts_an_opaque_creator_and_preserves_parent_identity() {
         assert_eq!(memory::pointer(&host, out).unwrap(), d);
     }
 }
+
+#[test]
+fn guest_command_signatures_decode_unpadded_arguments_on_both_abis() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        let iid = h.store(96, &Interface::CommandSignature12.iid());
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        let p = memory::pointer_bytes(&h);
+        let args = h.base + 192;
+        for (stride, first, last, slot, valid) in [
+            (16u32, 0u32, None, 0u32, true),
+            (32, 0, None, 0, true),
+            (32, 3, Some(0u32), 31, true),
+            (28, 3, Some(0), 0, false),
+            (32, 3, Some(0), 32, false),
+            (36, 4, Some(1), 0, true),
+            (32, 4, Some(0), 0, false),
+            (32, 0, Some(0), 0, false),
+            (32, 3, Some(2), 0, false),
+            (16, 3, None, 0, false),
+        ] {
+            let desc = h.store(128, &stride.to_le_bytes());
+            h.store(132, &(1 + u32::from(last.is_some())).to_le_bytes());
+            h.store(136, &args.to_le_bytes()[..p]);
+            h.store(192, &first.to_le_bytes());
+            h.store(196, &slot.to_le_bytes());
+            h.store(208, &last.unwrap_or(0).to_le_bytes());
+            h.store(64, &[0; 8]);
+            let result =
+                ready(process.invoke(&mut h, &mut Backend, device, 41, &[desc, 0, iid, out]));
+            if valid {
+                result.unwrap();
+            } else {
+                assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+            }
+            assert_eq!(memory::pointer(&h, out).unwrap() != 0, valid);
+        }
+    }
+}

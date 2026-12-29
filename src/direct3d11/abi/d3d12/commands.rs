@@ -137,23 +137,37 @@ impl Process {
                 (Object::QueryHeap(Child::new(d, heap)), 1)
             }
             41 => {
-                if a[1] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
                 let width = memory::pointer_bytes(h);
                 let desc = memory::read_vec(h, a[0], if width == 8 { 24 } else { 16 })?;
-                if memory::at_u32(&desc, 4) != 1 {
-                    return Err(Error::UNSUPPORTED);
+                let count = memory::at_u32(&desc, 4);
+                if !(1..=34).contains(&count) {
+                    return Err(Error::INVALID_ARGUMENT);
                 }
-                let arg = memory::read::<16>(h, memory::at_pointer(h, &desc, 8))?;
-                let op = match memory::at_u32(&arg, 0) {
+                let raw =
+                    memory::read_vec(h, memory::at_pointer(h, &desc, 8), count as usize * 16)?;
+                let mut args = raw.chunks_exact(16);
+                let op = match memory::at_u32(args.next_back().unwrap(), 0) {
                     0 => IndirectOperation::Draw,
                     1 => IndirectOperation::DrawIndexed,
                     2 => IndirectOperation::Dispatch,
+                    9 => return Err(Error::UNSUPPORTED),
                     10 => IndirectOperation::DispatchMesh,
-                    _ => return Err(Error::UNSUPPORTED),
+                    _ => return Err(Error::INVALID_ARGUMENT),
                 };
-                let signature = d.create_command_signature(
+                let mut inputs = Vec::with_capacity(args.len());
+                for arg in args {
+                    inputs.push(match memory::at_u32(arg, 0) {
+                        3 => api::IndirectInput::Vertex(memory::at_u32(arg, 4)),
+                        4 => api::IndirectInput::Index,
+                        5..=8 if a[1] != 0 => return Err(Error::UNSUPPORTED),
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    });
+                }
+                if a[1] != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let signature = d.create_input_signature(
+                    &inputs,
                     op,
                     memory::at_u32(&desc, 0),
                     memory::at_u32(&desc, 8 + width),

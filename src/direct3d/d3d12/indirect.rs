@@ -31,10 +31,30 @@ impl IndirectOperation {
     }
 }
 
+mod inputs;
+pub(super) use inputs::AddressTable;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndirectInput {
+    Vertex(u32),
+    Index,
+}
+
+impl IndirectInput {
+    pub(super) fn slot(self) -> usize {
+        match self {
+            Self::Vertex(i) => i as usize,
+            Self::Index => 32,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CommandSignature {
     device: super::device::Owner,
     operation: IndirectOperation,
+    inputs: Rc<[IndirectInput]>,
     stride: u32,
 }
 
@@ -51,11 +71,43 @@ impl Device {
         stride: u32,
         node_mask: u32,
     ) -> Result<CommandSignature> {
+        self.create_input_signature(&[], operation, stride, node_mask)
+    }
+
+    /// View descriptors are tightly packed, independently of the guest pointer width.
+    pub fn create_input_signature(
+        &self,
+        inputs: &[IndirectInput],
+        operation: IndirectOperation,
+        stride: u32,
+        node_mask: u32,
+    ) -> Result<CommandSignature> {
         self.check_live()?;
-        if stride < operation.width() || !stride.is_multiple_of(4) || node_mask > 1 {
+        if inputs.len() > 33
+            || stride < operation.width() + 16 * inputs.len() as u32
+            || !stride.is_multiple_of(4)
+            || node_mask > 1
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let mut seen = [false; 33];
+        for &input in inputs {
+            let valid = match input {
+                IndirectInput::Vertex(i) => {
+                    i < 32
+                        && matches!(
+                            operation,
+                            IndirectOperation::Draw | IndirectOperation::DrawIndexed
+                        )
+                }
+                IndirectInput::Index => operation == IndirectOperation::DrawIndexed,
+            };
+            if !valid || std::mem::replace(&mut seen[input.slot()], true) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        }
         Ok(CommandSignature {
+            inputs: inputs.into(),
             device: self.owner(),
             operation,
             stride,
@@ -65,6 +117,7 @@ impl Device {
 
 pub(super) struct Indirect {
     pub operation: IndirectOperation,
+    pub(super) inputs: Rc<[IndirectInput]>,
     stride: u32,
     pub(super) max: u32,
     args: Buffer,
@@ -93,7 +146,8 @@ impl CommandList {
         self.record((|| {
             if !signature.device.same_device(self.device())
                 || !signature.operation.supports(self.kind())
-                || self.kind() == QueueType::Bundle && count.is_some()
+                || self.kind() == QueueType::Bundle
+                    && (count.is_some() || !signature.inputs.is_empty())
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -120,6 +174,7 @@ impl CommandList {
             }
             Ok(Command::Indirect(Indirect {
                 operation: signature.operation,
+                inputs: signature.inputs.clone(),
                 stride: signature.stride,
                 max,
                 args: args.clone(),

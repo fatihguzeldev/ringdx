@@ -78,6 +78,22 @@ impl Renderer for Gpu {
         Ok(())
     }
 
+    fn addressed_indirect_limit(&self) -> u64 {
+        1 << 24
+    }
+
+    fn draw_modern_addressed(
+        &mut self,
+        draw: &modern::Draw<'_>,
+        span: crate::graphics::CountedIndirect<'_>,
+        scopes: &[BufferMemory],
+    ) -> std::result::Result<(), RenderError> {
+        let bytes = span.source.cpu_contents().unwrap();
+        assert_eq!(&bytes[..4], &1u32.to_le_bytes());
+        assert_eq!(&bytes[33 * 4..34 * 4], &4u32.to_le_bytes());
+        self.draw_modern_counted(draw, span, scopes)
+    }
+
     fn draw_modern_counted(
         &mut self,
         draw: &modern::Draw<'_>,
@@ -1289,4 +1305,61 @@ fn enhanced_texture_self_copies_check_both_axes_before_recording() {
         list.copy_texture_region(&image, origin, &image, region);
         assert_eq!(list.close().is_ok(), valid);
     }
+}
+
+#[test]
+fn indirect_views_capture_live_allocations_once_and_clear_only_written_state() {
+    use super::super::IndirectInput::Vertex;
+    let (mut gpu, device, allocator) = setup();
+    let target = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .unwrap();
+    vertices.write(0, &[0x11; 48]).unwrap();
+    let args = device
+        .create_buffer(HeapType::Default, 4 + 32 * 65537, S::INDIRECT_ARGUMENT)
+        .unwrap();
+    args.memory().mark_gpu_write();
+    let sig = device
+        .create_input_signature(&[Vertex(0)], IndirectOperation::Draw, 32, 0)
+        .unwrap();
+    assert!(
+        device
+            .create_input_signature(&[Vertex(0), Vertex(0)], IndirectOperation::Draw, 48, 0)
+            .is_err()
+    );
+    let bundle = device.create_command_allocator(QueueType::Bundle).unwrap();
+    let mut list = device.create_command_list(0, &bundle).unwrap();
+    list.execute_indirect(&sig, 1, &args, 4, None);
+    assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
+    for (slot, max, ok) in [(0, 0, false), (0, 1, false), (1, 0, true)] {
+        let sig = device
+            .create_input_signature(&[Vertex(slot)], IndirectOperation::Draw, 32, 0)
+            .unwrap();
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.set_graphics_pipeline(&graphics_pipeline(&device));
+        list.set_render_target(&target);
+        list.set_vertex_buffer(&vertices, 0, 16);
+        list.execute_indirect(&sig, max, &args, 4, Some((&args, 0)));
+        list.draw_instanced(0..3, 0..1);
+        list.close().unwrap();
+        let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+        assert_eq!(group.execute(&mut gpu).is_ok(), ok);
+        assert!(gpu.copies.is_empty());
+    }
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.set_render_target(&target);
+    list.execute_indirect(&sig, 65537, &args, 4, Some((&args, 0)));
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    let id = vertices.memory().id();
+    drop(vertices);
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.counted, [(false, 65537, 16, 32, 232)]);
+    assert_eq!(gpu.copies.len(), 3);
+    assert_eq!(gpu.copies[0].0, id);
+    assert!(args.memory().cpu_contents().is_none());
 }

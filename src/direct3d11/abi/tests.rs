@@ -135,6 +135,7 @@ impl Renderer for Backend {
 }
 
 struct Guest {
+    shader_cache: Option<Rc<dyn ShaderCache>>,
     width: PointerWidth,
     guest_thread: u64,
     base: u64,
@@ -179,6 +180,7 @@ impl Guest {
         Self {
             width,
             guest_thread: 0,
+            shader_cache: None,
             core_events: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
@@ -246,6 +248,9 @@ impl Host for Guest {
         }
     }
 
+    fn d3d12_shader_cache(&self) -> Option<&dyn ShaderCache> {
+        self.shader_cache.as_deref()
+    }
     fn dwrite_gdi(&mut self) -> Option<&mut dyn crate::directwrite::GdiHost> {
         self.gdi.is_some().then_some(self)
     }

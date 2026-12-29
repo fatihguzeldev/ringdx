@@ -253,13 +253,17 @@ impl Process {
                 let pixel = shader(2)?;
                 let ptr = stream.0[0].map_or(0, |data| memory::at_pointer(h, data, 0));
                 let root = self.pipeline_root12(h, &device, ptr, serialized, &ms)?;
-                let pipeline = api::root::Pipeline::link_mesh(
+                let pipeline = self.explicit.cache.link(
+                    h,
                     &device,
                     root,
-                    &amplification,
-                    &ms,
-                    &pixel,
-                    output,
+                    cache::Source::Mesh {
+                        amplification: &amplification,
+                        mesh: &ms,
+                        pixel: &pixel,
+                        output,
+                    },
+                    stream.0[19],
                 )?;
                 self.publish12(
                     h,

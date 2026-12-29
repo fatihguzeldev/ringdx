@@ -133,11 +133,12 @@ impl Part {
 }
 
 pub(super) fn combine(
+    cache: &mut cache::Cache,
     h: &impl Host,
     device: &api::Device,
     exports: Vec<&Export>,
     mut fields: Fields,
-) -> Result<Rc<Pipeline>> {
+) -> Result<cache::Linked> {
     if fields.keys().any(|&k| k >= 38) {
         return Err(INVALID);
     }
@@ -176,7 +177,7 @@ pub(super) fn combine(
         if !fields.is_empty() || stages.iter().flatten().count() != 1 {
             return Err(INVALID);
         }
-        return Ok(Pipeline::new(device, root, code(5))?);
+        return cache.link(h, device, root, cache::Source::Compute(code(5)), None);
     }
     if stages[1].is_some() == stages[13].is_some() || stages[13].is_none() && stages[14].is_some() {
         return Err(INVALID);
@@ -246,30 +247,38 @@ pub(super) fn combine(
         {
             return Err(INVALID);
         }
-        return Ok(Pipeline::link_mesh(
+        return cache.link(
+            h,
             device,
             root,
-            code(14),
-            code(13),
-            code(0),
-            output,
-        )?);
+            cache::Source::Mesh {
+                amplification: code(14),
+                mesh: code(13),
+                pixel: code(0),
+                output,
+            },
+            None,
+        );
     }
-    Ok(Pipeline::link_graphics(
+    cache.link(
+        h,
         device,
         root,
-        api::ShaderSet {
-            vertex: code(1),
-            pixel: code(0),
-            geometry: code(2),
-            hull: code(3),
-            domain: code(4),
-            outputs: &[],
-            strides: &[],
-            rasterized: Some(0),
+        cache::Source::Graphics {
+            shaders: api::ShaderSet {
+                vertex: code(1),
+                pixel: code(0),
+                geometry: code(2),
+                hull: code(3),
+                domain: code(4),
+                outputs: &[],
+                strides: &[],
+                rasterized: Some(0),
+            },
+            topology,
+            elements: inputs,
+            output,
         },
-        graphics::topology(topology)?,
-        inputs,
-        output,
-    )?)
+        None,
+    )
 }

@@ -172,7 +172,15 @@ pub trait D2dSvgStreams {
     fn write_svg(&mut self, stream: u64, xml: &[u8]) -> Result<()>;
 }
 
+pub use d3d12::{ShaderCache, ShaderCacheRecord};
+
 pub trait Host {
+    /// Optional origin storage. The runtime never opens guest files or native
+    /// driver cache sessions to implement these transactions.
+    fn d3d12_shader_cache(&self) -> Option<&dyn ShaderCache> {
+        None
+    }
+
     /// Resolve an explicit URL under the host's origin and header policy.
     /// Return the same source for aliases authorized to share cached data.
     fn dwrite_remote_font(

@@ -189,8 +189,10 @@ fn partial_graphics_collections_link_after_guest_memory_is_retired() {
 
 #[test]
 fn every_stage_requires_a_compatible_root_before_publication() {
+    let store = Rc::new(Origin::default());
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut h = Guest::new(width);
+        h.shader_cache = Some(store.clone());
         let mut p = Process::new(factory());
         let out = h.base + 64;
         p.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
@@ -265,13 +267,229 @@ fn every_stage_requires_a_compatible_root_before_publication() {
         assert_eq!(h.interfaces.len(), count);
         patch(&mut h, sub(1) + w, r2);
         ready(p.invoke(&mut h, &mut Backend, d, 62, &[descriptor, iid, out])).unwrap();
+        // Rebuild precisely the same mesh program through the PSO stream API.
+        let shader = include_bytes!("../../../tests/support/dxil/triangle.ms.dxil");
+        let pixel = include_bytes!("../../../tests/support/dxil/tint.ps.dxil");
+        let root = memory::pointer(&h, r1).unwrap();
+        let ms = data(&mut h, shader);
+        let ps = data(&mut h, pixel);
+        let mut stream = Vec::new();
+        for (tag, ptr, len) in [
+            (29u32, root, 68),
+            (25, ms, shader.len() as u64),
+            (2, ps, pixel.len() as u64),
+        ] {
+            stream.extend(tag.to_le_bytes());
+            stream.resize(stream.len().next_multiple_of(w as usize), 0xff);
+            for value in [ptr, len] {
+                stream.extend(&value.to_le_bytes()[..w as usize]);
+            }
+        }
+        stream.extend(
+            [15u32, 28, 0, 0, 0, 0, 0, 0, 0, 1]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        let src = data(&mut h, &stream);
+        let stream = ptrs(&mut h, &[stream.len() as u64, src]);
+        let pso_iid = data(&mut h, &Interface::PipelineState12.iid());
+        ready(p.invoke(&mut h, &mut Backend, d, 47, &[stream, pso_iid, out])).unwrap();
+        assert_eq!(store.writes.get(), 1);
+        let count = h.interfaces.len();
         for kind in [42, 43] {
             patch(&mut h, sub(0), kind);
             assert_eq!(
                 ready(p.invoke(&mut h, &mut Backend, d, 62, &[descriptor, iid, out])),
                 Err(Error::UNSUPPORTED)
             );
-            assert_eq!(h.interfaces.len(), count + 1);
+            assert_eq!(h.interfaces.len(), count);
         }
     }
+}
+
+use std::cell::Cell;
+
+#[derive(Default)]
+struct Origin {
+    backend: Cell<u8>,
+    reads: Cell<usize>,
+    writes: Cell<usize>,
+    abort: Cell<bool>,
+    records: RefCell<HashMap<u64, Vec<u8>>>,
+}
+
+impl ShaderCache for Origin {
+    fn backend(&self) -> [u8; 16] {
+        [self.backend.get(); 16]
+    }
+    fn read(&self, key: u64, size: usize) -> Result<Option<Vec<u8>>> {
+        self.reads.set(self.reads.get() + 1);
+        Ok(self
+            .records
+            .borrow()
+            .get(&key)
+            .filter(|b| b.len() == size)
+            .cloned())
+    }
+    fn commit(&self, records: &[ShaderCacheRecord]) -> Result<()> {
+        let mut next = self.records.borrow().clone();
+        for record in records {
+            next.insert(record.key(), record.bytes().to_vec());
+            if self.abort.get() {
+                return Err(Error::OUT_OF_MEMORY);
+            }
+        }
+        self.writes.set(self.writes.get() + 1);
+        self.records.replace(next);
+        Ok(())
+    }
+}
+
+fn compute(h: &mut Guest, p: &mut Process, version: u32, flags: u32) -> (u64, u64, u64, u64) {
+    h.memory.resize(4096, 0);
+    let out = h.base + 64;
+    p.bind_d3d12_device(h, &Backend, 0, out).unwrap();
+    let device = memory::pointer(h, out).unwrap();
+    let root_iid = data(h, &Interface::RootSignature12_1.iid());
+    let pso_iid = data(h, &Interface::PipelineState12_1.iid());
+    let mut root = vec![version, 1, 24, 0, 0, flags, 4, 0, 36, 0, 0];
+    if version == 2 {
+        root.push(2);
+    }
+    let blob = crate::shaders::dxbc::root_container(
+        &root
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let source = data(h, &blob);
+    ready(p.invoke(
+        h,
+        &mut Backend,
+        device,
+        16,
+        &[0, source, blob.len() as u64, root_iid, out],
+    ))
+    .unwrap();
+    let root = memory::pointer(h, out).unwrap();
+    let shader = crate::test_dxbc::compute_fill_shader();
+    let code = data(h, &shader);
+    let desc = ptrs(h, &[root, code, shader.len() as u64, 0, 0, 0, 0]);
+    (device, desc, pso_iid, out)
+}
+
+#[test]
+fn cached_blob_rechecks_source_and_backend_before_publication() {
+    let store = Rc::new(Origin::default());
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        h.shader_cache = Some(store.clone());
+        let mut p = Process::new(factory());
+        let w = memory::pointer_bytes(&h) as u64;
+        let (d, desc, iid, out) = compute(&mut h, &mut p, 1, 0);
+        macro_rules! build {
+            () => {
+                ready(p.invoke(&mut h, &mut Backend, d, 11, &[desc, iid, out]))
+            };
+        }
+        build!().unwrap();
+        let pso = memory::pointer(&h, out).unwrap();
+        ready(p.invoke(&mut h, &mut Backend, pso, 8, &[out])).unwrap();
+        let blob = memory::pointer(&h, out).unwrap();
+        let ptr = ready(p.invoke(&mut h, &mut Backend, blob, 3, &[])).unwrap();
+        let len = ready(p.invoke(&mut h, &mut Backend, blob, 4, &[])).unwrap();
+        patch(&mut h, desc + 4 * w, ptr);
+        patch(&mut h, desc + 5 * w, len);
+        build!().unwrap();
+        let count = h.interfaces.len();
+        for (offset, error) in [
+            (7, Error(0x887e0002)),
+            (8, Error(0x887e0001)),
+            (16, Error(0x887e0002)),
+            (len - 1, Error::INVALID_ARGUMENT),
+        ] {
+            let index = (ptr - h.base + offset) as usize;
+            h.memory[index] ^= 1;
+            assert_eq!(build!(), Err(error));
+            h.memory[index] ^= 1;
+        }
+        patch(&mut h, desc + w, 0);
+        assert_eq!(build!(), Err(POINTER));
+        assert_eq!(count, h.interfaces.len());
+        ready(p.invoke(&mut h, &mut Backend, blob, 2, &[])).unwrap();
+        assert!(!h.mapped);
+        assert_eq!(store.writes.get(), 1);
+    }
+}
+
+#[test]
+fn origin_transactions_reopen_validate_and_roll_back_interrupted_writes() {
+    let store = Rc::new(Origin::default());
+    let open = |width| {
+        let mut h = Guest::new(width);
+        h.shader_cache = Some(store.clone());
+        let p = Process::new(factory());
+        (h, p)
+    };
+    let build = |h: &mut Guest, p: &mut Process, version, flags| {
+        let (d, desc, iid, out) = compute(h, p, version, flags);
+        ready(p.invoke(h, &mut Backend, d, 11, &[desc, iid, out])).unwrap();
+        memory::pointer(h, out).unwrap()
+    };
+    let (mut h, mut p) = open(PointerWidth::Bits32);
+    p.begin_shader_cache_transaction(&h).unwrap();
+    assert_eq!(
+        p.begin_shader_cache_transaction(&h),
+        Err(Error::INVALID_CALL)
+    );
+    build(&mut h, &mut p, 1, 0);
+    build(&mut h, &mut p, 1, 1);
+    assert!(store.records.borrow().is_empty());
+    p.rollback_shader_cache_transaction().unwrap();
+    assert!(store.records.borrow().is_empty());
+    p.begin_shader_cache_transaction(&h).unwrap();
+    build(&mut h, &mut p, 1, 0);
+    build(&mut h, &mut p, 1, 1);
+    p.commit_shader_cache_transaction(&h).unwrap();
+    assert_eq!(store.records.borrow().len(), 2);
+    assert_eq!(store.writes.get(), 1);
+    p.retire(&mut h);
+    let (mut h, mut p) = open(PointerWidth::Bits64);
+    // Different pointer sizes, root object addresses and RTS0 revisions.
+    let reads = store.reads.get();
+    build(&mut h, &mut p, 2, 0);
+    build(&mut h, &mut p, 2, 1);
+    assert_eq!(store.reads.get(), reads + 2);
+    assert_eq!(store.writes.get(), 1);
+    let good = store.records.borrow().clone();
+    let mut records = store.records.borrow_mut();
+    let mut values = records.values_mut();
+    values.next().unwrap()[7] ^= 1;
+    values.next().unwrap().truncate(32);
+    drop(records);
+    let before = store.records.borrow().clone();
+    p.begin_shader_cache_transaction(&h).unwrap();
+    build(&mut h, &mut p, 2, 0);
+    build(&mut h, &mut p, 2, 1);
+    store.backend.set(1);
+    assert_eq!(
+        p.commit_shader_cache_transaction(&h),
+        Err(Error(0x887e0002))
+    );
+    store.backend.set(0);
+    store.abort.set(true);
+    assert_eq!(
+        p.commit_shader_cache_transaction(&h),
+        Err(Error::OUT_OF_MEMORY)
+    );
+    assert_eq!(*store.records.borrow(), before);
+    store.abort.set(false);
+    p.commit_shader_cache_transaction(&h).unwrap();
+    assert_eq!(*store.records.borrow(), good);
+    assert_eq!(store.writes.get(), 2);
+    store.backend.set(1);
+    build(&mut h, &mut p, 1, 0);
+    assert_eq!(store.records.borrow().len(), 3);
+    assert_eq!(store.writes.get(), 3);
 }

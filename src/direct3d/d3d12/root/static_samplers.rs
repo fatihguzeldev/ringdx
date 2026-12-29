@@ -18,7 +18,7 @@ pub(in crate::direct3d::d3d12) struct StaticSamplers(Rc<Entries>);
 #[derive(Debug)]
 pub(super) struct Sampler {
     pub(super) state: SamplerBinding,
-    key: Key,
+    pub(super) key: Key,
     owner: Weak<Entries>,
 }
 

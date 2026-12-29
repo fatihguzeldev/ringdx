@@ -115,6 +115,42 @@ impl<'a> Decoder<'a> {
 }
 
 impl Signature {
+    /// Pointer-free binding layout for cached PSOs. The decoded ranges are
+    /// already sorted, explicit, and have the defaults of their RTS0 version.
+    pub(crate) fn cache_layout(&self, out: &mut Vec<u8>) {
+        let mut words = |values: &[u32]| out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        words(&[
+            self.flags,
+            self.parameters.len() as u32,
+            self.regions.len() as u32,
+            self.samplers.len() as u32,
+        ]);
+        for p in &self.parameters {
+            words(&match p.kind {
+                Kind::Table(sampler) => [0, sampler as u32],
+                Kind::Constants(n) => [1, n],
+                Kind::Cbv => [2, 0],
+                Kind::Srv => [3, 0],
+                Kind::Uav => [4, 0],
+            });
+        }
+        for r in &self.regions {
+            words(&[
+                r.file as u32,
+                r.visibility,
+                r.index as u32,
+                r.space,
+                r.first,
+                r.count,
+                r.offset,
+                r.flags,
+            ]);
+        }
+        for sampler in &self.samplers {
+            words(&sampler.key);
+        }
+    }
+
     pub(crate) fn decode(part: &[u8]) -> Result<Self> {
         Self::decode_with(&super::StaticSamplers::default(), part)
     }

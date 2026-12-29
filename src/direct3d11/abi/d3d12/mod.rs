@@ -11,6 +11,8 @@ use crate::{
 use std::rc::Rc;
 
 mod agility;
+mod cache;
+pub use cache::{ShaderCache, ShaderCacheRecord};
 mod commands;
 mod descriptors;
 mod features;
@@ -29,6 +31,7 @@ pub(super) struct Bindings {
     pub(super) devices: api::Devices,
     handles: descriptors::Handles,
     agility: agility::Configuration,
+    cache: cache::Cache,
     maps: std::collections::HashMap<u64, resource::ActiveMap>,
 }
 
@@ -47,7 +50,7 @@ pub(super) enum Object {
     VideoList(Rc<Child<std::cell::RefCell<commands::Recording>>>),
     List(Rc<Child<std::cell::RefCell<commands::Recording>>>),
     Root(Rc<Child<Rc<api::root::Signature>>>),
-    Pipeline(Rc<Child<Rc<api::root::Pipeline>>>),
+    Pipeline(Rc<Child<cache::Linked>>),
     State(Rc<Child<program::Programs>>),
     Signature(Rc<Child<api::CommandSignature>>),
     Buffer(api::Buffer),
@@ -250,6 +253,15 @@ impl Process {
         if output == 0 {
             return Ok(1);
         }
+        memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        match &obj {
+            Object::Pipeline(pso) => self
+                .explicit
+                .cache
+                .stage(host, std::slice::from_ref(&pso.value))?,
+            Object::State(state) => self.explicit.cache.stage(host, &state.value.by_index)?,
+            _ => {}
+        }
         self.output(host, output, Public::D3d12(obj), interface)?;
         Ok(0)
     }
@@ -292,11 +304,14 @@ impl Process {
                 }
                 memory::bytes(host, args[0], data)
             }
+            Object::Pipeline(pso) if slot == 8 => {
+                self.cached_blob12(host, args[0], pso.value.blob())
+            }
             Object::Pipeline(pso) if slot == 9 => {
                 if args[1] == 0 {
                     return Err(super::POINTER);
                 }
-                let root = Child::new(pso.device.clone(), pso.value.root_signature());
+                let root = Child::new(pso.device.clone(), pso.value.root.clone());
                 self.publish12(host, args[0], args[1], Object::Root(root))
             }
             Object::Allocator(_)

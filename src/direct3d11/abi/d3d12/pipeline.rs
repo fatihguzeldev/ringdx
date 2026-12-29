@@ -49,7 +49,7 @@ impl Process {
         if !pipeline.device.same_object(d) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(pipeline.value.clone())
+        Ok(pipeline.value.pipeline())
     }
 
     pub(super) fn create_compute12(
@@ -85,12 +85,18 @@ impl Process {
         if memory::at_u32(desc, 3 * width) > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if field(5) != 0 || memory::at_u32(desc, 6 * width) != 0 {
+        if memory::at_u32(desc, 6 * width) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let code = bytecode(h, field(1), field(2))?;
         let root = self.pipeline_root12(h, &d, field(0), serialized, &code)?;
-        let pipeline = Pipeline::new(&d, root, &code)?;
+        let pipeline = self.explicit.cache.link(
+            h,
+            &d,
+            root,
+            cache::Source::Compute(&code),
+            Some(&desc[4 * width..6 * width]),
+        )?;
         self.publish12(h, a[1], a[2], Object::Pipeline(Child::new(d, pipeline)))
     }
 

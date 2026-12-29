@@ -50,7 +50,7 @@ pub(in crate::direct3d11::abi) struct Programs {
     collection: bool,
     exports: BTreeMap<String, Export>,
     pipelines: BTreeMap<String, usize>,
-    by_index: Vec<Rc<Pipeline>>,
+    pub(super) by_index: Vec<cache::Linked>,
 }
 
 impl Programs {
@@ -127,7 +127,7 @@ impl Process {
                         .value
                         .pipelines
                         .get(&key)
-                        .map(|&index| state.value.by_index[index].root_signature())
+                        .map(|&index| state.value.by_index[index].root.clone())
                 } else {
                     match state.value.exports.get(&key) {
                         Some(Export::Shader(stage)) => Some(stage.root.clone()),
@@ -168,6 +168,11 @@ impl Process {
             return Err(INVALID);
         }
         let index = usize::try_from(field(24)).map_err(|_| INVALID)?;
-        state.value.by_index.get(index).cloned().ok_or(INVALID)
+        state
+            .value
+            .by_index
+            .get(index)
+            .map(cache::Linked::pipeline)
+            .ok_or(INVALID)
     }
 }

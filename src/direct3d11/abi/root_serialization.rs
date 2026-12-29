@@ -42,6 +42,23 @@ impl RootData {
 }
 
 impl Process {
+    pub(super) fn cached_blob12(
+        &mut self,
+        h: &mut impl Host,
+        output: u64,
+        bytes: &[u8],
+    ) -> Result<u64> {
+        memory::validate_output(h, output, memory::pointer_bytes(h))?;
+        self.root_output(
+            h,
+            Image::blob(bytes.to_vec()),
+            Interface::Blob,
+            Interface::Blob,
+            output,
+            0,
+        )
+    }
+
     fn root_output(
         &mut self,
         h: &mut impl Host,

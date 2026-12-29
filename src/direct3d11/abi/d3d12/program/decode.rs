@@ -150,7 +150,7 @@ impl<H: Host> Reader<'_, H> {
 }
 
 pub(super) fn read(
-    process: &Process,
+    process: &mut Process,
     h: &impl Host,
     device: &api::Device,
     p: u64,
@@ -342,7 +342,8 @@ pub(super) fn read(
             if collection {
                 return Err(Error::UNSUPPORTED);
             }
-            let pipeline = link::combine(h, device, imports, selected)?;
+            let pipeline =
+                link::combine(&mut process.explicit.cache, h, device, imports, selected)?;
             state.pipelines.insert(def.name, state.by_index.len());
             state.by_index.push(pipeline);
         }

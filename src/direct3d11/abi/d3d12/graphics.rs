@@ -70,8 +70,7 @@ impl Layout {
         if word(self.strip_cut + 56) > 1 || word(self.strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if memory::at_pointer(h, raw, self.cache + width) != 0 || word(self.cache + width * 2) != 0
-        {
+        if word(self.cache + width * 2) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         output::output(raw, self.blend, self.raster, self.depth, self.strip_cut)
@@ -137,7 +136,7 @@ impl Process {
         let word = |at| memory::at_u32(raw, at);
         let ptr = |at| memory::at_pointer(h, raw, at);
         let field = |index| ptr(index * width);
-        let topology = topology(word(strip_cut + 4))?;
+        let topology = word(strip_cut + 4);
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
         let optional = |index: usize| {
@@ -163,23 +162,27 @@ impl Process {
                 if outputs.is_empty() && !strides.is_empty() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                Ok(api::root::Pipeline::link_graphics(
+                self.explicit.cache.link(
+                    h,
                     &device,
                     root,
-                    api::ShaderSet {
-                        vertex: &vs,
-                        pixel: &ps,
-                        geometry: &gs,
-                        hull: &hs,
-                        domain: &ds,
-                        outputs,
-                        strides,
-                        rasterized,
+                    cache::Source::Graphics {
+                        shaders: api::ShaderSet {
+                            vertex: &vs,
+                            pixel: &ps,
+                            geometry: &gs,
+                            hull: &hs,
+                            domain: &ds,
+                            outputs,
+                            strides,
+                            rasterized,
+                        },
+                        topology,
+                        elements: &elements,
+                        output,
                     },
-                    topology,
-                    &elements,
-                    output,
-                )?)
+                    Some(&raw[fields.cache..fields.cache + 2 * width]),
+                )
             },
         )?;
         self.publish12(

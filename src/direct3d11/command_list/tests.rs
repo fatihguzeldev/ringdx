@@ -125,6 +125,7 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
     #[derive(Default)]
     struct Receiver {
         vertices: Vec<u8>,
+        edges: Vec<[u8; 3]>,
         regions: Vec<[Region; 4]>,
     }
 
@@ -135,12 +136,26 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
         fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
             unreachable!()
         }
+        fn copy_modern_buffer(
+            &mut self,
+            src: &crate::graphics::modern::BufferMemory,
+            from: u32,
+            dst: &crate::graphics::modern::BufferMemory,
+            to: u32,
+            len: u32,
+        ) -> std::result::Result<(), RenderError> {
+            dst.write_upload(
+                to as usize,
+                &src.cpu_contents().unwrap()[from as usize..(from + len) as usize],
+            )
+        }
         fn draw_modern(
             &mut self,
             draw: &crate::graphics::modern::Draw<'_>,
         ) -> std::result::Result<(), RenderError> {
-            self.vertices
-                .push(draw.streams[3].as_ref().unwrap().data.host().unwrap()[0]);
+            let bytes = draw.streams[3].as_ref().unwrap().data.host().unwrap();
+            self.vertices.push(bytes[0]);
+            self.edges.push([bytes[7], bytes[8], bytes[12]]);
             assert_eq!(draw.raster_regions.viewport_count(), 2);
             assert_eq!(
                 draw.raster_regions.select(0),
@@ -243,14 +258,32 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
     deferred.set_input_layout(Some(&layout)).unwrap();
     deferred.set_vertex_buffer(3, Some(&buffer), 32, 0).unwrap();
 
-    deferred.update_buffer(&buffer, &[11; 96]).unwrap();
+    use crate::direct3d11::revision1::{CopyIntent, DiscardKey};
+    let key = DiscardKey::buffer(&buffer);
+    let live = device.create_buffer(buffer.desc(), Some(&[0; 96])).unwrap();
+    let mut captured = [11; 96];
+    deferred
+        .record_copy_intent(CopyIntent::Discard, key, |ctx| {
+            ctx.update_buffer(&buffer, &captured)
+        })
+        .unwrap();
+    captured.fill(99);
     deferred.draw(3, 0).unwrap();
     viewports[1] = moved;
     deferred.set_viewports(&viewports).unwrap();
     deferred
         .set_scissor_rects(&[scissor, second_scissor])
         .unwrap();
-    deferred.update_buffer(&buffer, &[22; 96]).unwrap();
+    deferred
+        .record_copy_intent(CopyIntent::NoOverwrite, key, |ctx| {
+            ctx.update_buffer_region(&buffer, 0, &[22; 4])
+        })
+        .unwrap();
+    deferred
+        .record_copy_intent(CopyIntent::NoOverwrite, key, |ctx| {
+            ctx.copy_buffer_region_impl(&buffer, 8, &live, 0..4, true)
+        })
+        .unwrap();
     deferred.draw(3, 0).unwrap();
     let commands = deferred.finish_command_list_with_state(true).unwrap();
     assert_eq!(deferred.topology(), Some(Assembly::Triangles));
@@ -266,6 +299,9 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
     assert!(deferred.scissor_rects().is_empty());
 
     for restore in [true, false] {
+        immediate
+            .update_buffer(&live, &[if restore { 44 } else { 55 }; 96])
+            .unwrap();
         immediate
             .execute_command_list_with_state(&mut backend, &commands, restore)
             .unwrap();
@@ -293,6 +329,16 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
         .execute_command_list(&mut backend, &continuation)
         .unwrap();
     assert_eq!(backend.vertices, [11, 22, 11, 22, 33]);
+    assert_eq!(
+        backend.edges,
+        [
+            [11, 11, 11],
+            [11, 44, 11],
+            [11, 11, 11],
+            [11, 55, 11],
+            [33, 33, 33]
+        ]
+    );
     let clipped = Some(Rect {
         left: 0,
         top: 1,

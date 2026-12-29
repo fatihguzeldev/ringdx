@@ -7,6 +7,78 @@ mod level9_shader_bytes;
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_copy_replay(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(7)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Argb8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let source = device.create_texture_2d(desc, None).map_err(js)?;
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device.create_render_target_view(&source).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.copy_texture_2d(&output, &source).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+
+        // Queue both producers, replays and snapshots before either explicit Map.
+        let initial = renderer.statistics().readbacks;
+        let mut results = Vec::new();
+        for (color, expected) in [
+            ([1., 0., 0., 1.], 0xffff0000u32),
+            ([0., 0., 1., 1.], 0xff0000ff),
+        ] {
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .clear_render_target_view(renderer, &view, color)
+                .map_err(js)?;
+            context
+                .execute_command_list(renderer, &commands)
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            results.push((staging, expected));
+        }
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != initial {
+            return Err(js("CopyResource replay performed a hidden readback"));
+        }
+        for (staging, expected) in results {
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let correct = map
+                .bytes()
+                .is_some_and(|b| b[..8] == *bytemuck::bytes_of(&[expected; 2]));
+            map.unmap().map_err(js)?;
+            if !correct {
+                return Err(js(format!("Replayed CopyResource expected {expected:#x}")));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_d3d11(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,

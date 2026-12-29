@@ -76,6 +76,7 @@ async function run() {
       const [level, supported, tiledTier, typedUavLoads, defaultTextureMap] = raw.slice(i, i + 5);
       profiles[level] = { supported: !!supported, tiledTier, typedUavLoads, defaultTextureMap };
     }
+    await check("D3D11 CopyResource red and blue replay", () => candidate.verify_copy_replay());
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
     const d3d12 = await check("D3D12 guest feature levels", () => candidate.verify_d3d12_profile());

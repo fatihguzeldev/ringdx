@@ -144,7 +144,7 @@ async function run() {
   await init();
   await check("D3D11 adjacent fractional patch reference",()=>verifyFixedTessellation(tessellation_mesh_sources()));
   observe();
-  const timed = gpuTimers(8192);
+  const timed = gpuTimers(16384);
   const requested = GPUAdapter.prototype.requestDevice;
   let device;
   GPUAdapter.prototype.requestDevice = async function (...args) {

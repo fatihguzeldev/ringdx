@@ -89,10 +89,19 @@ pub enum ModeTestResult {
     Waiting(u32),
     Finished,
 }
+impl ModeTestResult {
+    pub fn hresult(self) -> i32 {
+        match self {
+            Self::NewMode(_) => 0x8876_02b5u32 as i32, // DDERR_NEWMODE
+            Self::Finished => 0x8876_02b4u32 as i32,   // DDERR_TESTFINISHED
+            Self::Waiting(_) => 0,
+        }
+    }
+}
 pub(super) struct ModeTest {
     pending: Vec<DisplayMode>,
     index: usize,
-    deadline: u64,
+    started_ms: u64,
 }
 
 impl DirectDraw {
@@ -160,12 +169,14 @@ impl DirectDraw {
         self.inner.cooperative.get()
     }
     pub fn set_active(&self, active: bool) {
-        if self.inner.active.replace(active) == active
-            || !matches!(
-                self.cooperative_level(),
-                Some(CooperativeLevel::Exclusive { .. })
-            )
-        {
+        if self.inner.active.replace(active) == active {
+            return;
+        }
+        *self.inner.mode_test.borrow_mut() = None;
+        if !matches!(
+            self.cooperative_level(),
+            Some(CooperativeLevel::Exclusive { .. })
+        ) {
             return;
         }
         let adapter = &self.inner.adapter;
@@ -173,7 +184,6 @@ impl DirectDraw {
             adapter.exclusive_owner.set(None);
             adapter.publish_mode(adapter.default_mode);
             self.invalidate_video_surfaces();
-            *self.inner.mode_test.borrow_mut() = None;
         } else if active && adapter.exclusive_owner.get().is_none() {
             adapter.exclusive_owner.set(Some(self.id()));
             adapter.publish_mode(self.inner.preferred_mode.get());
@@ -345,21 +355,35 @@ impl DirectDraw {
         *self.inner.mode_test.borrow_mut() = Some(ModeTest {
             pending,
             index: 0,
-            deadline: now_ms.saturating_add(15_000),
+            started_ms: now_ms,
         });
         Ok(ModeTestResult::NewMode(first))
     }
+    pub fn evaluate_mode_flags(&self, flags: u32, now_ms: u64) -> Result<ModeTestResult, Error> {
+        let vote = match flags {
+            0 => ModeVote::Poll,
+            1 => ModeVote::Passed,
+            2 => ModeVote::Failed,
+            _ => return Err(Error::InvalidParams),
+        };
+        self.evaluate_mode(vote, now_ms)
+    }
     pub fn evaluate_mode(&self, vote: ModeVote, now_ms: u64) -> Result<ModeTestResult, Error> {
+        if self.version != Version::V7 {
+            return Err(Error::Unsupported);
+        }
         let mut slot = self.inner.mode_test.borrow_mut();
         let test = slot.as_mut().ok_or(Error::InvalidParams)?;
         let current = test.pending[test.index];
-        if vote == ModeVote::Poll && now_ms < test.deadline {
-            return Ok(ModeTestResult::Waiting(
-                (test.deadline - now_ms).div_ceil(1000) as u32,
-            ));
+        // DX7 SDK, IDirectDraw7::EvaluateMode: once the 15 seconds have
+        // elapsed, expiry overrides dwFlags. Use the same logical deadline
+        // for all three flags, irrespective of the host's timer granularity.
+        let remaining = 15_000u64.saturating_sub(now_ms.saturating_sub(test.started_ms));
+        if remaining != 0 && vote == ModeVote::Poll {
+            return Ok(ModeTestResult::Waiting(remaining.div_ceil(1000) as u32));
         }
         test.index += 1;
-        if vote == ModeVote::Passed {
+        if remaining != 0 && vote == ModeVote::Passed {
             while test
                 .pending
                 .get(test.index)
@@ -369,7 +393,7 @@ impl DirectDraw {
             }
         }
         if let Some(&next) = test.pending.get(test.index) {
-            test.deadline = now_ms.saturating_add(15_000);
+            test.started_ms = now_ms;
             Ok(ModeTestResult::NewMode(next))
         } else {
             *slot = None;

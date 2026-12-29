@@ -763,7 +763,7 @@ fn cooperative_level_separates_ownership_from_a_lost_primary_and_partial_restore
 }
 
 #[test]
-fn mode_deadline_records_current_vote_precedence_for_each_refresh() {
+fn mode_deadline_overrides_explicit_votes_for_each_refresh() {
     let low = DisplayMode::new(640, 480, 16, 60);
     let high = DisplayMode::new(640, 480, 16, 75);
     let next = DisplayMode::new(800, 600, 16, 60);
@@ -784,19 +784,62 @@ fn mode_deadline_records_current_vote_precedence_for_each_refresh() {
                 } else {
                     100
                 };
-                // This characterizes the current profile. Native ordering of
-                // an explicit pass racing expiry remains unverified.
                 let expected = if vote == ModeVote::Poll && elapsed < 15000 {
                     ModeTestResult::Waiting(1)
-                } else if vote == ModeVote::Passed || refresh == 60 {
+                } else if (elapsed < 15000 && vote == ModeVote::Passed) || refresh == 60 {
                     ModeTestResult::NewMode(next)
                 } else {
                     ModeTestResult::NewMode(low)
                 };
-                assert_eq!(dd.evaluate_mode(vote, start + elapsed), Ok(expected));
+                assert_eq!(
+                    dd.evaluate_mode(vote, start + elapsed),
+                    Ok(expected),
+                    "{refresh} Hz, {elapsed} ms, {vote:?}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn evaluate_mode_preserves_the_v7_test_across_invalid_calls_and_restarts_each_timer() {
+    let low = DisplayMode::new(640, 480, 16, 60);
+    let high = DisplayMode::new(640, 480, 16, 75);
+    let dd = DirectDraw::with_modes(Version::V7, low, vec![low, high], 1 << 20).unwrap();
+    let legacy = dd.query_interface(Version::V4);
+    assert_eq!(dd.id(), legacy.id());
+    dd.start_mode_test(&[(640, 480)], 100).unwrap();
+    assert_eq!(legacy.evaluate_mode_flags(1, 100), Err(Error::Unsupported));
+    for flag in [3, u32::MAX] {
+        assert_eq!(
+            dd.evaluate_mode_flags(flag, 15100),
+            Err(Error::InvalidParams)
+        );
+    }
+    let status = dd.evaluate_mode_flags(1, 15101).unwrap();
+    assert_eq!(status, ModeTestResult::NewMode(low));
+    assert_eq!(status.hresult() as u32, 0x8876_02b5);
+    assert_eq!(
+        dd.evaluate_mode_flags(0, 15101),
+        Ok(ModeTestResult::Waiting(15))
+    );
+    assert_eq!(dd.evaluate_mode_flags(0, 30100).unwrap().hresult(), 0);
+    let status = dd.evaluate_mode_flags(2, 30101).unwrap();
+    assert_eq!(status, ModeTestResult::Finished);
+    assert_eq!(status.hresult() as u32, 0x8876_02b4);
+    assert_eq!(dd.evaluate_mode_flags(0, 30101), Err(Error::InvalidParams));
+
+    dd.start_mode_test(&[(640, 480)], u64::MAX - 1).unwrap();
+    assert_eq!(
+        dd.evaluate_mode_flags(0, u64::MAX),
+        Ok(ModeTestResult::Waiting(15))
+    );
+    dd.set_active(false);
+    dd.set_active(true);
+    assert_eq!(
+        dd.evaluate_mode_flags(0, u64::MAX),
+        Err(Error::InvalidParams)
+    );
 }
 
 #[test]

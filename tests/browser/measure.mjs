@@ -934,43 +934,8 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   }
 }
 
-async function run() {
-  const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
-    "./generated/browser_fixture.js"
-  );
-  await init();
-  const code = await (await fetch("fixed.wgsl")).text();
-  const adapter = await navigator.gpu?.requestAdapter();
-  if (!adapter) throw Error("no WebGPU adapter");
-  await verifySoftwareRaster(
-    software_raster_cases(), software_output_cases(), software_color_cases(), software_fragment_source(),
-  );
-  await verifyTessellationShaders(tessellation_shader_sources());
-  await verifyFixedTessellation(tessellation_mesh_sources());
-  await verifyRendererLoss(setup_loss_probe);
-  const timeGpu = gpuTimers();
-  const request = GPUAdapter.prototype.requestDevice;
-  let grant, candidate;
-  GPUAdapter.prototype.requestDevice = async function (options = {}) {
-    const device = await request.call(this, options);
-    const limits = {};
-    for (const name in device.limits)
-      if (typeof device.limits[name] === "number") limits[name] = device.limits[name];
-    grant = {
-      request: {requiredFeatures: Array.from(options.requiredFeatures ?? []),
-                requiredLimits: {...options.requiredLimits}},
-      features: [...device.features].sort(), limits,
-    };
-    return device;
-  };
-  try {
-    candidate = await setup(document.querySelector("#ring"));
-  } finally {
-    GPUAdapter.prototype.requestDevice = request;
-  }
-  if (!grant) throw Error("Missing device grant for the reference");
+async function verifyRuntime(candidate, adapter, setup, timeGpu) {
   const tiledTier = candidate.tiled_resources_tier();
-  const d3d11Limits = candidate.modern_d3d11_limits();
   for (const check of [
     "verify_programmable",
     "verify_depth",
@@ -1480,6 +1445,52 @@ async function run() {
           expected[i],
       );
   }
+  return { drawUploads, keyedFlipBlitGpuMs };
+}
+
+async function run() {
+  const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
+    "./generated/browser_fixture.js"
+  );
+  await init();
+  const code = await (await fetch("fixed.wgsl")).text();
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) throw Error("no WebGPU adapter");
+  // Keep cold runs comparable across revisions. The standard profile still runs all probes.
+  const pairedOnly = new URLSearchParams(location.search).get("profile") === "paired";
+  if (!pairedOnly) {
+    await verifySoftwareRaster(
+      software_raster_cases(), software_output_cases(), software_color_cases(), software_fragment_source(),
+    );
+    await verifyTessellationShaders(tessellation_shader_sources());
+    await verifyFixedTessellation(tessellation_mesh_sources());
+    await verifyRendererLoss(setup_loss_probe);
+  }
+  const timeGpu = gpuTimers();
+  const request = GPUAdapter.prototype.requestDevice;
+  let grant, candidate;
+  GPUAdapter.prototype.requestDevice = async function (options = {}) {
+    const device = await request.call(this, options);
+    const limits = {};
+    for (const name in device.limits)
+      if (typeof device.limits[name] === "number") limits[name] = device.limits[name];
+    grant = {
+      request: {requiredFeatures: Array.from(options.requiredFeatures ?? []),
+                requiredLimits: {...options.requiredLimits}},
+      features: [...device.features].sort(), limits,
+    };
+    return device;
+  };
+  try {
+    candidate = await setup(document.querySelector("#ring"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = request;
+  }
+  if (!grant) throw Error("Missing device grant for the reference");
+  const d3d11Limits = candidate.modern_d3d11_limits();
+  const { drawUploads, keyedFlipBlitGpuMs } = pairedOnly
+    ? {}
+    : await verifyRuntime(candidate, adapter, setup, timeGpu);
   const baseline = await reference(
     adapter,
     code,
@@ -1584,9 +1595,11 @@ async function run() {
       });
     }
   }
-  await verifyWideRawPixelUavs(setup, adapter);
-  await verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter);
-  await verifyOrderedAtomicCompute(setup, adapter);
+  if (!pairedOnly) {
+    await verifyWideRawPixelUavs(setup, adapter);
+    await verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter);
+    await verifyOrderedAtomicCompute(setup, adapter);
+  }
   if ([...errors, ...baseline.errors].length)
     throw Error([...errors, ...baseline.errors].join("\n"));
   const { vendor, architecture, device, description } = adapter.info;

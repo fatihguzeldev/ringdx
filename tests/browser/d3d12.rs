@@ -326,6 +326,19 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/shared64.cs.dxil"),
     include_bytes!("../support/dxil/lookup.cs.dxil"),
     include_bytes!("../support/dxil/lookup64.cs.dxil"),
+    UNORDERED,
+];
+// DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
+const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
+const FLOAT_PAIRS: [f32; 8] = [
+    f32::NAN,
+    -0.,
+    1.,
+    f32::NEG_INFINITY,
+    f32::INFINITY,
+    -2.,
+    0.,
+    1.,
 ];
 const DXIL_WIDE_BUFFER: &[u8] = include_bytes!("../support/dxil/wide_buffer.cs.dxil");
 const DXIL_INDEXED_CB: &[u8] = include_bytes!("../support/dxil/indexed_cb.cs.dxil");
@@ -890,6 +903,15 @@ async fn verify_dxil_control_flow(
         let h = h.wrapping_mul(3).wrapping_add(u32::from(a >= b));
         expected.push(h ^ [13, 29, 43, 67][i & 3]);
     }
+    for (a, b) in FLOAT_PAIRS.into_iter().zip(FLOAT_PAIRS.into_iter().rev()) {
+        use std::cmp::Ordering;
+        expected.push(match a.partial_cmp(&b) {
+            None => 15,
+            Some(Ordering::Equal) => 1,
+            Some(Ordering::Greater) => 6,
+            Some(Ordering::Less) => 5,
+        });
+    }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
     }
@@ -959,7 +981,15 @@ async fn dispatch_dxil_control_flow(
             table.write_typed_srv(0, format, Some((&source, 0..32)))?;
             table.write_typed_uav(0, format, Some((&output, 0..32)))?;
         } else {
-            table.write_srv(0, Some((&source, 0..32)))?;
+            let floats;
+            let src = if shader == UNORDERED {
+                floats = device.create_buffer(HeapType::Upload, 32, S::GENERIC_READ)?;
+                floats.write(0, bytemuck::cast_slice(&FLOAT_PAIRS))?;
+                &floats
+            } else {
+                &source
+            };
+            table.write_srv(0, Some((src, 0..32)))?;
             table.write_uav(0, Some((&output, 0..32)))?;
         }
         list.set_compute_table(&table);

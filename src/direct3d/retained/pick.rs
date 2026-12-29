@@ -64,7 +64,7 @@ impl Frame {
             if g.shadow.is_none() && ray_box(g.bounds, origin, dir).is_none() {
                 continue;
             }
-            for group in g.groups.iter() {
+            for group in g.groups.iter().flat_map(|b| b.iter()) {
                 let color = g.material(group).0.diffuse;
                 let mut last = None;
                 for tri in &group.triangles {

@@ -207,7 +207,8 @@ pub struct MeshData {
     bounds: Option<Bounds>,
     changes: Changes,
     pub(super) revision: u64,
-    pub(super) snapshot: Option<Rc<[Group]>>,
+    pub(super) snapshot: Snapshot,
+    pub(super) dirty: bool,
     children: Vec<Mesh>,
     pub(super) traversal: u32,
 }
@@ -304,7 +305,9 @@ impl Face {
         value.validate(&self.factory())?;
         let old = std::mem::replace(&mut self.edit().appearance, value);
         if let Some(owner) = self.data().owner.upgrade() {
-            owner.value.borrow_mut().snapshot = None;
+            let mut d = owner.value.borrow_mut();
+            d.snapshot = Default::default();
+            d.dirty = true;
         }
         self.touch();
         drop(old);
@@ -355,7 +358,7 @@ impl Mesh {
     }
     fn changed(&self, d: &mut MeshData) {
         d.revision = self.0.meta.session.revision();
-        d.snapshot = None;
+        d.dirty = true;
         self.touch()
     }
     pub fn bounds(&self) -> Option<Bounds> {
@@ -443,6 +446,7 @@ impl Mesh {
                 merge(&mut d.changes.faces, i..i + 1)
             }
             d.faces[i].edit().shape = shape;
+            d.invalidate(i);
         }
         merge(&mut d.changes.vertices, start..end);
         d.bounds = None;
@@ -489,6 +493,7 @@ impl Mesh {
         f.owner = Rc::downgrade(&self.0);
         f.shape = shape;
         d.faces.push(face.clone());
+        d.invalidate(index);
         merge(&mut d.changes.faces, index..index + 1);
         self.changed(&mut d);
         Ok(())
@@ -500,6 +505,7 @@ impl Mesh {
             return Err(Error::NOT_FOUND);
         }
         let f = d.faces.remove(index);
+        Rc::make_mut(&mut d.snapshot).truncate(index / CHUNK);
         f.edit().owner = Weak::new();
         for c in &f.data().corners {
             d.incident[c.vertex].retain(|&i| i != index)
@@ -552,6 +558,7 @@ impl Mesh {
             face.touch()
         }
         let n = d.positions.len();
+        d.snapshot = Default::default();
         merge(&mut d.changes.vertices, 0..n);
         self.changed(&mut d);
         Ok(())
@@ -570,6 +577,7 @@ impl Mesh {
             face.touch()
         }
         let n = d.positions.len();
+        d.snapshot = Default::default();
         merge(&mut d.changes.vertices, 0..n);
         self.changed(&mut d);
         Ok(())
@@ -650,6 +658,7 @@ impl Mesh {
             f.shape = shape;
             face.touch();
             drop(f);
+            d.invalidate(i);
             merge(&mut d.changes.faces, i..i + 1)
         }
         self.changed(&mut d);

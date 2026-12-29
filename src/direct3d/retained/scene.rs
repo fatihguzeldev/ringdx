@@ -250,48 +250,74 @@ pub(super) struct Triangle {
     pub v: [Vertex; 3],
 }
 pub(super) struct Group {
+    pub revision: u64,
     pub appearance: Appearance,
     pub triangles: Vec<Triangle>,
 }
+// Keep one resident snapshot per mesh. A local edit only rebuilds its face blocks.
+pub(super) const CHUNK: usize = 256;
+pub(super) type Snapshot = Rc<Vec<Rc<[Group]>>>;
+impl MeshData {
+    pub(super) fn invalidate(&mut self, index: usize) {
+        if let Some(block) = Rc::make_mut(&mut self.snapshot).get_mut(index / CHUNK) {
+            *block = Rc::default()
+        }
+    }
+}
 impl Mesh {
-    fn snapshot(&self) -> Rc<[Group]> {
-        if let Some(snapshot) = &self.data().snapshot {
-            return snapshot.clone();
-        }
+    fn snapshot(&self) -> Snapshot {
         let mut d = self.edit();
-        let mut groups: Vec<Group> = vec![];
-        for face in &d.faces {
-            let f = face.data();
-            if groups.last().is_none_or(|g| g.appearance != f.appearance) {
-                groups.push(Group {
-                    appearance: f.appearance.clone(),
-                    triangles: vec![],
-                })
-            }
-            let group = groups.last_mut().unwrap();
-            for indices in &f.shape.triangles {
-                group.triangles.push(Triangle {
-                    face: face.clone(),
-                    v: indices.map(|i| {
-                        let c = f.corners[i];
-                        Vertex {
-                            p: d.positions[c.vertex],
-                            normal: c.normal.unwrap_or(f.shape.normal),
-                            uv: c.uv,
-                        }
-                    }),
-                })
-            }
+        if !d.dirty {
+            return d.snapshot.clone();
         }
-        let snapshot: Rc<[Group]> = groups.into();
-        d.snapshot = Some(snapshot.clone());
-        snapshot
+        let MeshData {
+            snapshot,
+            faces,
+            positions,
+            revision,
+            ..
+        } = &mut *d;
+        let blocks = Rc::make_mut(snapshot);
+        blocks.resize_with(faces.len().div_ceil(CHUNK), Rc::default);
+        for (block, faces) in blocks.iter_mut().zip(faces.chunks(CHUNK)) {
+            if !block.is_empty() {
+                continue;
+            }
+            let mut groups: Vec<Group> = vec![];
+            for face in faces {
+                let f = face.data();
+                if groups.last().is_none_or(|g| g.appearance != f.appearance) {
+                    groups.push(Group {
+                        appearance: f.appearance.clone(),
+                        triangles: vec![],
+                        revision: *revision,
+                    })
+                }
+                let group = groups.last_mut().unwrap();
+                for indices in &f.shape.triangles {
+                    group.triangles.push(Triangle {
+                        face: face.clone(),
+                        v: indices.map(|i| {
+                            let c = f.corners[i];
+                            Vertex {
+                                p: positions[c.vertex],
+                                normal: c.normal.unwrap_or(f.shape.normal),
+                                uv: c.uv,
+                            }
+                        }),
+                    })
+                }
+            }
+            *block = groups.into()
+        }
+        d.dirty = false;
+        d.snapshot.clone()
     }
 }
 pub(super) struct Geometry {
     pub frame: Frame,
     pub mesh: Mesh,
-    pub groups: Rc<[Group]>,
+    pub groups: Snapshot,
     pub world: Matrix,
     pub bounds: Bounds,
     pub planes: Vec<[f32; 4]>,
@@ -299,7 +325,6 @@ pub(super) struct Geometry {
     pub override_material: bool,
     pub shadow: Option<ShadowData>,
     pub fog: Option<Fog>,
-    pub revision: u64,
 }
 impl Geometry {
     pub fn material(&self, group: &Group) -> (MaterialValue, Option<Texture>) {
@@ -406,7 +431,6 @@ impl Frame {
                     }
                     meshes.extend(m.submeshes().into_iter().rev());
                     let Some(bounds) = m.bounds() else { continue };
-                    let rev = m.data().revision;
                     scene.items.push(Item::Geometry(Geometry {
                         frame: frame.clone(),
                         groups: m.snapshot(),
@@ -418,7 +442,6 @@ impl Frame {
                         override_material: force,
                         shadow: shadow.clone(),
                         fog,
-                        revision: rev,
                     }))
                 }
             }

@@ -510,3 +510,31 @@ fn stale_progressive_notifications_stop_at_reentry() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn edit_in_one_mesh_block_keeps_other_resident_geometry() -> Result<()> {
+    let f = Direct3DRMCreate()?;
+    let root = f.create_frame(None)?;
+    let mesh = f.create_mesh_builder()?;
+    for _ in 0..300 {
+        let i = mesh.add_vertices(&[[-1., -1., 2.], [0., 1., 2.], [1., -1., 2.]])?;
+        mesh.add_face(&[i, i + 1, i + 2].map(Corner::new), Appearance::default())?;
+    }
+    root.add_visual(Visual::Mesh(mesh.clone()))?;
+    let v = f.create_viewport(
+        &f.create_device(64, 64)?,
+        &root,
+        crate::direct3d::Viewport::full(64, 64),
+    )?;
+    let r = &mut Recorder::default();
+    let before = v.render(r, &root)?;
+    assert_eq!(before.triangles, 300);
+    assert_eq!(v.render(r, &root)?.prepared_bytes, 0);
+    mesh.set_vertices(899, &[[0.75, -1., 2.]])?;
+    let changed = v.render(r, &root)?;
+    assert_eq!(changed.reused, 1);
+    assert!(changed.prepared_bytes > 0 && changed.prepared_bytes < before.prepared_bytes / 2);
+    assert_eq!(r.prepared[0], r.prepared[4]);
+    assert_ne!(r.prepared[1], r.prepared[5]);
+    Ok(())
+}

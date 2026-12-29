@@ -366,7 +366,7 @@ impl Viewport {
                         stats.culled += 1;
                         continue;
                     }
-                    for group in g.groups.iter() {
+                    for group in g.groups.iter().flat_map(|b| b.iter()) {
                         let (mat, tex) = g.material(group);
                         let job = Job::Draw(g, group, mat, tex);
                         if mat.diffuse[3] < 1. && mode & 2 != 0 {
@@ -458,7 +458,7 @@ impl Viewport {
             }
             let key = Key {
                 shadow: g.shadow.is_some(),
-                revision: g.revision,
+                revision: group.revision,
                 first: group.triangles[0].face.id(),
                 count: group.triangles.len(),
                 world: g.world,

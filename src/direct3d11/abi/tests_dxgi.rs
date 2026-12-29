@@ -1900,3 +1900,164 @@ fn waitable_fullscreen_preserves_scrgb_history_until_resize() {
         ]
     );
 }
+// SDK a40ed3186943620f304649a077b78f8271034736, shared/dxgi1_7.h, C vtables.
+// Each row includes This. LUID and UINT64 use one extra x86 stack word.
+#[test]
+fn dxgi_17_matches_sdk_iids_returns_and_stack_cleanup() {
+    use ReturnValue::{HResult, Pointer, Unsigned, Void};
+    let (h, u, p, v) = (HResult(0), Unsigned(0), Pointer(0), Void);
+    let check = |interface: Interface, iid: [u8; 16], slots: &[(u8, u32, ReturnValue)]| {
+        assert_eq!(interface.iid(), iid);
+        assert_eq!(interface.slots() as usize, slots.len());
+        for (slot, &(args, words, kind)) in slots.iter().enumerate() {
+            let sig = interface.signature(slot as u32).unwrap();
+            let call = sig
+                .complete(Frame::X86 { stack_pointer: 0 }, Ok(0))
+                .unwrap();
+            assert_eq!(
+                (sig.args, call.x86_stack_argument_bytes, call.value),
+                (args, words * 4, kind),
+                "{interface:?} slot {slot}"
+            );
+        }
+    };
+    check(
+        Interface::DxgiAdapter5,
+        [
+            60, 100, 100, 148, 91, 201, 116, 70, 138, 125, 238, 5, 72, 232, 192, 34,
+        ],
+        &[
+            (3, 3, h), // QueryInterface
+            (1, 1, u), // AddRef
+            (1, 1, u), // Release
+            (4, 4, h), // SetPrivateData
+            (3, 3, h), // SetPrivateDataInterface
+            (4, 4, h), // GetPrivateData
+            (3, 3, h), // GetParent
+            (3, 3, h), // EnumOutputs
+            (2, 2, h), // GetDesc
+            (3, 3, h), // CheckInterfaceSupport
+            (2, 2, h), // GetDesc1
+            (2, 2, h), // GetDesc2
+            (3, 3, h), // RegisterHardwareContentProtectionTeardownStatusEvent
+            (2, 2, v), // UnregisterHardwareContentProtectionTeardownStatus
+            (4, 4, h), // QueryVideoMemoryInfo
+            (4, 5, h), // SetVideoMemoryReservation
+            (3, 3, h), // RegisterVideoMemoryBudgetChangeNotificationEvent
+            (2, 2, v), // UnregisterVideoMemoryBudgetChangeNotification
+            (2, 2, h), // GetDesc3
+            (2, 2, h), // GetDesc4
+            (2, 2, h), // GetSingleAdapterHybridMode
+            (2, 2, h), // SetSingleAdapterHybridMode
+        ],
+    );
+    check(
+        Interface::DxgiSwapChain5,
+        [
+            34, 191, 134, 144, 56, 147, 187, 67, 135, 206, 119, 144, 182, 67, 138, 127,
+        ],
+        &[
+            (3, 3, h), // QueryInterface
+            (1, 1, u), // AddRef
+            (1, 1, u), // Release
+            (4, 4, h), // SetPrivateData
+            (3, 3, h), // SetPrivateDataInterface
+            (4, 4, h), // GetPrivateData
+            (3, 3, h), // GetParent
+            (3, 3, h), // GetDevice
+            (3, 3, h), // Present
+            (4, 4, h), // GetBuffer
+            (3, 3, h), // SetFullscreenState
+            (3, 3, h), // GetFullscreenState
+            (2, 2, h), // GetDesc
+            (6, 6, h), // ResizeBuffers
+            (2, 2, h), // ResizeTarget
+            (2, 2, h), // GetContainingOutput
+            (2, 2, h), // GetFrameStatistics
+            (2, 2, h), // GetLastPresentCount
+            (2, 2, h), // GetDesc1
+            (2, 2, h), // GetFullscreenDesc
+            (2, 2, h), // GetHwnd
+            (3, 3, h), // GetCoreWindow
+            (4, 4, h), // Present1
+            (1, 1, u), // IsTemporaryMonoSupported
+            (2, 2, h), // GetRestrictToOutput
+            (2, 2, h), // SetBackgroundColor
+            (2, 2, h), // GetBackgroundColor
+            (2, 2, h), // SetRotation
+            (2, 2, h), // GetRotation
+            (3, 3, h), // SetSourceSize
+            (3, 3, h), // GetSourceSize
+            (2, 2, h), // SetMaximumFrameLatency
+            (2, 2, h), // GetMaximumFrameLatency
+            (1, 1, p), // GetFrameLatencyWaitableObject
+            (2, 2, h), // SetMatrixTransform
+            (2, 2, h), // GetMatrixTransform
+            (1, 1, u), // GetCurrentBackBufferIndex
+            (3, 3, h), // CheckColorSpaceSupport
+            (2, 2, h), // SetColorSpace1
+            (8, 8, h), // ResizeBuffers1
+            (4, 4, h), // SetHDRMetaData
+            (2, 2, h), // GetDesc2
+            (1, 1, u), // GetColorSpace1
+            (9, 9, h), // ResizeBuffers2
+        ],
+    );
+    check(
+        Interface::DxgiFactory8,
+        [
+            193, 69, 60, 105, 167, 57, 31, 76, 189, 211, 217, 163, 34, 155, 131, 33,
+        ],
+        &[
+            (3, 3, h), // QueryInterface
+            (1, 1, u), // AddRef
+            (1, 1, u), // Release
+            (4, 4, h), // SetPrivateData
+            (3, 3, h), // SetPrivateDataInterface
+            (4, 4, h), // GetPrivateData
+            (3, 3, h), // GetParent
+            (3, 3, h), // EnumAdapters
+            (3, 3, h), // MakeWindowAssociation
+            (2, 2, h), // GetWindowAssociation
+            (4, 4, h), // CreateSwapChain
+            (3, 3, h), // CreateSoftwareAdapter
+            (3, 3, h), // EnumAdapters1
+            (1, 1, u), // IsCurrent
+            (1, 1, u), // IsWindowedStereoEnabled
+            (7, 7, h), // CreateSwapChainForHwnd
+            (6, 6, h), // CreateSwapChainForCoreWindow
+            (3, 3, h), // GetSharedResourceAdapterLuid
+            (4, 4, h), // RegisterStereoStatusWindow
+            (3, 3, h), // RegisterStereoStatusEvent
+            (2, 2, v), // UnregisterStereoStatus
+            (4, 4, h), // RegisterOcclusionStatusWindow
+            (3, 3, h), // RegisterOcclusionStatusEvent
+            (2, 2, v), // UnregisterOcclusionStatus
+            (5, 5, h), // CreateSwapChainForComposition
+            (1, 1, u), // GetCreationFlags
+            (4, 5, h), // EnumAdapterByLuid
+            (3, 3, h), // EnumWarpAdapter
+            (4, 4, h), // CheckFeatureSupport
+            (5, 5, h), // EnumAdapterByGpuPreference
+            (3, 3, h), // RegisterAdaptersChangedEvent
+            (2, 2, h), // UnregisterAdaptersChangedEvent
+            (7, 7, h), // CreateSwapChainForHwnd1
+            (6, 6, h), // CreateSwapChainForCoreWindow1
+            (5, 5, h), // CreateSwapChainForComposition1
+        ],
+    );
+    check(
+        Interface::DxgiFactoryMedia2,
+        [
+            144, 11, 236, 152, 24, 43, 166, 66, 159, 207, 67, 180, 111, 101, 64, 34,
+        ],
+        &[
+            (3, 3, h), // QueryInterface
+            (1, 1, u), // AddRef
+            (1, 1, u), // Release
+            (6, 6, h), // CreateSwapChainForCompositionSurfaceHandle
+            (7, 7, h), // CreateDecodeSwapChainForCompositionSurfaceHandle
+            (6, 6, h), // CreateSwapChainForCompositionSurfaceHandle1
+        ],
+    );
+}

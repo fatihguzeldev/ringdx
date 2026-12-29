@@ -27,8 +27,14 @@ pub(super) enum Value {
     LibraryGlobal {
         id: usize,
         ty: u64,
+        count: Option<u32>,
     },
-    LibraryResource(usize),
+    LibraryElement {
+        id: usize,
+        ty: u64,
+        address: Address,
+    },
+    LibraryResource(usize, Address),
     Function {
         id: usize,
         ty: u64,
@@ -254,6 +260,10 @@ impl Values {
                     values.push(Value::LibraryGlobal {
                         id: values.len(),
                         ty,
+                        count: arrays
+                            .get(&ty)
+                            .filter(|_| types[ty as usize].0 == 11)
+                            .map(|&(_, len)| len),
                     });
                 }
                 // Internal constants in address space zero, with optional unnamed_addr.
@@ -406,6 +416,18 @@ impl Values {
                     let pointer = match (ty.0, get(base)) {
                         (
                             0x10008,
+                            Some(Value::LibraryGlobal {
+                                id,
+                                ty,
+                                count: Some(_),
+                            }),
+                        ) if ty == array => Value::LibraryElement {
+                            id,
+                            ty: declared,
+                            address: Address::Fixed(index),
+                        },
+                        (
+                            0x10008,
                             Some(Value::Literal {
                                 id,
                                 address: Address::Array,
@@ -441,15 +463,42 @@ impl Values {
                 // Both global loads and extractvalue #4 (residency status) use
                 // relative SSA IDs. Count only value-producing records,
                 // including calls with a non-void return type.
+                (12, 43, &[_, ty, delta, _, _]) if library => {
+                    let index = (values.len() + results)
+                        .checked_sub(usize::try_from(delta).map_err(|_| bad())?)
+                        .ok_or_else(bad)?;
+                    if let Some(Value::LibraryGlobal {
+                        id,
+                        ty: declared,
+                        count: Some(_),
+                    }) = values.get(index)
+                    {
+                        if ty != *declared {
+                            return Err(bad());
+                        }
+                        globals.insert(*id);
+                    }
+                    results += 1;
+                }
                 (12, 20, &[delta, ty, _, 0]) if library => {
                     let index = (values.len() + results)
                         .checked_sub(usize::try_from(delta).map_err(|_| bad())?)
                         .ok_or_else(bad)?;
-                    if let Some(Value::LibraryGlobal { ty: declared, .. }) = values.get(index) {
+                    if let Some(
+                        Value::LibraryGlobal {
+                            id,
+                            ty: declared,
+                            count: None,
+                        }
+                        | Value::LibraryElement {
+                            id, ty: declared, ..
+                        },
+                    ) = values.get(index)
+                    {
                         if ty != *declared {
                             return Err(bad());
                         }
-                        globals.insert(index);
+                        globals.insert(*id);
                     }
                     results += 1;
                 }

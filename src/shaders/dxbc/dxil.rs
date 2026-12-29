@@ -217,6 +217,24 @@ mod tests {
     }
 
     #[test]
+    fn library_array_geps_keep_declared_spaces_and_base_registers() {
+        use crate::shaders::dxbc::{BindingFile, ComputeShader, Export, registers};
+        let exports = Export::parse(fixture!("arrays.lib").to_vec(), &Default::default()).unwrap();
+        assert_eq!(exports.len(), 2);
+        for e in exports {
+            let (tokens, regs) = registers(&e.code).unwrap();
+            let shader = ComputeShader::parse(&tokens).unwrap();
+            validate(shader.source());
+            let dynamic = e.name == "copy";
+            assert_eq!(
+                regs.location(BindingFile::Srv, 0),
+                (if dynamic { 3 } else { 5 }, 2)
+            );
+            assert_eq!(regs.location(BindingFile::Uav, 0), (2, 1));
+        }
+    }
+
+    #[test]
     fn library_rejects_bad_names_and_metadata_references() {
         let parts =
             crate::shaders::dxbc::container::Parts::parse(fixture!("material.lib")).unwrap();

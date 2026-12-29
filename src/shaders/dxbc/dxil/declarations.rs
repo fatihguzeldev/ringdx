@@ -393,13 +393,21 @@ pub(super) fn declarations(
                 };
                 let (kind, first, count) = (md.number(kind)?, md.number(first)?, md.number(count)?);
                 if let Some((_, used)) = library {
-                    let Value::LibraryGlobal { id: slot, .. } = md.value(global)? else {
+                    let Value::LibraryGlobal {
+                        id: slot,
+                        count: length,
+                        ..
+                    } = md.value(global)?
+                    else {
                         return Err(invalid());
                     };
                     if !used.contains(&slot) {
                         continue;
                     }
-                    if count != 1 || first == u32::MAX || matches!(kind, 17 | 18) && class == 1 {
+                    if length.unwrap_or(1) != count {
+                        return Err(invalid());
+                    }
+                    if first == u32::MAX || matches!(kind, 17 | 18) && class == 1 {
                         return Err(ShaderError::unsupported(
                             at,
                             "DXIL library resource binding",

@@ -15,18 +15,44 @@ impl Body {
         let &[first, ..] = r.args.as_slice() else {
             return Err(bad());
         };
-        if let (20, &[_, ty, 0..=4, 0]) = (r.code, r.args.as_slice())
-            && let Value::LibraryGlobal { id, ty: declared } = get(first)?
-        {
-            if ty != declared {
-                return Err(bad());
+        if let (20, &[_, ty, 0..=4, 0]) = (r.code, r.args.as_slice()) {
+            match get(first)? {
+                Value::LibraryGlobal {
+                    id,
+                    ty: declared,
+                    count: None,
+                } if ty == declared => {
+                    return Ok(Some(Value::LibraryResource(id, Address::Fixed(0))));
+                }
+                Value::LibraryElement {
+                    id,
+                    ty: declared,
+                    address,
+                } if ty == declared => return Ok(Some(Value::LibraryResource(id, address))),
+                _ => {}
             }
-            return Ok(Some(Value::LibraryResource(id)));
         }
         if r.code == 43 {
             let &[0 | 1, ty, base, zero, i] = r.args.as_slice() else {
                 return Err(bad());
             };
+            if let Value::LibraryGlobal {
+                id,
+                ty: declared,
+                count: Some(len),
+            } = get(base)?
+            {
+                if ty != declared || !matches!(get(zero)?, Value::Constant(0, false)) {
+                    return Err(bad());
+                }
+                let (element, _) = values.array_layout(ty, at)?;
+                let address = self.array_address(get(i)?, len)?;
+                return Ok(Some(Value::LibraryElement {
+                    id,
+                    ty: element,
+                    address,
+                }));
+            }
             if let Value::Literal {
                 id,
                 address: Address::Array,

@@ -401,12 +401,31 @@ impl Body {
                 )?;
                 return Ok(None);
             }
-            (160, name, &[LibraryResource(id)]) if name.starts_with("createHandleForLib.") => {
-                let &(class, id, register) =
-                    self.sig.library.get(&id).ok_or_else(|| invalid(at))?;
+            (160, name, &[LibraryResource(global, address)])
+                if name.starts_with("createHandleForLib.") =>
+            {
+                use super::values::Address;
+                let &(class, id, first) =
+                    self.sig.library.get(&global).ok_or_else(|| invalid(at))?;
+                // LLVM GEP is relative to the array. SM5.1 selectors are
+                // absolute registers, even for a range in a nonzero space.
+                let register = match address {
+                    Address::Fixed(offset) => {
+                        Constant(first.checked_add(offset).ok_or_else(|| invalid(at))?, false)
+                    }
+                    Address::Temp(temp) => {
+                        let selector = Self::result(temp, false);
+                        if first == 0 {
+                            selector
+                        } else {
+                            self.scalar(30, &[selector, Constant(first, false)], false)?
+                        }
+                    }
+                    Address::Array => return Err(invalid(at)),
+                };
                 Handle {
                     class,
-                    index: HandleIndex::Fixed { id, register },
+                    index: self.handle_index(id, register, true)?,
                 }
             }
             (57, "createHandle", &[class, id, index, Boolean(flag)]) => {

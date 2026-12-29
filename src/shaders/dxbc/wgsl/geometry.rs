@@ -82,10 +82,11 @@ fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: pt
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
     super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage);
     emit_numeric_helpers(&mut result, &[shader]);
+    let (wave_inputs, wave_init) = super::pixel_wave::compute_inputs(&mut result, &[shader]);
     writeln!(
         result,
         "@compute @workgroup_size({GEOMETRY_WORKGROUP_SIZE})
-fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
+fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>{wave_inputs}) {{ {wave_init}
     let geom_config = geom_parameters.dispatch;
     if id.x >= geom_config.x {{ return; }}
     let geom_invocation = geom_config.y + id.x;

@@ -272,6 +272,66 @@ fn setup() -> (Gpu, Device, CommandList) {
 }
 
 #[test]
+fn pre_raster_waves_require_native_subgroups_even_with_quad_replay() {
+    use crate::graphics::{
+        modern::{InputTopology, VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let attributes = [0, 1].map(|location| VertexAttribute {
+        location,
+        offset: 16 * location,
+        format: VertexFormat::Float4,
+    });
+    for native_waves in [false, true] {
+        let device = device_for(&Gpu {
+            native_waves,
+            software_waves: true,
+            ..Default::default()
+        });
+        for stage in 0..4 {
+            let mut shaders = crate::direct3d::d3d12::ShaderSet {
+                vertex: include_bytes!("../../../../tests/support/dxil/passthrough.vs.dxil"),
+                pixel: include_bytes!("../../../../tests/support/dxil/tint.ps.dxil"),
+                ..Default::default()
+            };
+            let topology = if stage >= 2 {
+                shaders.hull = if stage == 2 {
+                    include_bytes!("../../../../tests/support/dxil/wave.hs.dxil")
+                } else {
+                    include_bytes!("../../../../tests/support/dxil/triangle.hs.dxil")
+                };
+                shaders.domain = if stage == 3 {
+                    include_bytes!("../../../../tests/support/dxil/wave.ds.dxil")
+                } else {
+                    include_bytes!("../../../../tests/support/dxil/triangle.ds.dxil")
+                };
+                InputTopology::Patch(3)
+            } else {
+                if stage == 0 {
+                    shaders.vertex = include_bytes!("../../../../tests/support/dxil/wave.vs.dxil");
+                } else {
+                    shaders.geometry =
+                        include_bytes!("../../../../tests/support/dxil/wave.gs.dxil");
+                }
+                InputTopology::Regular(Assembly::Triangles)
+            };
+            let result = device
+                .create_graphics_pipeline_stages(shaders, topology, &attributes)
+                .map(|_| ());
+            assert_eq!(
+                result,
+                if native_waves {
+                    Ok(())
+                } else {
+                    Err(Error::UNSUPPORTED)
+                },
+                "stage {stage}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pixel_wave_replay_respects_renderer_and_shader_requirements() {
     use crate::graphics::{
         modern::{VertexAttribute, VertexFormat},

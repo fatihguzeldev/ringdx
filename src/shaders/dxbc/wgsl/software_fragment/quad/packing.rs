@@ -7,7 +7,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 pub(super) fn pack(program: &Program) -> Option<(Vec<Step>, usize)> {
     // Linked texture/sampler selectors use implicit registers at the end
     // of the file. Never rename those as ordinary explicit operands.
-    if !program.pixel_waves || program.indexed_textures != 0 || program.indexed_samplers != 0 {
+    if !program.waves || program.indexed_textures != 0 || program.indexed_samplers != 0 {
         return None;
     }
     let mut code = program.instructions.clone();

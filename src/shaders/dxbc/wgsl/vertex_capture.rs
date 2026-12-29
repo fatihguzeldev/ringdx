@@ -35,13 +35,14 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
     .unwrap();
     compute::emit_storage(&mut result, input);
     compute::emit_storage(&mut result, OUTPUT);
+    let (wave_inputs, wave_init) = super::pixel_wave::compute_inputs(&mut result, &[vertex]);
     let srv_start = result.len();
     compute::emit_capture_buffer_srvs(&mut result, vertex);
     let srv_source = srv_start..result.len();
     let in_stride = input_registers + 1;
     writeln!(result,
         "@compute @workgroup_size(64)
-         fn compute_main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {{
+         fn compute_main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>{wave_inputs}) {{ {wave_init}
            let record = id.x + grid.x * 64u * (id.y + grid.y * id.z);
            if record >= cs_bounds[{}].y / {}u || record >= cs_bounds[{}].y / {}u {{ return; }}
            let input = record * {in_stride}u;

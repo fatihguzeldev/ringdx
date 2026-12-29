@@ -111,6 +111,10 @@ pub struct GeometryShader {
 }
 
 impl GeometryShader {
+    pub(crate) fn uses_waves(&self) -> bool {
+        self.shader.uses_waves()
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
         Self::parse_with_bindings(bytes, super::BindingModel::Registers)
     }

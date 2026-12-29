@@ -841,7 +841,7 @@ impl Step {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Program {
-    pub pixel_waves: bool,
+    pub waves: bool,
     pub pixel_quad_reads: bool,
     pub version: (u8, u8),
     pub instructions: Vec<Step>,
@@ -3005,7 +3005,7 @@ impl Program {
                 }
                 48 | 0x70f if controls == 0 => {
                     let wave_vote = code == 0x70f;
-                    if wave_vote && (stage != Stage::Pixel || model == BindingModel::Registers) {
+                    if wave_vote && (stage == Stage::Compute || model == BindingModel::Registers) {
                         return Err(ShaderError::invalid(at, "unexpected DXIL wave loop"));
                     }
                     declarations = false;
@@ -3665,12 +3665,13 @@ impl Program {
                     }
                     if matches!(operation, Op::Wave(_) | Op::QuadRead(_)) {
                         if model == BindingModel::Registers
-                            || stage != Stage::Pixel
+                            || stage == Stage::Compute
+                            || matches!(operation, Op::QuadRead(_)) && stage != Stage::Pixel
                             || controls != 0
                         {
-                            return Err(ShaderError::invalid(at, "unexpected DXIL pixel wave"));
+                            return Err(ShaderError::invalid(at, "unexpected DXIL graphics wave"));
                         }
-                        program.pixel_waves |= matches!(operation, Op::Wave(_));
+                        program.waves |= matches!(operation, Op::Wave(_));
                         program.pixel_quad_reads |= matches!(operation, Op::QuadRead(_));
                     }
                     let arithmetic_controls = if matches!(operation, Op::ResourceInfo(_)) {

@@ -382,6 +382,41 @@ mod tests {
     }
 
     #[test]
+    fn pre_raster_waves_use_capture_and_stage_subgroups() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{
+                BindingModel::Linked, DomainShader, GeometryShader, HullShader, Pipeline, Shader,
+                registers,
+            },
+        };
+        let (vs, _) = registers(fixture!("wave.vs")).unwrap();
+        assert!(Shader::parse(&vs, ShaderStage::Vertex).is_err());
+        let vertex = Shader::parse_with_bindings(&vs, ShaderStage::Vertex, Linked).unwrap();
+        assert!(vertex.uses_waves());
+        let capture = vertex.vertex_capture().unwrap();
+        let raster = Pipeline::link_without_pixel(&vertex).unwrap();
+        assert!(!raster.source().contains("subgroup"));
+        validate(raster.source());
+        let (gs, _) = registers(fixture!("wave.gs")).unwrap();
+        let geometry = GeometryShader::parse_with_bindings(&gs, Linked).unwrap();
+        let (hs, _) = registers(fixture!("wave.hs")).unwrap();
+        let hull = HullShader::parse_with_bindings(&hs, Linked).unwrap();
+        let (ds, _) = registers(fixture!("wave.ds")).unwrap();
+        let domain = DomainShader::parse_with_bindings(&ds, Linked).unwrap();
+        for source in [
+            capture.program.source(),
+            geometry.source(),
+            hull.source(),
+            domain.source(),
+        ] {
+            assert!(source.contains("@builtin(subgroup_size)"));
+            assert!(source.contains("@builtin(subgroup_invocation_id)"));
+            assert!(source.contains("subgroupAdd(") || source.contains("subgroupMax("));
+        }
+    }
+
+    #[test]
     fn pixel_waves_lower_to_native_subgroups_and_software_quads() {
         use crate::shaders::{
             ShaderStage,

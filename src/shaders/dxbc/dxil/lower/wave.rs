@@ -255,16 +255,14 @@ impl Body {
         active: Option<Value>,
     ) -> Result<Value> {
         let at = self.at;
-        if self.sig.stage == 0 {
-            return if matches!(op, 122 | 123) {
-                self.quad(op, name, args)
-            } else {
-                self.pixel_wave(op, name, args, active)
-            };
-        }
         let threads = self.sig.threads;
         if threads == 0 {
-            return Err(ShaderError::unsupported(at, "DXIL wave requires compute"));
+            return match (self.sig.stage, op) {
+                (0, 122 | 123) => self.quad(op, name, args),
+                (_, 122 | 123) => Err(invalid(at)),
+                (0..=4, _) => self.pixel_wave(op, name, args, active),
+                _ => Err(invalid(at)),
+            };
         }
         if matches!((op, name, args), (112, "waveGetLaneCount", [])) {
             return Ok(uint(WIDTH));

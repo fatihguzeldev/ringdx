@@ -813,10 +813,13 @@ impl Pipeline {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn requires_software_quad(&self, native_quads: bool) -> bool {
-        self.software
-            .as_ref()
-            .and_then(|stages| stages.pixel.as_ref())
-            .is_some_and(|shader| shader.requires_software_quad(native_quads))
+        self.software.as_ref().is_some_and(|stages| {
+            matches!(&stages.vertex, SoftwareVertex::Guest(v) if v.uses_waves())
+                || stages
+                    .pixel
+                    .as_ref()
+                    .is_some_and(|shader| shader.requires_software_quad(native_quads))
+        })
     }
 
     pub(crate) fn from_dxbc(

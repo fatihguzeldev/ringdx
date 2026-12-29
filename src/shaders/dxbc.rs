@@ -1634,8 +1634,12 @@ impl Shader {
         self.stage == Stage::Pixel && self.program.global_uav_fence && self.has_unordered_access()
     }
 
+    pub(crate) fn uses_waves(&self) -> bool {
+        self.program.waves
+    }
+
     pub(crate) fn uses_pixel_waves(&self) -> bool {
-        self.program.pixel_waves
+        self.stage == Stage::Pixel && self.uses_waves()
     }
 
     // Neighbor invocations are reconstructed from interpolants. They cannot
@@ -1698,7 +1702,7 @@ impl Shader {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_software_inline_vertex(&self) -> bool {
-        self.stage == Stage::Vertex
+        self.stage == Stage::Vertex && !self.uses_waves()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -2017,8 +2021,19 @@ impl Pipeline {
         let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
         let instance_id = vertex.reads_system_value(SystemValue::InstanceId);
         let uses_texture_load = vertex.uses_texture_load() || pixel.uses_texture_load();
-        let (source, varying_count) =
-            wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
+        // WGSL exposes subgroup builtins only in compute and fragment
+        // shaders. Run the original VS in the capture dispatch, then use
+        // its output registers as the input of the raster stage.
+        let captured = vertex
+            .uses_waves()
+            .then(|| Shader::from_captured_outputs(vertex.outputs()))
+            .transpose()?;
+        let (source, varying_count) = wgsl::link(
+            captured.as_ref().unwrap_or(vertex),
+            pixel,
+            vertex_id || instance_id,
+            uses_texture_load,
+        )?;
         let pixel_target_write_masks = pixel.program.declared_outputs[..8].try_into().unwrap();
         let constants = [vertex, pixel]
             .into_iter()

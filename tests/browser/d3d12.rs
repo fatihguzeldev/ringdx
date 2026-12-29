@@ -206,7 +206,13 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
         (true, RasterPath::Geometry),
         (false, RasterPath::Tessellation),
         (true, RasterPath::Tessellation),
+        (false, RasterPath::WaveVertex),
+        (false, RasterPath::WaveGeometry),
+        (false, RasterPath::WaveTessellation),
     ] {
+        if path.waves() && !device.supports_pixel_waves() {
+            continue;
+        }
         let before = renderer.statistics().readbacks;
         let pixels = raster(renderer, &device, indexed, path)
             .await
@@ -234,8 +240,9 @@ pub async fn run(renderer: &mut Renderer, phase: &js_sys::Function) -> Result<()
                 match path {
                     RasterPath::Dxbc => [0, 255, 0, 255],
                     RasterPath::Dxil | RasterPath::PlacedUav => [128, 64, 255, 255],
-                    RasterPath::Geometry => [128, 64, 64, 255],
-                    RasterPath::Tessellation => [64, 64, 128, 255],
+                    RasterPath::Geometry | RasterPath::WaveGeometry => [128, 64, 64, 255],
+                    RasterPath::Tessellation | RasterPath::WaveTessellation => [64, 64, 128, 255],
+                    RasterPath::WaveVertex => [128, 64, 128, 255],
                 }
             } else {
                 [0, 0, 0, 255]
@@ -1264,6 +1271,18 @@ enum RasterPath {
     PlacedUav,
     Geometry,
     Tessellation,
+    WaveVertex,
+    WaveGeometry,
+    WaveTessellation,
+}
+
+impl RasterPath {
+    fn waves(self) -> bool {
+        matches!(
+            self,
+            Self::WaveVertex | Self::WaveGeometry | Self::WaveTessellation
+        )
+    }
 }
 
 async fn raster(
@@ -1330,13 +1349,22 @@ async fn raster(
         if placed.is_some() {
             shaders.pixel = include_bytes!("../support/dxil/mesh_write.ps.dxil");
         }
-        let topology = if matches!(path, RasterPath::Tessellation) {
+        if matches!(path, RasterPath::WaveVertex) {
+            shaders.vertex = include_bytes!("../support/dxil/wave.vs.dxil");
+        }
+        let topology = if matches!(path, RasterPath::WaveTessellation) {
+            shaders.hull = include_bytes!("../support/dxil/wave.hs.dxil");
+            shaders.domain = include_bytes!("../support/dxil/wave.ds.dxil");
+            InputTopology::Patch(3)
+        } else if matches!(path, RasterPath::Tessellation) {
             shaders.hull = include_bytes!("../support/dxil/triangle.hs.dxil");
             shaders.domain = include_bytes!("../support/dxil/triangle.ds.dxil");
             InputTopology::Patch(3)
         } else {
             if matches!(path, RasterPath::Geometry) {
                 shaders.geometry = include_bytes!("../support/dxil/triangle.gs.dxil");
+            } else if matches!(path, RasterPath::WaveGeometry) {
+                shaders.geometry = include_bytes!("../support/dxil/wave.gs.dxil");
             }
             InputTopology::Regular(Assembly::Triangles)
         };
@@ -1403,8 +1431,14 @@ async fn raster(
     } else {
         IndirectOperation::Draw
     };
-    let signature = device.create_command_signature(operation, 20, 0)?;
-    list.execute_indirect(&signature, 4, &args, 4, Some((&args, 0)));
+    if path.waves() {
+        // A single batch exposes the six VS and two GS/patch invocations
+        // to the corresponding stage collective.
+        list.draw_instanced(0..6, 0..1);
+    } else {
+        let signature = device.create_command_signature(operation, 20, 0)?;
+        list.execute_indirect(&signature, 4, &args, 4, Some((&args, 0)));
+    }
     if let Some((output, result)) = &placed {
         list.transition_buffer(
             output,

@@ -5,13 +5,43 @@ use crate::shaders::dxbc::{
 };
 
 pub(super) fn wide_product(shader: &Shader) -> bool {
-    shader.uses_pixel_waves()
+    shader.uses_waves()
         && shader
             .program
             .instructions
             .iter()
             .filter_map(Step::write)
             .any(|i| matches!(i.operation, Op::Wave(Wave::WideMul | Wave::WidePrefixMul)))
+}
+
+// Vertex capture, geometry and tessellation are dispatched as compute.
+// Their entry points drop out-of-range records before running the guest,
+// so unlike a fragment wave every participating invocation is covered.
+pub(super) fn compute_inputs(
+    source: &mut String,
+    shaders: &[&Shader],
+) -> (&'static str, &'static str) {
+    if !shaders.iter().any(|s| s.uses_waves()) {
+        return ("", "");
+    }
+    source.insert_str(
+        0,
+        "enable subgroups;\ndiagnostic(off, subgroup_uniformity);\n",
+    );
+    source.push_str(
+        "
+const input_coverage = 0xffffffffu;
+var<private> dx_wave_lane: u32;
+var<private> dx_wave_size: u32;
+",
+    );
+    if shaders.iter().any(|s| wide_product(s)) {
+        source.push_str(WIDE_PRODUCT);
+    }
+    (
+        ", @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) size: u32",
+        "dx_wave_lane = lane; dx_wave_size = size;",
+    )
 }
 
 pub(super) fn quad(mask: Option<u32>, a: &str, b: &str) -> String {

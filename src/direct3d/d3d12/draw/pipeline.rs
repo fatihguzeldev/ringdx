@@ -371,6 +371,13 @@ impl Device {
             .then(|| dxbc::DomainShader::parse_with_bindings(shaders.domain, models[4]))
             .transpose()?
             .map(Rc::new);
+        if !self.supports_pixel_waves()
+            && (vertex.uses_waves()
+                || hull.as_ref().is_some_and(|h| h.uses_waves())
+                || domain.as_ref().is_some_and(|d| d.uses_waves()))
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         if let Some(hull) = &hull {
             if !matches!(topology, InputTopology::Patch(n) if n == 0 || n == hull.layout().input_control_points as u8)
             {
@@ -383,6 +390,9 @@ impl Device {
                 shaders.geometry,
                 models[2],
             )?);
+            if geometry.uses_waves() && !self.supports_pixel_waves() {
+                return Err(Error::UNSUPPORTED);
+            }
             if hull.is_none() {
                 match (topology, geometry.input_primitive()) {
                     (

@@ -1190,7 +1190,8 @@ fn demand_stage_is_resource_free(shader: &Shader) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 fn demand_stage_uses_only_constants(shader: &Shader) -> bool {
-    shader.program.storage.is_empty()
+    !shader.uses_waves()
+        && shader.program.storage.is_empty()
         && shader.program.storage_textures.is_empty()
         && shader.program.textures.is_empty()
         && shader.program.samplers.is_empty()
@@ -1199,7 +1200,8 @@ fn demand_stage_uses_only_constants(shader: &Shader) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 fn demand_stage_uses_read_only_resources(shader: &Shader) -> bool {
-    shader.program.storage_textures.is_empty()
+    !shader.uses_waves()
+        && shader.program.storage_textures.is_empty()
         && shader
             .program
             .storage

@@ -81,6 +81,10 @@ pub struct DomainShader {
 }
 
 impl DomainShader {
+    pub(crate) fn uses_waves(&self) -> bool {
+        self.shader.uses_waves()
+    }
+
     pub fn uses_tiled_feedback(&self) -> bool {
         self.shader.uses_tiled_feedback()
     }
@@ -295,6 +299,7 @@ pub struct HullShader {
     sample_pairs: Vec<super::SamplePair>,
     uses_texture_load: bool,
     uses_tiled_feedback: bool,
+    uses_waves: bool,
     storage: Vec<super::StorageUse>,
     uavs: Vec<super::StorageUse>,
     uav_counters: Vec<super::CounterUse>,
@@ -323,6 +328,10 @@ pub(super) struct HullPhase {
 const MAX_HULL_PHASES: usize = 64;
 
 impl HullShader {
+    pub(crate) fn uses_waves(&self) -> bool {
+        self.uses_waves
+    }
+
     pub fn uses_tiled_feedback(&self) -> bool {
         self.uses_tiled_feedback
     }
@@ -690,6 +699,7 @@ impl HullShader {
         let global_uav_fence = compiled
             .iter()
             .any(|phase| phase.shader.has_global_uav_fence());
+        let uses_waves = compiled.iter().any(|phase| phase.shader.uses_waves());
         let uses_tiled_feedback = compiled
             .iter()
             .any(|phase| phase.shader.uses_tiled_feedback());
@@ -742,6 +752,7 @@ impl HullShader {
             sample_pairs: pairs.into_values().collect(),
             uses_texture_load,
             uses_tiled_feedback,
+            uses_waves,
             storage,
             uavs,
             uav_counters,
@@ -761,6 +772,9 @@ impl HullShader {
         domain: &DomainShader,
         pixel: Option<&Shader>,
     ) -> Result<Option<wgsl::tessellation_demand::DemandTessellation>, ShaderError> {
+        if self.uses_waves || domain.uses_waves() || vertex.uses_waves() {
+            return Ok(None);
+        }
         let demand = &self.demand;
         let Some(factors) = demand.factors else {
             return Ok(None);
@@ -777,7 +791,9 @@ impl HullShader {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_resident(&self, vertex: &Shader, domain: &DomainShader) -> bool {
-        wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
+        !self.uses_waves
+            && !domain.uses_waves()
+            && wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
     }
 
     #[cfg(target_arch = "wasm32")]

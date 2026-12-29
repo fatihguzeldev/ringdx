@@ -87,10 +87,11 @@ var<private> domain_output: array<{BITS}, {outputs}>;\n"
             .partition_point(|buffer| buffer.access == super::super::StorageAccess::ReadOnly);
         super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage[..end]);
         emit_numeric_helpers(&mut result, &[shader]);
+        let (wave_inputs, wave_init) = super::pixel_wave::compute_inputs(&mut result, &[shader]);
         writeln!(
             result,
             "@compute @workgroup_size({DOMAIN_WORKGROUP_SIZE})
-fn domain_main(@builtin(global_invocation_id) id: vec3<u32>) {{
+fn domain_main(@builtin(global_invocation_id) id: vec3<u32>{wave_inputs}) {{ {wave_init}
     let domain_config = {strides};
     if id.x >= domain_config.x {{ return; }}
     let invocation = domain_config.y + id.x;
@@ -233,6 +234,7 @@ var<private> hull_patch: array<{BITS}, {patch_words}>;\n"
         )
         .unwrap();
     }
+    let (wave_inputs, wave_init) = super::pixel_wave::compute_inputs(&mut result, &refs);
     for (index, shader) in refs.into_iter().enumerate() {
         let program = &shader.program;
         writeln!(result, "fn hull_phase_{index}(record: u32, hull_primitive: u32, hull_input_stride: u32, hull_phase_instance: u32) {{
@@ -304,7 +306,7 @@ var<private> hull_patch: array<{BITS}, {patch_words}>;\n"
         writeln!(
             result,
             "@compute @workgroup_size({HULL_WORKGROUP_SIZE})
-fn hull_main(@builtin(global_invocation_id) id: vec3<u32>) {{
+fn hull_main(@builtin(global_invocation_id) id: vec3<u32>{wave_inputs}) {{ {wave_init}
     if id.x >= hull_config.x {{ return; }}
     let record = hull_config.y + id.x;
     let primitive = hull_config.w + id.x;

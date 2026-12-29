@@ -226,7 +226,8 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
     topology: InputTopology,
     stream: u8,
 ) -> bool {
-    accepts_patch_input(geometry, topology)
+    !geometry.uses_waves()
+        && accepts_patch_input(geometry, topology)
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
 }
 

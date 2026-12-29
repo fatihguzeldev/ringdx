@@ -24,6 +24,10 @@ impl Device {
     }
 }
 impl Layer {
+    pub(crate) fn device(&self) -> &Device {
+        &self.0.device
+    }
+
     pub fn size(&self) -> Point {
         self.0.size.get()
     }

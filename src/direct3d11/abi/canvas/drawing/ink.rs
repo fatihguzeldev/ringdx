@@ -124,7 +124,7 @@ impl Process {
                     return memory::bytes(host, a[2], rect.map(f32::to_le_bytes).as_flattened());
                 }
                 let object = self.canvas_value(host, a[3], I::D2dSimplifiedGeometrySink)?;
-                let Canvas::Sink(sink) = object.as_ref() else {
+                let Canvas::Sink(sink, _) = object.as_ref() else {
                     return Err(NO_INTERFACE);
                 };
                 let mut sink = sink.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;

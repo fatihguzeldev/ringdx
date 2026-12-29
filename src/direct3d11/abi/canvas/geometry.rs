@@ -265,7 +265,7 @@ impl Process {
         let f = |i| f32::from_bits(a.u32(i));
         let send = |sink: u64, geometry: &Geometry| -> Result<u64> {
             let out = self.canvas_value(host, sink, I::D2dSimplifiedGeometrySink)?;
-            let Canvas::Sink(s) = out.as_ref() else {
+            let Canvas::Sink(s, _) = out.as_ref() else {
                 return Err(Error::INVALID_ARGUMENT);
             };
             stream(geometry, &mut s.borrow_mut())?;
@@ -314,7 +314,7 @@ impl Process {
             9 => send(a[3], &transformed(host, g, a[1])?.simplify(f(2))?),
             10 => {
                 let target = self.canvas_value(host, a[2], I::D2dTessellationSink)?;
-                let Canvas::Tessellation(sink) = target.as_ref() else {
+                let Canvas::Tessellation(sink, _) = target.as_ref() else {
                     return Err(NO_INTERFACE);
                 };
                 let mesh = transformed(host, g, a[0])?.tessellate(f(1), None)?;
@@ -365,7 +365,11 @@ impl Process {
             17 => match shape {
                 Shape::Path => {
                     memory::validate_output(host, a[0], memory::pointer_bytes(host))?;
-                    self.canvas_output(host, a[0], Canvas::Sink(RefCell::new(g.open()?)))
+                    self.canvas_output(
+                        host,
+                        a[0],
+                        Canvas::Sink(RefCell::new(g.open()?), factory.clone()),
+                    )
                 }
                 Shape::Group(_) => Ok(g.fill_mode()? as u64),
                 Shape::Transform(source, _) => self.canvas_reference(host, a[0], source),

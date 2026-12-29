@@ -10,7 +10,7 @@ struct Location {
     name: String,
 }
 pub(in crate::direct3d11::abi) struct Attribute {
-    factory: Rc<Canvas>,
+    pub(in crate::direct3d11::abi::canvas) factory: Rc<Canvas>,
     value: RefCell<Value>,
     location: RefCell<Option<Location>>,
 }
@@ -30,7 +30,7 @@ impl Attribute {
             Value::Dashes(_) => I::D2dSvgStrokeDashArray,
         }
     }
-    fn owner(&self) -> Option<(Rc<Document>, usize)> {
+    pub(in crate::direct3d11::abi::canvas) fn owner(&self) -> Option<(Rc<Document>, usize)> {
         let loc = self.location.borrow();
         let loc = loc.as_ref()?;
         Some((loc.doc.upgrade()?, loc.index))

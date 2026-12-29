@@ -401,7 +401,7 @@ impl Process {
         let Object::Canvas(value) = self.object(reference)? else {
             return Err(NO_INTERFACE);
         };
-        let Canvas::Sink(sink) = value.as_ref() else {
+        let Canvas::Sink(sink, _) = value.as_ref() else {
             return Err(NO_INTERFACE);
         };
         let mut sink = sink.borrow_mut();

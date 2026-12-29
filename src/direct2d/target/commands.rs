@@ -187,6 +187,10 @@ impl Device {
     }
 }
 impl CommandList {
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
     pub(super) fn validate_source(&self, device: &Device) -> Result<()> {
         if !self.closed.get() {
             return Err(Error::WRONG_STATE);

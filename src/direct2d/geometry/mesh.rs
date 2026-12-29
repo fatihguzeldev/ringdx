@@ -280,6 +280,10 @@ impl Device {
     }
 }
 impl DeviceMesh {
+    pub(crate) fn device(&self) -> &Device {
+        &self.0.device
+    }
+
     pub fn open(&self) -> Result<TessellationSink> {
         if self.0.opened.replace(true) {
             return Err(Error::WRONG_STATE);

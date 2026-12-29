@@ -44,6 +44,10 @@ struct Stops {
     extend: GradientExtend,
 }
 impl GradientStops {
+    pub(crate) fn device(&self) -> &Device {
+        &self.0.device
+    }
+
     pub fn stops(&self) -> &[GradientStop] {
         &self.0.stops
     }

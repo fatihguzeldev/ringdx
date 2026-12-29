@@ -8,13 +8,17 @@ pub(in super::super) use attribute::Attribute;
 use std::collections::HashMap;
 
 pub(in super::super) struct Document {
-    factory: Rc<Canvas>,
+    pub(super) factory: Rc<Canvas>,
     tree: RefCell<d2::SvgDocument>,
     tokens: RefCell<HashMap<usize, Rc<()>>>,
     attributes: RefCell<HashMap<(usize, String), Rc<Attribute>>>,
 }
 
 impl Document {
+    pub(super) fn device(&self) -> Option<crate::dxgi::Device> {
+        Some(self.tree.try_borrow().ok()?.device().dxgi_device().clone())
+    }
+
     fn element(self: &Rc<Self>, index: usize) -> Object {
         let token = self.tokens.borrow_mut().entry(index).or_default().clone();
         Object::Canvas(Rc::new(Canvas::SvgElement(self.clone(), index, token)))

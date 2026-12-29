@@ -3511,3 +3511,71 @@ fn factory_lock_preserves_identity_and_parks_other_threads_until_outer_leave() {
         }
     }
 }
+
+#[test]
+fn factory_parks_sinks_and_wakes_only_the_lost_devices_waiters() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let native = factory();
+        let mut p = Process::new(native.clone());
+        let mut gpu = OverlayBackend::default();
+        let out = h.base + 64;
+        let iid = h.store(128, &Interface::D2dFactory1.iid());
+        let id = h.store(144, &Interface::D2dMultithread.iid());
+        let color = h.store(160, [1f32; 4].map(f32::to_le_bytes).as_flattened());
+        let create = frame(&mut h, 512, &[1, iid, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateFactory, create)).unwrap();
+        let f = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$slot:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $slot, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$slot:expr,$a:expr) => {{
+                call!($o, $slot, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let lock = object!(f, 0, &[id, out]);
+        let path = object!(f, 10, &[out]);
+        let sink = object!(path, 17, &[out]);
+        let mut brushes = Vec::new();
+        for _ in 0..2 {
+            let d = Device::new(native.enum_adapter(0).unwrap(), &gpu);
+            let loss = d.dxgi_device().loss().clone();
+            p.output(&mut h, out, Object::Device(d), Interface::DxgiDevice)
+                .unwrap();
+            let dxgi = memory::pointer(&h, out).unwrap();
+            let device = object!(f, 17, &[dxgi, out]);
+            let ctx = object!(device, 4, &[0, out]);
+            let brush = object!(ctx, 8, &[color, 0, out]);
+            brushes.push((brush, loss));
+        }
+        h.guest_thread = 1;
+        call!(lock, 4, &[]).unwrap();
+        call!(sink, 3, &[0]).unwrap();
+        h.guest_thread = 2;
+        assert_eq!(call!(sink, 3, &[0]), Err(Error::WAS_STILL_DRAWING));
+        let mut park = |brush| {
+            let get = frame(&mut h, 384, &[brush], None);
+            Box::pin(p.prepare_device_call(&h, 6, get).unwrap().unwrap().wait())
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut cancelled = park(brushes[0].0);
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        drop(cancelled);
+        let mut first = park(brushes[0].0);
+        let mut second = park(brushes[1].0);
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        brushes[0].1.report();
+        assert!(matches!(ready(first), Err(Error::DEVICE_REMOVED)));
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        h.guest_thread = 1;
+        call!(lock, 5, &[]).unwrap();
+        h.guest_thread = 2;
+        assert!(ready(ready(second).unwrap().resume(&mut p, &mut h, &mut gpu)).is_ok());
+        call!(sink, 3, &[0]).unwrap();
+    }
+}

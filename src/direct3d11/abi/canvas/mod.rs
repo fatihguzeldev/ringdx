@@ -102,7 +102,7 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         mesh: d2::geometry::DeviceMesh,
     },
-    Tessellation(RefCell<d2::geometry::TessellationSink>),
+    Tessellation(RefCell<d2::geometry::TessellationSink>, Rc<Canvas>),
     Geometry {
         factory: Rc<Canvas>,
         geometry: d2::geometry::Geometry,
@@ -112,7 +112,7 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         style: d2::geometry::StrokeStyle,
     },
-    Sink(RefCell<d2::geometry::GeometrySink>),
+    Sink(RefCell<d2::geometry::GeometrySink>, Rc<Canvas>),
     DrawingDevice {
         profile: DrawingProfile,
         factory: Rc<Canvas>,
@@ -249,18 +249,45 @@ impl Canvas {
             Self::Target(t, _) | Self::BitmapTarget(t) => {
                 t.try_borrow().ok()?.device.drawing_lock()
             }
+            Self::Sink(_, owner) | Self::Tessellation(_, owner) => owner.drawing_lock(),
+            Self::SvgDocument(doc) | Self::SvgElement(doc, ..) => doc.factory.drawing_lock(),
+            Self::SvgAttribute(attr) => attr.factory.drawing_lock(),
             _ => self.factory().ok()?.drawing_lock(),
         }
     }
     pub(super) fn drawing_device(&self) -> Option<crate::dxgi::Device> {
-        match self {
-            Self::DrawingDevice { device, .. } => Some(device.dxgi_device().clone()),
+        // The factory lock spans devices. A loss only wakes waiters whose
+        // receiver belongs to that particular device generation.
+        let device = match self {
+            Self::DrawingDevice { device, .. } => device,
             Self::Target(t, _) | Self::BitmapTarget(t) => {
-                t.try_borrow().ok()?.device.drawing_device()
+                return t.try_borrow().ok()?.device.drawing_device();
             }
-            Self::Bitmap { bitmap, .. } => Some(bitmap.device().dxgi_device().clone()),
-            _ => None,
-        }
+            Self::Tessellation(_, mesh) => return mesh.drawing_device(),
+            Self::Bitmap { bitmap, .. } => bitmap.device(),
+            Self::Mesh { mesh, .. } => mesh.device(),
+            Self::Brush { brush, .. } => brush.device(),
+            Self::Layer { layer, .. } => layer.device(),
+            Self::Stops { stops, .. } => stops.device(),
+            Self::Commands { list, .. } => list.device(),
+            Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.device(),
+            Self::TransformedImageSource { view, .. } => view.source().device(),
+            Self::ImageSource { source, .. } => source.device(),
+            Self::LookupTable3D { table, .. } => table.device(),
+            Self::GradientMesh { mesh, .. } => mesh.device(),
+            Self::Realization { realization, .. } => realization.device(),
+            Self::Color { context, .. } => context.device(),
+            Self::Sprites { batch, .. } => batch.device(),
+            Self::Ink { ink, .. } => ink.device(),
+            Self::InkStyle { style, .. } => style.device(),
+            Self::SvgStyle { style, .. } => {
+                return Some(style.try_borrow().ok()?.device().dxgi_device().clone());
+            }
+            Self::SvgDocument(doc) | Self::SvgElement(doc, ..) => return doc.device(),
+            Self::SvgAttribute(attr) => return attr.owner()?.0.device(),
+            _ => return None,
+        };
+        Some(device.dxgi_device().clone())
     }
     pub(super) fn multithread(&self, thread: u64, slot: u32) -> Result<u64> {
         let Self::Drawing(factory, profile) = self else {
@@ -351,10 +378,10 @@ impl Canvas {
             Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Mesh { .. } => I::D2dMesh,
-            Self::Tessellation(_) => I::D2dTessellationSink,
+            Self::Tessellation(..) => I::D2dTessellationSink,
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Stroke { .. } => I::D2dStrokeStyle1,
-            Self::Sink(_) => I::D2dGeometrySink,
+            Self::Sink(..) => I::D2dGeometrySink,
             Self::Drawing(_, profile) => profile.factory,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
             Self::Gdi(_) => I::WriteGdiInterop1,
@@ -539,15 +566,15 @@ impl Process {
                     self.canvas_output(
                         host,
                         args[0],
-                        Canvas::Tessellation(RefCell::new(mesh.open()?)),
+                        Canvas::Tessellation(RefCell::new(mesh.open()?), value.clone()),
                     )
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
-            Canvas::Tessellation(sink) => geometry::tessellation_call(host, sink, slot, args),
+            Canvas::Tessellation(sink, _) => geometry::tessellation_call(host, sink, slot, args),
             Canvas::Geometry { .. } => self.geometry_call(host, &value, slot, args),
             Canvas::Stroke { factory, style } => self.stroke_call(host, factory, style, slot, args),
-            Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),
+            Canvas::Sink(s, _) => geometry::sink_call(host, s, slot, args),
             Canvas::Drawing(factory, _) => match slot {
                 12 | 20 => self.create_state_block(host, &value, slot, args),
                 11 | 18 => self.create_stroke(host, &value, slot, args),

@@ -1,3 +1,62 @@
+fn verify_debug_texture_info(renderer: &mut Renderer) -> Result<(), JsValue> {
+    let dd = dd::DisplaySession::default()
+        .with_debug_runtime7()
+        .create_ex(dd::AdapterSelector::Default, dd::IID_DIRECTDRAW7, 0)
+        .map_err(js)?;
+    dd.set_cooperative_level(dd::CooperativeLevel::Normal { window: None })
+        .map_err(js)?;
+    let target = dd
+        .create_surface(dd::SurfaceDesc::render_target(4, 4, PixelFormat::Argb8888))
+        .map_err(js)?;
+    let mut device = d3d::Device::new(d3d::Version::V7, target).map_err(js)?;
+    let texture = dd
+        .create_surface(dd::SurfaceDesc {
+            managed: true,
+            ..dd::SurfaceDesc::texture(4, 4, PixelFormat::Argb8888)
+        })
+        .map_err(js)?;
+    texture
+        .backing_image()
+        .map_err(js)?
+        .try_write(|bytes| bytes.fill(17))
+        .map_err(js)?;
+    let alias = dd.duplicate_surface(&texture).map_err(js)?;
+    let before = renderer.statistics();
+    device.begin_scene().map_err(js)?;
+    device.preload(renderer, &texture).map_err(js)?;
+    device.preload(renderer, &alias).map_err(js)?;
+    let mut lock = texture
+        .lock(Some(dd::Rect::new(1, 1, 2, 2)), dd::Access::Write)
+        .map_err(js)?;
+    lock.bytes_mut().map_err(js)?[..4].fill(255);
+    lock.unlock().map_err(js)?;
+    device.preload(renderer, &alias).map_err(js)?;
+    device.end_scene().map_err(js)?;
+    let actual = renderer.statistics();
+    if actual.texture_bytes_uploaded - before.texture_bytes_uploaded != 68
+        || actual.readbacks != before.readbacks
+    {
+        return Err(js("DX7 debug texture transfer accounting"));
+    }
+    let view = device.immediate7().map_err(js)?;
+    let mut output = [0xcdu8; 44];
+    let expected = [0u32, 68, 0, 1, 0, 0, 1, 64, 1, 64, 0];
+    for id in [1, 2] {
+        if !view.get_info(id, &mut output).map_err(js)?
+            || output != *expected.map(u32::to_le_bytes).as_flattened()
+        {
+            return Err(js(format!("DX7 texture manager {id}: {output:?}")));
+        }
+    }
+    let expected = [0u32, 0, 3, 0, 1, 0, 0, 0, 1, 0];
+    if !view.get_info(3, &mut output).map_err(js)?
+        || output[..40] != *expected.map(u32::to_le_bytes).as_flattened()
+    {
+        return Err(js(format!("DX7 texture calls: {output:?}")));
+    }
+    Ok(())
+}
+
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_cache_limits(&mut self) -> Result<(), JsValue> {
@@ -123,6 +182,7 @@ impl Probe {
     }
     pub async fn verify_flips(&mut self) -> Result<(), JsValue> {
         verify_native_blits(&mut self.renderer).await?;
+        verify_debug_texture_info(&mut self.renderer)?;
         let dd = dd::DirectDraw::new(dd::Version::V7);
         dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })
             .map_err(js)?;

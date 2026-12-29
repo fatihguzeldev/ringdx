@@ -354,6 +354,7 @@ pub(super) enum Op {
     CheckAccessFullyMapped,
     BitExtract(bool),
     BitInsert,
+    MaskedSad,
     BitReverse,
     BitCount,
     CompareFloat(Compare),
@@ -564,6 +565,7 @@ impl Op {
             203 => (Self::EvaluateInput(Evaluation::Snapped), 2),
             204 => (Self::EvaluateInput(Evaluation::Sample), 2),
             205 => (Self::EvaluateInput(Evaluation::Centroid), 1),
+            213 => (Self::MaskedSad, 3),
             234 => (Self::CheckAccessFullyMapped, 1),
             0x704 => (Self::QuadRead(None), 2),
             0x705..=0x707 => (Self::QuadRead(Some(code - 0x704)), 1),
@@ -593,6 +595,7 @@ impl Op {
                 | Self::BitCount
                 | Self::BitExtract(_)
                 | Self::BitInsert
+                | Self::MaskedSad
                 | Self::BitReverse
                 | Self::CompareInt(..)
                 | Self::FirstLeadingBit(_)
@@ -3655,7 +3658,7 @@ impl Program {
                     }
                     let (mut operation, source_count) =
                         Op::new(feedback_opcode.map_or(code, |(base, _)| base), at)?;
-                    if (0x708..=0x70e).contains(&code)
+                    if matches!(code, 213 | 0x708..=0x70e)
                         && (model == BindingModel::Registers || controls != 0)
                     {
                         return Err(ShaderError::invalid(at, "unexpected DXIL math operation"));

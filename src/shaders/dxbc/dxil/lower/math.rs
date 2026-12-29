@@ -76,8 +76,10 @@ impl Body {
             (39 | 40, "binary.i32", 2) => op + 44,
             (46, "tertiary.f32", 3) => 50,
             (48 | 49, "tertiary.i32", 3) => 35,
+            (50, "tertiary.i32", 3) => 213,
             (51, "tertiary.i32", 3) => 139,
             (52, "tertiary.i32", 3) => 138,
+            (53, "quaternary.i32", 4) => 140,
             (54, "dot2.f32", 4) | (55, "dot3.f32", 6) | (56, "dot4.f32", 8) => {
                 let (lhs, rhs) = args.split_at(args.len() / 2);
                 let a = self.vector(lhs, true)?;

@@ -47,3 +47,13 @@ fn dx_unpack_half(value: vec4<u32>) -> vec4<u32> {
     return vec4<u32>(dx_half_as_float(value.x), dx_half_as_float(value.y),
         dx_half_as_float(value.z), dx_half_as_float(value.w));
 }
+
+fn dx_msad(reference_bytes: vec4<u32>, source: vec4<u32>, base: vec4<u32>) -> vec4<u32> {
+    var sum = base;
+    for (var shift = 0u; shift < 32u; shift += 8u) {
+        let a = extractBits(reference_bytes, shift, 8u);
+        let b = extractBits(source, shift, 8u);
+        sum += select(max(a, b) - min(a, b), vec4<u32>(0), a == vec4<u32>(0));
+    }
+    return sum;
+}

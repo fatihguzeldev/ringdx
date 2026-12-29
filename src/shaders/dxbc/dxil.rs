@@ -619,6 +619,14 @@ mod tests {
     }
 
     #[test]
+    fn masked_byte_differences_keep_all_four_windows_on_the_linked_path() {
+        use crate::shaders::dxbc::{BindingModel, ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("msad.cs")).unwrap();
+        let shader = ComputeShader::parse_with_bindings(&tokens, BindingModel::Linked).unwrap();
+        validate(shader.source());
+    }
+
+    #[test]
     fn real_shader_programs_reach_the_wgsl_backend() {
         use crate::shaders::dxbc::Pipeline;
         use crate::shaders::{

@@ -327,6 +327,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/lookup.cs.dxil"),
     include_bytes!("../support/dxil/lookup64.cs.dxil"),
     UNORDERED,
+    include_bytes!("../support/dxil/msad.cs.dxil"),
 ];
 // DXC -T cs_6_0 -Gis. Negated comparisons become fcmp ule and ugt.
 const UNORDERED: &[u8] = include_bytes!("../support/dxil/unordered.cs.dxil");
@@ -911,6 +912,20 @@ async fn verify_dxil_control_flow(
             Some(Ordering::Greater) => 6,
             Some(Ordering::Less) => 5,
         });
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        // Byte windows form a single little-endian stream across the two source words.
+        let reference = (x * 0x400490).to_le_bytes();
+        let bytes = [input[7 - i] * 0x8159003, x * 0x61207fb].map(u32::to_le_bytes);
+        let mut sums = [i as u32, 2, 3, 4];
+        for (sum, window) in sums.iter_mut().zip(bytes.as_flattened().windows(4)) {
+            for (a, b) in reference.into_iter().zip(window) {
+                if a != 0 {
+                    *sum += u32::from(a.abs_diff(*b));
+                }
+            }
+        }
+        expected.push(sums[0] + sums[1] * 7 + sums[2] * 17 + sums[3] * 31);
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

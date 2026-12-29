@@ -502,6 +502,7 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::FirstTrailingBit => return format!("firstTrailingBit({a})"),
         Op::BitExtract(signed) => return format!("dx_extract_bits({a}, {b}, {c}, {signed})"),
         Op::BitInsert => return format!("dx_insert_bits({a}, {b}, {c}, {d})"),
+        Op::MaskedSad => return format!("dx_msad({a}, {b}, {c})"),
         Op::FloatToHalf => return format!("dx_pack_half({a})"),
         Op::IAdd => return format!("{a} + {b}"),
         Op::INegate => return format!("{BITS}(0u) - {a}"),
@@ -1588,7 +1589,11 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
         .any(|inst| {
             matches!(
                 inst.operation,
-                Op::BitExtract(_) | Op::BitInsert | Op::FloatToHalf | Op::HalfToFloat
+                Op::BitExtract(_)
+                    | Op::BitInsert
+                    | Op::MaskedSad
+                    | Op::FloatToHalf
+                    | Op::HalfToFloat
             )
         })
         || packed_buffer_access

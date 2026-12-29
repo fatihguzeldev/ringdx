@@ -24,6 +24,7 @@ use std::{
 pub(crate) struct Heap {
     charge: Option<Rc<crate::graphics::AllocationCharge>>,
     sampler: bool,
+    generation: Cell<u64>,
     entries: RefCell<Box<[Option<Rc<Descriptor>>]>>,
     // Exclusive end of initialized descriptors by file. Changing the type of
     // a high entry invalidates only that file, repaired lazily for unbounded
@@ -343,6 +344,7 @@ impl Heap {
             sampler,
             charge,
             entries: RefCell::new(entries.into_boxed_slice()),
+            generation: Cell::new(0),
             ends: Cell::new([Some(0); 4]),
             locks: RefCell::default(),
         }))
@@ -402,6 +404,7 @@ impl Heap {
         let file = descriptor.file() as usize;
         let mut ends = self.ends.get();
         let previous = self.entries.borrow_mut()[index as usize].replace(descriptor);
+        self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(old) = previous
             && old.file() as usize != file
             && ends[old.file() as usize] == Some(index + 1)
@@ -526,10 +529,17 @@ pub(in crate::direct3d::d3d12) struct Link {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArrayKind {
     Buffer(crate::shaders::dxbc::StorageKind, bool, bool),
-    Texture(TextureDimension, crate::shaders::dxbc::ComponentType, u32),
-    Sampler { comparison: bool },
+    Texture(
+        TextureDimension,
+        crate::shaders::dxbc::ComponentType,
+        u32,
+        u64,
+    ),
+    Sampler {
+        comparison: bool,
+    },
 }
-type ArrayKey = (*const Heap, u32, u32, ArrayKind);
+type ArrayKey = (*const Heap, u64, u32, u32, ArrayKind);
 
 // The accepted streams keep the heap identities live. Reuse their volatile
 // rows only during this one ExecuteCommandLists call. Each bound table still
@@ -574,7 +584,12 @@ impl Link {
             Some((
                 count,
                 self.slot,
-                ArrayKind::Texture(dimension, declared.component, declared.samples),
+                ArrayKind::Texture(
+                    dimension,
+                    declared.component,
+                    declared.samples,
+                    declared.feedback_uavs,
+                ),
             ))
         } else if let Some(Projection::Samplers { srv, count }) = self.projection {
             let comparison = table.indexed_sampler_comparison(self.slot)?;
@@ -584,7 +599,9 @@ impl Link {
         };
         if let Some((count, srv, kind)) = indexed {
             let live = self.table.live(self.file, self.offset).min(count);
-            let key = (Rc::as_ptr(heap), index, live, kind);
+            // A volatile overwrite can change only a view or its component
+            // routing, without changing the table's high-water mark.
+            let key = (Rc::as_ptr(heap), heap.generation.get(), index, live, kind);
             if let Some((previous, view)) = shared.views.get_mut(&key) {
                 table.share_array(srv, view, *previous != shared.table)?;
                 *previous = shared.table;

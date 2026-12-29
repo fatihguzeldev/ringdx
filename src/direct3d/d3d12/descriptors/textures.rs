@@ -82,13 +82,15 @@ impl ShaderTable {
         let [width, height, _] = first.layout().extent(base.mip);
         let (native, atlas) = self.0.device.sampled_layer_limits();
         let samples = first.sample_count();
-        // The renderer deduplicates overlapping views and mapped tiles
-        // before packing each format bank across its physical array layers.
-        // Logical layer count alone cannot predict that storage footprint.
-        if total_layers > native / samples && width.max(height) > atlas {
-            return Err(Error::UNSUPPORTED);
-        }
         let volume = array == TextureDimension::D3;
+        // The renderer packs mixed indexed views, independent volume chains
+        // and arrays beyond the physical layer limit. A homogeneous array
+        // fitting natively does not need an atlas, regardless of plane width.
+        let mut requires_atlas = volume || total_layers > native / samples;
+        let mut edge = width.max(height);
+        if volume {
+            edge = edge.max(base.layers);
+        }
         let plane_count = |range: SampleRange| {
             if volume {
                 (0..range.levels)
@@ -110,13 +112,24 @@ impl ShaderTable {
             max_mips = max_mips.max(next.levels);
             count += plane_count(next);
             mixed_aspect |= next.aspect != base.aspect;
+            let mixed = [w, h] != [width, height] || variable_mips || next.format != base.format;
             if texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
-                || (([w, h] != [width, height] || variable_mips || next.format != base.format)
-                    && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
+                || mixed && !declared.indexed
             {
                 return Err(Error::UNSUPPORTED);
             }
+            requires_atlas |= mixed;
+            edge = edge.max(w).max(h);
+            if volume {
+                edge = edge.max(next.layers);
+            }
+        }
+        // Never admit a late outlier just because the first plane fits.
+        // Do not sum logical areas: overlapping views and mapped tiles
+        // share storage after per-format placement on the renderer.
+        if requires_atlas && edge > atlas {
+            return Err(Error::UNSUPPORTED);
         }
         if mixed_aspect {
             // Depth and color planes share the ordinary resource tracker.

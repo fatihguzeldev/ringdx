@@ -9,7 +9,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
     const STATUS: u32 = 96 + 13 * 24;
-    const BYTES: u32 = STATUS + 24;
+    const TAIL: u32 = STATUS + 24;
+    const BYTES: u32 = TAIL + 24;
     let before = renderer.statistics().readbacks;
     // The signed BC4 and BC5 views read the same aligned block. BC5's
     // green endpoint distinguishes the second cube from the first.
@@ -254,6 +255,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let output_address = call!(output, 11, &[]);
     call!(list, 41, &[1, output_address]);
     call!(list, 14, &[1, 1, 1]);
+    // Slide the same open table to its last 129 rows. The same nonuniform
+    // shader now hits the last valid slot, a null, and two out-of-bounds
+    // selectors. None of those lanes may wrap into the first table.
+    call!(list, 31, &[0, gpu + u64::from(SLOTS - 129) * step]);
+    call!(list, 41, &[1, output_address + u64::from(TAIL)]);
+    call!(list, 14, &[1, 1, 1]);
     for (sample, signature, offset) in [(bounded_sample, bounded, 32), (open_sample, root, 64)] {
         call!(list, 25, &[sample]);
         call!(list, 29, &[signature]);
@@ -293,6 +300,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         h.host.words(528, &[u32::MAX, initial, 0x800]);
         call!(list, 26, &[1, 512]);
         call!(list, 15, &[result, offset, resource, 0, size]);
+        if resource == output {
+            let tail = u64::from(TAIL);
+            call!(list, 15, &[result, tail, output, tail, 24]);
+        }
     }
     h.host.words(384, &[2]);
     let size = BLOCKS.len() as u32;
@@ -519,6 +530,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 18, &[late[0], 560, cpu + step * 128]);
     h.host.words(568, &[0x1688]);
     call!(dev, 18, &[late[0], 560, cpu + step * 8]);
+    // The same RTV write is visible through an unswizzled alias here and
+    // through the swizzled and sRGB selectors in the first table.
+    call!(dev, 18, &[late[0], 560, end - step * 128]);
+    call!(dev, 18, &[0, 560, end - step * 119]);
     // R8's missing alpha maps to green, even on a clamped-out sample.
     h.host.words(560, &[61, 4, 0x1698]);
     h.host.words(588, &[1f32.to_bits()]);
@@ -732,6 +747,18 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         if !matches(bits, red) {
             return Err(js(format!(
                 "Indexed sample lane {lane} returned {bits:#x}, expected {red}"
+            )));
+        }
+    }
+    for (lane, (word, red)) in h.bytes()[TAIL as usize..BYTES as usize]
+        .chunks_exact(4)
+        .zip([129., 0., 130., 0., 0., 0.])
+        .enumerate()
+    {
+        let bits = u32::from_le_bytes(word.try_into().unwrap());
+        if !matches(bits, red / 255.) {
+            return Err(js(format!(
+                "Rebased texture table lane {lane} returned {bits:#x}"
             )));
         }
     }

@@ -1404,6 +1404,42 @@ fn check_indexed_volumes(device: &Device, heap: &Heap, table: &ShaderTable) {
         &rows[128 * 8..],
         [3u32, 0].map(u32::to_le_bytes).as_flattened()
     );
+
+    // The depth of each individual chain, not the combined slice count,
+    // must fit the renderer's indexed volume headers.
+    for layers in [64, 65] {
+        let volume = device
+            .create_texture_layout(
+                Layout {
+                    dimension: 4,
+                    width: 1,
+                    height: 1,
+                    layers,
+                    mips: 1,
+                    format: 28,
+                },
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap();
+        heap.write(
+            128,
+            Rc::new(Descriptor::texture_view(&volume, false, volume.full_range()).unwrap()),
+        )
+        .unwrap();
+        if layers == 64 {
+            assert_eq!(
+                table.snapshot().unwrap().textures[1]
+                    .as_ref()
+                    .unwrap()
+                    .depth_or_array_layers,
+                67
+            );
+        } else {
+            assert!(matches!(table.snapshot(), Err(Error::UNSUPPORTED)));
+        }
+    }
 }
 
 #[test]
@@ -1613,7 +1649,13 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         Rc::new(Descriptor::texture_view(&a, false, mapped).unwrap()),
     )
     .unwrap();
-    let clamped = ShaderTable::snapshot(&table).unwrap();
+    // Same heap, slot count, image, and selector. A volatile change still
+    // invalidates the shared table, without modifying the accepted snapshot.
+    let clamped = table.snapshot_with_arrays(&mut shared).unwrap();
+    assert_ne!(
+        clamped.reads[0].as_ref().unwrap().buffer.id(),
+        captured.reads[0].as_ref().unwrap().buffer.id()
+    );
     let view = clamped.textures[1].as_ref().unwrap();
     assert_eq!(view.depth_or_array_layers, 2);
     assert_eq!(view.resource_min_lod, 1.25);
@@ -1656,6 +1698,31 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         .unwrap();
     assert_eq!(&updated[128 * 4..], 2u32.to_le_bytes());
     assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
+
+    // A captured selector fixes the view, not a copy of the source pixels.
+    // The original resource is still the writer and owns the transition.
+    let mut states = crate::direct3d::d3d12::state::GroupStates::new(QueueType::Direct);
+    let read = ResourceState::NON_PIXEL_SHADER_RESOURCE;
+    let copy_dest = ResourceState::COPY_DEST;
+    states.access(&a.color.tracking, copy_dest).unwrap();
+    assert_eq!(
+        captured.validate(&mut states, read),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    states
+        .transition(
+            &a.color.tracking,
+            copy_dest,
+            read,
+            crate::direct3d::d3d12::Transition::Full,
+            0,
+        )
+        .unwrap();
+    captured.validate(&mut states, read).unwrap();
+    let plane = &captured.textures[1].as_ref().unwrap().levels[0];
+    a.color.image.try_write(|p| p[0] = 99).unwrap();
+    assert_eq!(plane.try_read(|p| p[0]), Ok(99));
+    assert_eq!(plane.revision(), a.color.image.revision());
 
     // One typeless image can appear in both linear and sRGB views. The
     // interpretation belongs to the selector, while tracking stays shared.
@@ -1845,9 +1912,44 @@ fn oversized_layers_share_atlas_sheets_and_each_plane_must_fit() {
             .create_texture_2d([edge; 2], format, 1, 0, ResourceState::COMMON)
             .unwrap()
     };
+    // Exactly the native layer count may use over-atlas planes directly.
+    // One additional distinct view forces atlas placement and must fail
+    // before changing the accepted table. A duplicate needs no new layer.
+    let native = count - 1;
+    let too_wide = (65, PixelFormat::Abgr8888);
+    let originals: Vec<_> = (0..native).map(|_| create(too_wide)).collect();
+    for (slot, texture) in originals.iter().enumerate() {
+        heap.write(
+            slot as u32,
+            Rc::new(Descriptor::texture(texture, false).unwrap()),
+        )
+        .unwrap();
+    }
+    let mut shared = SharedArrays::default();
+    let captured = table.snapshot_with_arrays(&mut shared).unwrap();
+    let old = captured.textures[1].as_ref().unwrap();
+    assert_eq!(old.depth_or_array_layers, native);
+    let alias = Rc::new(Descriptor::texture(&originals[0], false).unwrap());
+    heap.write(native, alias.clone()).unwrap();
+    let same = table.snapshot_with_arrays(&mut shared).unwrap();
+    assert_eq!(
+        same.textures[1].as_ref().unwrap().depth_or_array_layers,
+        native
+    );
+    let extra = create(too_wide);
+    heap.write(native, Rc::new(Descriptor::texture(&extra, false).unwrap()))
+        .unwrap();
+    assert!(matches!(
+        table.snapshot_with_arrays(&mut shared),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert_eq!(old.levels[0].id(), originals[0].color.image.id());
+    heap.write(native, alias).unwrap();
+    assert!(table.snapshot_with_arrays(&mut shared).is_ok());
+
     let small = (1, PixelFormat::Abgr8888);
     let large = (8, PixelFormat::Abgr8888);
-    let too_wide = (65, PixelFormat::Abgr8888);
+    let edge = (64, PixelFormat::Argb8888);
     let block = (
         1,
         PixelFormat::Compressed(crate::graphics::CompressedFormat::Bc1Unorm),
@@ -1856,6 +1958,7 @@ fn oversized_layers_share_atlas_sheets_and_each_plane_must_fit() {
         (small, large),
         (large, small),
         (small, block),
+        (small, edge),
         (block, small),
         (small, too_wide),
     ] {

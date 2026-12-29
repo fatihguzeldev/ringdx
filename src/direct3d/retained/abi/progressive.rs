@@ -52,7 +52,7 @@ impl Source {
         deferred: bool,
     ) -> Result<()> {
         if !deferred {
-            let generation = mesh.begin_guest_load(|| {})?;
+            let generation = mesh.begin_native_load(|| {})?;
             let result = (|| {
                 self.bytes = xfile::read(self.reader.as_mut()).map_err(|_| Error::BAD_PM_DATA)?;
                 mesh.check_generation(generation)?;
@@ -66,7 +66,7 @@ impl Source {
         }
         let stage = Rc::new(RefCell::new(Some(Stage::Reading(self))));
         let lease = stage.clone();
-        let generation = mesh.begin_guest_load(move || {
+        let generation = mesh.begin_native_load(move || {
             lease.borrow_mut().take();
         })?;
         let request = ProgressiveLoad {

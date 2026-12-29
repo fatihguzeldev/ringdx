@@ -241,7 +241,9 @@ impl ProgressiveMesh {
             bytes
         };
         let model = decode(payload)?;
-        let generation = self.begin_load(model.header, || {})?;
+        model.header.validate()?;
+        let generation = self.begin_native_load(|| {})?;
+        self.describe(generation, model.header)?;
         let result = started(generation)
             .and_then(|_| self.publish(generation, model, files))
             .and_then(|splits| self.finish(generation, splits));

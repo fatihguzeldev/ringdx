@@ -19,9 +19,9 @@ impl Requested {
 }
 
 impl ProgressiveMesh {
-    /// The guest Load operation follows the available detail by default. The
+    /// The native Load operation follows the available detail by default. The
     /// explicit begin_load/commit_base/complete API starts at the supplied base.
-    pub(in crate::direct3d::retained) fn begin_guest_load(
+    pub(in crate::direct3d::retained) fn begin_native_load(
         &self,
         cancel: impl FnOnce() + 'static,
     ) -> Result<LoadGeneration> {

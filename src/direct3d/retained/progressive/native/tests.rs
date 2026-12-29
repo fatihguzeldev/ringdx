@@ -17,6 +17,8 @@ fn sdk_binary_inline_data_tracks_detail_in_selected_and_nested_scenes() -> Resul
     };
     let pm = pm.clone();
     assert_eq!(pm.name(), "Fan");
+    assert_eq!(pm.counts()?, (5, 4));
+    pm.set_detail(0.)?;
     assert_eq!(pm.counts()?, (3, 1));
     assert_eq!(pm.vertex_range()?, 3..=5);
     assert_eq!(pm.face_range()?, 1..=4);
@@ -45,6 +47,7 @@ fn sdk_binary_inline_data_tracks_detail_in_selected_and_nested_scenes() -> Resul
         &mut (),
     )?;
     let pm = f.resolve::<ProgressiveData>(selected.selected[0])?;
+    assert_eq!(pm.counts()?, (5, 4));
     assert_eq!(selected.root.visuals(), [Visual::Progressive(pm)]);
     Ok(())
 }

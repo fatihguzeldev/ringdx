@@ -120,6 +120,10 @@ async function verifyDxgiMedia(probe) {
           expected = Array(3).fill((pixel + 1) * 10).concat(255);
         } else if (frame === 5) {
           expected = [255, 0, 0, 128];
+        } else if (frame === 6 || frame === 7) {
+          expected = pixel % 4 < 2 ? [118, 188, 255, 128] : [67, 137, 0, 128];
+        } else if (frame === 8) {
+          expected = [0, 0, 0, 128];
         }
         if (expected.some((channel, component) => Math.abs(channel - bytes[offset + component]) > 1)) {
           throw Error(`DXGI media frame ${frame}, pixel ${offset / 4} expected ${expected}, got ${bytes.slice(offset, offset + 4)}`);
@@ -132,7 +136,7 @@ async function verifyDxgiMedia(probe) {
     GPUCommandEncoder.prototype.beginRenderPass = render;
     GPUCommandEncoder.prototype.copyTextureToTexture = copy;
   }
-  if (frames !== 6 || passes !== 3 || copies !== 0 || transformed !== 2 || identity !== 1 || maps !== 0) {
+  if (frames !== 9 || passes !== 3 || copies !== 0 || transformed !== 5 || identity !== 1 || maps !== 0) {
     throw Error(`DXGI media measured ${frames} frames, ${passes} video passes, ${copies} video copies, ${transformed} transformed passes, ${identity} identity copies, ${maps} maps`);
   }
 }

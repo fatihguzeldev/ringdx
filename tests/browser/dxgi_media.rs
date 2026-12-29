@@ -281,6 +281,27 @@ async fn verify_dxgi_crop_and_matrix(
         .map_err(js)?;
     wait_for_flip_canvas(renderer, window).await?;
     capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(5.))?;
+
+    // Each linear input maps to the matching sRGB byte. Scale to the full
+    // canvas and apply a non-identity red gamma ramp with straight alpha.
+    let gamma = std::rc::Rc::new(std::array::from_fn(|channel| {
+        std::array::from_fn(|i| (if channel == 0 { 255 - i } else { i }) as u16 * 257)
+    }));
+    let linear: Vec<_> = [0.25f32, 0.5, 1., 0.5, 0.5, 0.25, 0., 0.5].into_iter()
+        .flat_map(|v| half::f16::from_f32(v).to_le_bytes()).collect();
+    for (i, (width, format, bytes)) in [
+        (2, PixelFormat::Typed(ringdx::graphics::TypedFormat::Rgba16Float), linear),
+        (2, PixelFormat::Abgr8888Srgb, vec![137,188,255,128,188,137,0,128]),
+        (1, PixelFormat::Abgr8888, vec![255,0,0,128]),
+    ].into_iter().enumerate() {
+        let image = Image::from_bytes(width, 1, format, bytes.len() as u32, bytes).map_err(js)?;
+        let mut frame = presentation(PresentationTransform::default(), 2);
+        frame.gamma = Some(&gamma);
+        frame.rotation = if i == 2 {2} else {1};
+        renderer.with_present_window(window,0,|r|r.present_flip_image(&image, frame)).map_err(js)?;
+        wait_for_flip_canvas(renderer,window).await?;
+        capture.call1(&JsValue::UNDEFINED,&JsValue::from_f64(6. + i as f64))?;
+    }
     Ok(())
 }
 

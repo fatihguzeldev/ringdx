@@ -94,8 +94,12 @@ impl ShaderTable {
             w.max(h) <= atlas
                 || folding
                     && declared.indexed
-                    && !matches!(r.format, crate::graphics::PixelFormat::Compressed(_))
-                    && crate::graphics::modern::folded_plane(w, h, atlas).is_some()
+                    && crate::graphics::modern::atlas::Sheets::covering(
+                        u64::from(w) * u64::from(h),
+                        atlas,
+                        native,
+                    )
+                    .is_some()
         };
         let mut fits_atlas = fits(width, height, base);
         let plane_count = |range: SampleRange| {

@@ -1307,7 +1307,7 @@ pub trait Renderer {
     fn sampled_atlas_extent(&self) -> u32 {
         0
     }
-    /// The sampled atlas can repack long dense rows without changing
+    /// The sampled atlas can span dense planes across sheets without changing
     /// shader-visible dimensions or requiring another texture binding.
     fn supports_folded_atlas_planes(&self) -> bool {
         false

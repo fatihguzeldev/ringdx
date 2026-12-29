@@ -9,6 +9,7 @@ pub use crate::shaders::dxbc::{
 use crate::shaders::{ShaderStage, dxbc::ComponentType};
 use std::{ops::Range, rc::Rc};
 
+pub(crate) mod atlas;
 mod buffer_target;
 mod buffers;
 mod color;
@@ -28,6 +29,7 @@ pub(crate) use vertex_format::{vertex_component_type, vertex_format_for_dxgi};
 /// planes use row-major offsets with a power-of-two pitch. Keeping both
 /// axes near sqrt(area) avoids allocating a square of the longest edge
 /// when two descriptors have opposite aspect ratios.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn folded_plane(width: u32, height: u32, limit: u32) -> Option<[u32; 2]> {
     let longest = width.max(height);
     if limit == 0

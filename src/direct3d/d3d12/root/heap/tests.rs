@@ -1965,9 +1965,20 @@ fn folded_layers_keep_shader_dimensions_and_the_physical_sheet_limit() {
         assert_eq!(folded_plane(1, 16384, limit), Some([128, 128]));
         assert_eq!(folded_plane(73, 31, limit), None);
     }
-    // A single extra row would exceed a 128x128 sheet. It must fail even
-    // if a previous selector aliases the original, valid resource.
-    let too_large = make([16384, 2]);
+    // Each plane can cross a sheet while the previous capture and its
+    // aliases retain their original shape.
+    let wider = make([16384, 2]);
+    let taller = make([3, 16384]);
+    write(127, &taller);
+    write(128, &wider);
+    let expanded = ShaderTable::snapshot(&table).unwrap();
+    let spans = expanded.textures[1].as_ref().unwrap();
+    assert_eq!(spans.depth_or_array_layers, 4);
+    assert_eq!(spans.levels[1].id(), wide.color.image.id());
+    assert_eq!(spans.levels[2].id(), taller.color.image.id());
+    assert_eq!(spans.levels[3].id(), wider.color.image.id());
+    // A single view larger than all 256 sheets cannot be realized.
+    let too_large = make([16384, 257]);
     write(128, &too_large);
     assert!(matches!(
         ShaderTable::snapshot(&table),

@@ -69,7 +69,14 @@ fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32
         }
         let offset = u32(position.y) * dims.x + u32(position.x);
         let shift = placement.w & 31u;
-        local = vec2i(vec2u(offset & ((1u << shift) - 1u), offset >> shift));
+        let mask = (1u << shift) - 1u;
+        if (placement.w & 0x40000000u) != 0u {
+            let address = placement.x + offset;
+            let xy = vec2u(address & mask, (address >> shift) & mask);
+            let sheet = placement.z + (address >> (2u * shift));
+            return textureLoad(dx_atlas_pixels, vec2i(xy), i32(sheet), 0);
+        }
+        local = vec2i(vec2u(offset & mask, offset >> shift));
     }
     let coordinate = local + vec2<i32>(placement.xy);
     /* DXBC compressed atlas loads */

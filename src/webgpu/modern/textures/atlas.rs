@@ -1133,7 +1133,66 @@ fn place(
     rows: &mut [[u32; 4]],
     limits: &wgpu::Limits,
 ) -> Result<wgpu::Extent3d> {
+    use crate::graphics::modern::atlas::Sheets;
+
     let max = limits.max_texture_dimension_2d;
+    if planes[0].bank == 0 {
+        // Keep block-compressed banks in their native format. Ordinary
+        // sampled pixels can cross layers without additional bindings.
+        let area = planes
+            .iter()
+            .filter(|plane| plane.sparse.is_none())
+            .map(|p| u64::from(p.image.width()) * u64::from(p.image.height()))
+            .sum::<u64>();
+        if area > u64::from(Sheets::PREFERRED.min(max)).pow(2) {
+            planes.sort_unstable_by_key(|plane| plane.sparse.is_some());
+            let n = planes.partition_point(|p| p.sparse.is_none());
+            let (dense, sparse) = planes.split_at_mut(n);
+            // Tiled reads use rectangular pages. Place them in trailing
+            // layers, preserving page aliases and the residency lookup.
+            sparse.sort_unstable_by_key(|plane| {
+                let (w, h) = plane.size();
+                std::cmp::Reverse((h, w))
+            });
+            let layers = limits.max_texture_array_layers;
+            let mut budget = layers;
+            while let Some(sheets) = Sheets::covering(area, max, budget) {
+                let edge = sheets.edge;
+                let free = layers - sheets.layers;
+                let tail = if sparse.is_empty() {
+                    Some(0)
+                } else if free != 0
+                    && sparse.iter().all(|p| {
+                        let (w, h) = p.size();
+                        w <= edge && h <= edge
+                    })
+                {
+                    pack(sparse, edge, edge, free, |row, mut pos| {
+                        pos[2] += sheets.layers;
+                        rows[row] = pos;
+                    })
+                    .map(|extent| extent.depth_or_array_layers)
+                } else {
+                    None
+                };
+                if let Some(tail) = tail {
+                    let mut first = 0;
+                    for plane in dense {
+                        rows[plane.row] = sheets.placement(first);
+                        first += u64::from(plane.image.width()) * u64::from(plane.image.height());
+                        plane.folded = None;
+                    }
+                    return Ok(wgpu::Extent3d {
+                        width: edge,
+                        height: edge,
+                        depth_or_array_layers: sheets.layers + tail,
+                    });
+                }
+                // Reduce the dense layer budget to require a wider sheet.
+                budget = sheets.layers - 1;
+            }
+        }
+    }
     let mut width = 1;
     let mut height = 1;
     let mut area = 0u64;

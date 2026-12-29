@@ -295,6 +295,8 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
 
 #[derive(Default)]
 pub(super) struct TestDesktop {
+    next: RefCell<Option<dxgi::CaptureFrame>>,
+    revoked: Cell<bool>,
     sequence: Cell<u64>,
     available: RefCell<crate::graphics::BlitCompletion>,
 }
@@ -315,9 +317,15 @@ impl dxgi::CaptureSource for Rc<TestDesktop> {
     }
 
     fn poll(&self, after: u64) -> dxgi::Result<dxgi::CapturePoll> {
+        if self.revoked.get() {
+            return Err(dxgi::Error::ACCESS_LOST);
+        }
         let sequence = self.sequence.get();
         if sequence <= after {
             return Ok(dxgi::CapturePoll::Pending(self.available.borrow().clone()));
+        }
+        if let Some(frame) = self.next.take() {
+            return Ok(dxgi::CapturePoll::Frame(Box::new(frame)));
         }
         let image = crate::graphics::Image::new(2, 2, crate::graphics::PixelFormat::Argb8888)?;
         image.replace_bytes(&[27; 16])?;
@@ -336,6 +344,9 @@ impl dxgi::CaptureSource for Rc<TestDesktop> {
         })))
     }
 }
+
+#[path = "tests_capture_sequence.rs"]
+mod capture_sequence;
 
 #[test]
 fn duplicate_output1_falls_back_to_desktop_and_shares_legacy_claim() {

@@ -199,11 +199,16 @@ fn waitable_handle_preserves_pointer_width_and_crop_is_generation_scoped() {
 
 #[derive(Default)]
 struct TrimBackend {
+    loss: crate::graphics::DeviceLoss,
+    shown: u32,
     submissions: Cell<u32>,
     cleanup: Cell<u32>,
     pending: BlitCompletion,
 }
 impl Renderer for TrimBackend {
+    fn device_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+        Some(self.loss.clone())
+    }
     fn with_present_window<T>(
         &mut self,
         _: u64,
@@ -219,6 +224,7 @@ impl Renderer for TrimBackend {
         &mut self,
         _: &crate::graphics::Image,
     ) -> std::result::Result<(), RenderError> {
+        self.shown += 1;
         Ok(())
     }
     fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
@@ -247,6 +253,124 @@ impl Renderer for TrimBackend {
         _: u32,
     ) -> std::result::Result<(), RenderError> {
         unreachable!()
+    }
+}
+
+// CloseHandle is a host operation. Drop only the guest table entry, while the
+// chain and any submitted frame continue to own their event and receipts.
+fn close_guest_handle(host: &mut Guest, handle: u64) -> bool {
+    handle == host.base + 712 && host.dxgi13.event.take().is_some()
+}
+
+#[test]
+fn closing_the_guest_latency_handle_preserves_present_across_hide_resize_and_loss() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = TrimBackend::default();
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let chain = ready(CreatedSwapChain::create(
+            &factory,
+            &mut renderer,
+            device,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 4,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 3,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: 412,
+                    extent: [4, 4],
+                },
+            },
+            dxgi::SwapChainDetails {
+                flags: 0x40,
+                versioned: true,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let chain = Rc::new(RefCell::new(swap_chain::Chain::Immediate(chain)));
+        let mut process = Process::new(factory);
+        let output = host.base + 16;
+        process
+            .output(
+                &mut host,
+                output,
+                Object::SwapChain(chain),
+                Interface::DxgiSwapChain2,
+            )
+            .unwrap();
+        let guest_chain = memory::pointer(&host, output).unwrap();
+        let acquire = |host: &mut Guest, process: &mut Process, renderer: &mut TrimBackend| {
+            let call = frame(host, [guest_chain, 0, 0, 0]);
+            let result = ready(process.invoke_frame(host, renderer, 33, call)).unwrap();
+            let ReturnValue::Pointer(handle) = result.value else {
+                panic!("missing wait handle")
+            };
+            assert_eq!(handle, host.base + 712);
+            handle
+        };
+        let handle = acquire(&mut host, &mut process, &mut renderer);
+        assert_eq!(ready(host.dxgi13.event.as_ref().unwrap().wait()), Ok(()));
+        assert!(!close_guest_handle(&mut host, handle + 8));
+        assert!(close_guest_handle(&mut host, handle));
+        assert!(!close_guest_handle(&mut host, handle));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, guest_chain, 8, &[0, 0])),
+            Ok(0)
+        );
+        assert_eq!(renderer.shown, 1);
+
+        // Minimize the window while the previous flip is pending. Unlike
+        // blt chains, flip chains continue to present when not visible.
+        host.resizable_window = Some([0, 0]);
+        let first = renderer.pending.clone();
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        {
+            let mut next =
+                std::pin::pin!(process.invoke(&mut host, &mut renderer, guest_chain, 8, &[0, 0]));
+            assert!(next.as_mut().poll(&mut context).is_pending());
+            first.complete();
+            assert_eq!(next.poll(&mut context), std::task::Poll::Ready(Ok(0)));
+        }
+        assert_eq!(renderer.shown, 2);
+        host.resizable_window = Some([4, 4]);
+        for extent in [8, 6, 4] {
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut renderer,
+                    guest_chain,
+                    13,
+                    &[3, extent, extent, 0, 0x40]
+                )),
+                Ok(0)
+            );
+        }
+        let handle = acquire(&mut host, &mut process, &mut renderer);
+        let event = host.dxgi13.event.as_ref().unwrap().clone();
+        assert_eq!(ready(event.wait()), Ok(()));
+        renderer.pending = BlitCompletion::default();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, guest_chain, 8, &[0, 0])),
+            Ok(0)
+        );
+        let mut wait = std::pin::pin!(event.wait());
+        assert!(wait.as_mut().poll(&mut context).is_pending());
+        renderer.loss.report();
+        assert_eq!(
+            wait.poll(&mut context),
+            std::task::Poll::Ready(Err(dxgi::Error::DEVICE_REMOVED))
+        );
+        assert!(close_guest_handle(&mut host, handle));
+        renderer.pending.complete();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, guest_chain, 8, &[0, 0])),
+            Err(Error::DEVICE_REMOVED)
+        );
+        assert_eq!(ready(event.wait()), Err(dxgi::Error::DEVICE_REMOVED));
     }
 }
 

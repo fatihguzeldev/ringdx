@@ -94,6 +94,20 @@ async function run() {
     await check("D3D12 indirect execution", () => candidate.verify_d3d12(observer.phase));
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
+    await check("Direct2D HWND and bottom-up HDC", async () => {
+      const canvas = document.createElement("canvas");
+      const output = document.createElement("canvas");
+      canvas.width = canvas.height = output.width = output.height = 4;
+      const ctx = output.getContext("2d", {willReadFrequently:true});
+      await candidate.verify_d2d_window(canvas, () => {
+        ctx.drawImage(canvas, 0, 0);
+        const rgba = ctx.getImageData(0, 0, 4, 4).data;
+        for (let i = 0; i < 16; ++i) {
+          const pixel = String(rgba.subarray(i*4, i*4+4));
+          if (pixel !== (i === 0 ? "0,0,255,255" : "255,0,0,255")) throw Error(`HWND at ${i}: ${pixel}`);
+        }
+      });
+    });
     await check("Direct2D clipped effects and cache invalidation", () => candidate.verify_effects());
     const bitmapLevel = await check("Direct2D guest bitmap readback", async () => {
       const level = await candidate.verify_bitmap_readback();

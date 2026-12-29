@@ -521,6 +521,21 @@ impl ringdx::direct3d11::abi::Host for FeatureLevelGuest {
         Ok(())
     }
     fn interface(&self, address: u64) -> ringdx::direct3d11::Result<ringdx::direct3d11::abi::InterfaceRef> { self.reference(address) }
+    fn dxgi_gdi_available(&self) -> bool {
+        self.window.is_some_and(|(handle,_)| handle == D2D_WINDOW)
+    }
+    fn dwrite_gdi(&mut self) -> Option<&mut dyn ringdx::directwrite::GdiHost> {
+        if self.dxgi_gdi_available() { Some(self) } else { None }
+    }
+    fn open_dxgi_dc(&mut self, pixels: &[u8], size: [u32;2], pitch: u32, format: PixelFormat, discard: bool)
+        -> ringdx::direct3d11::Result<Box<dyn ringdx::direct3d11::abi::DxgiDc>> {
+        if !self.dxgi_gdi_available() || pitch != size[0]*4 || format!=PixelFormat::Argb8888
+            || size != if discard {[2,2]} else {[4,4]} || pixels.len() != (pitch*size[1]) as usize {
+            return Err(ringdx::direct3d11::Error::INVALID_CALL);
+        }
+        self.memory[1024..1024+pixels.len()].copy_from_slice(pixels);
+        Ok(Box::new(DcWrite{copy:!discard}))
+    }
     fn window_extent(&self, handle: u64) -> ringdx::direct3d11::Result<[u32; 2]> {
         self.window.filter(|(window, _)| *window == handle)
             .map(|(_, extent)| extent).ok_or(ringdx::direct3d11::Error::INVALID_CALL)

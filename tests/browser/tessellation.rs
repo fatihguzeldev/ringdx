@@ -153,7 +153,7 @@ impl Probe {
             device.create_multisampled_texture_2d(desc, samples)
         }.map_err(js)?;
         let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
-        let vertex_shader = if patches == 1 {
+        let vertex_shader = if patches <= 1 {
             modern_shader_bytes::terminal_vertex_id_patch_input(0)
         } else {
             modern_shader_bytes::geometry_vertex_shader()
@@ -221,28 +221,26 @@ impl Probe {
         let before_reads = renderer.statistics().readbacks;
         let timings = js_sys::Array::new();
         let query = device.create_occlusion_query().map_err(js)?;
-        for index in 0..=repetitions {
+        for index in 0..=repetitions + 1 {
             context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
             renderer.wait().await.map_err(js)?;
             let start = js_now()?;
-            if index == repetitions {
+            if index > repetitions {
                 context.begin_occlusion_query(&query).map_err(js)?;
             }
             context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
-            if index == repetitions {
+            if index > repetitions {
                 context.end_occlusion_query(renderer, &query).map_err(js)?;
             }
             renderer.wait().await.map_err(js)?;
-            if index != 0 {
-                timings.push(&JsValue::from_f64(js_now()? - start));
-            }
+            timings.push(&JsValue::from_f64(js_now()? - start));
         }
         if renderer.statistics().readbacks != before_reads || map_count()? != before_maps {
             return Err(js("Dense opaque tessellation mapped its arguments or query results"));
         }
         let passed = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
             .ok_or_else(|| js("Dense tessellation returned no occlusion data"))?;
-        if passed == 0 { return Err(js("Dense tessellation covered no samples")); }
+        if (passed == 0) != (patches == 0) { return Err(js("Wrong empty/nonempty tessellation coverage")); }
         if width == 3840 && patches > 4 {
             // Each even patch passes depth and covers half of the central half-width,
             // half-height rectangle. The integer 4K edges cover half its sample positions.

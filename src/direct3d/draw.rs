@@ -361,7 +361,7 @@ impl Device {
         Ok(())
     }
 
-    fn resolve_packet(
+    pub(super) fn resolve_packet(
         &self,
         state: &Values,
         viewport: Viewport,

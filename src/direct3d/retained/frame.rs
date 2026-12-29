@@ -141,6 +141,7 @@ pub struct FrameData {
     bounds: Option<Bounds>,
     pub(super) traversal: u32,
     pub(super) background: u32,
+    pub(super) node: Node,
 }
 impl Default for FrameData {
     fn default() -> Self {
@@ -153,6 +154,7 @@ impl Default for FrameData {
             bounds: None,
             traversal: 3,
             background: 0xff000000,
+            node: Node::default(),
         }
     }
 }
@@ -342,5 +344,10 @@ impl Frame {
     }
     pub fn background(&self) -> u32 {
         self.data().background
+    }
+}
+impl FrameData {
+    pub(super) fn world_revision(&self) -> u64 {
+        self.world.revision
     }
 }

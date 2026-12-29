@@ -73,7 +73,10 @@ pub(super) fn clip_indices(
             let input = std::mem::take(&mut poly);
             let mut prev = *input.last().unwrap();
             for curr in input {
-                if (prev.1[axis] < 0.) != (curr.1[axis] < 0.) {
+                // An on-plane endpoint already enters the polygon as a vertex.
+                if (prev.1[axis] < 0. && curr.1[axis] > 0.)
+                    || (prev.1[axis] > 0. && curr.1[axis] < 0.)
+                {
                     poly.push(intersection(prev, curr, axis))
                 }
                 if curr.1[axis] >= 0. {

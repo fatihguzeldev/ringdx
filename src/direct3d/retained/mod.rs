@@ -1,6 +1,12 @@
 //! Direct3D Retained Mode. The host owns guest addresses, vtables and callbacks.
 //! All interface generations share these objects and their Immediate Mode targets.
 mod frame;
+mod scene;
+pub use scene::*;
+mod render;
+pub use render::*;
+mod pick;
+pub use pick::*;
 mod mesh;
 pub use mesh::*;
 mod texture;

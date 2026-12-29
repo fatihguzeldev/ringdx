@@ -188,3 +188,105 @@ fn indexed_mesh_edits_validate_before_publication() -> Result<()> {
     assert_eq!(m.bounds().unwrap().max, [3., 2., 0.]);
     Ok(())
 }
+
+#[test]
+fn clear_render_update_flip_render_and_pick() -> Result<()> {
+    use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc, Version as DD};
+    use crate::graphics::PixelFormat;
+    let dd = DirectDraw::new(DD::V7);
+    dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })?;
+    let front = dd.create_surface(SurfaceDesc::flip_chain(32, 32, PixelFormat::Xrgb8888, 1))?;
+    let back = front.back_buffer(0)?;
+    let f = Direct3DRMCreate()?.query_interface(Class::Factory.iids()[2])?;
+    let d = f.device_from_surface(&back)?;
+    let first = back.render_image()?.id();
+    assert!(Rc::ptr_eq(&d.immediate2()?, &d.immediate()));
+    let root = f.create_frame(None)?;
+    let node = f.create_frame(Some(&root))?;
+    let mesh = triangle(&f)?;
+    let camera = f.create_frame(None)?;
+    let v = f.create_viewport(&d, &camera, crate::direct3d::Viewport::full(32, 32))?;
+    node.add_visual(Visual::Mesh(mesh.clone()))?;
+    let light = f.create_light(Default::default())?;
+    root.add_light(&light)?;
+    let mut r = Recorder::default();
+    v.clear(&mut r, &root, 7)?;
+    let count = Rc::new(Cell::new(0));
+    let n = count.clone();
+    d.on_update(move |_| {
+        n.set(n.get() + 1);
+        Ok(())
+    })?;
+    assert_eq!(v.render(&mut r, &root)?.triangles, 1);
+    d.update()?;
+    front.flip(None)?;
+    let second = back.render_image()?.id();
+    assert_ne!(first, second);
+    let stats = v.render(&mut r, &root)?;
+    assert_eq!(stats.reused, 1);
+    assert_eq!(stats.transformed, 0);
+    assert_eq!(r.draws[0].0, first);
+    assert_eq!(r.draws[1].0, second);
+    assert_eq!(r.clears, [first]);
+    assert_eq!(r.prepared[0], r.prepared[1]);
+    assert_eq!(count.get(), 1);
+    let hit = v.pick(&root, 16., 16., 28)?.remove(0);
+    assert_eq!(hit.frame, node);
+    assert_eq!(hit.face, Some(mesh.face(0)?));
+    assert_eq!(hit.uv, Some([0.; 2]));
+    assert_eq!(hit.normal, Some([0., 0., -1.]));
+    assert!(v.pick(&root, 0., 0., 0)?.is_empty());
+    assert!(v.pick(&root, 32., 0., 0).is_err());
+    let s = f.create_shadow(&mesh, &light, [0., 0., 1., -3.])?;
+    node.add_visual(Visual::Shadow(s))?;
+    assert_eq!(v.render(&mut r, &root)?.draws, 2);
+    let hits = v.pick(&root, 16., 16., 0)?;
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[1].point[2], 3.);
+    Ok(())
+}
+#[test]
+fn callbacks_clip_and_material_only_change() -> Result<()> {
+    let f = Direct3DRMCreate()?;
+    let d = f.create_device(64, 64)?;
+    let root = f.create_frame(None)?;
+    let v = f.create_viewport(&d, &root, crate::direct3d::Viewport::full(64, 64))?;
+    let mesh = triangle(&f)?;
+    let clipped = f.create_clipped_visual(&mesh)?;
+    let plane = clipped.add_plane([1., 0., 0., 0.])?;
+    let material = f.create_material(Default::default())?;
+    root.set_appearance(
+        Appearance {
+            material: Some(material.clone()),
+            texture: None,
+        },
+        true,
+    )?;
+    root.add_visual(Visual::Clipped(clipped.clone()))?;
+    let mut r = Recorder::default();
+    v.clear(&mut r, &root, 7)?;
+    assert_eq!(v.render(&mut r, &root)?.triangles, 1);
+    material.set_material(crate::direct3d::Material {
+        diffuse: [0., 1., 0., 1.],
+        ..Default::default()
+    })?;
+    assert_eq!(v.render(&mut r, &root)?.prepared_bytes, 0);
+    clipped.replace_plane(plane, [1., 0., 0., -2.])?;
+    assert_eq!(v.render(&mut r, &root)?.culled, 1);
+    assert!(v.pick(&root, 32., 32., 0)?.is_empty());
+    clipped.remove_plane(plane)?;
+    let calls = Rc::new(Cell::new(0));
+    let n = calls.clone();
+    let u = f.create_user_visual(move |reason, frame, _| {
+        n.set(n.get() + 1);
+        if reason == VisualReason::CanSee {
+            frame.remove_visual(&frame.visuals()[1])?
+        }
+        Ok(true)
+    })?;
+    root.add_visual(Visual::User(u))?;
+    v.render(&mut r, &root)?;
+    v.render(&mut r, &root)?;
+    assert_eq!(calls.get(), 2);
+    Ok(())
+}

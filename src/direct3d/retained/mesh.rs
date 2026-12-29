@@ -207,6 +207,7 @@ pub struct MeshData {
     bounds: Option<Bounds>,
     changes: Changes,
     pub(super) revision: u64,
+    pub(super) snapshot: Option<Rc<[Group]>>,
     children: Vec<Mesh>,
     pub(super) traversal: u32,
 }
@@ -302,6 +303,9 @@ impl Face {
     pub fn set_appearance(&self, value: Appearance) -> Result<()> {
         value.validate(&self.factory())?;
         let old = std::mem::replace(&mut self.edit().appearance, value);
+        if let Some(owner) = self.data().owner.upgrade() {
+            owner.value.borrow_mut().snapshot = None;
+        }
         self.touch();
         drop(old);
         Ok(())
@@ -351,6 +355,7 @@ impl Mesh {
     }
     fn changed(&self, d: &mut MeshData) {
         d.revision = self.0.meta.session.revision();
+        d.snapshot = None;
         self.touch()
     }
     pub fn bounds(&self) -> Option<Bounds> {

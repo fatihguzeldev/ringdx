@@ -1973,10 +1973,30 @@ impl Probe {
         let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
         let before_maps = map_count()?;
         let reads = renderer.statistics().readbacks;
-        context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
+        // The first packet comes from a dispatch. Rewrite its vertex count through
+        // a second UAV's hidden counter while reusing the same recorded draws.
+        let counter = device.create_buffer_unordered_access_view_with_counter(
+            &packet, 0..4, ringdx::direct3d11::UavCounter::Counter,
+        ).map_err(js)?;
+        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+        context.begin_pipeline_statistics(&statistics).map_err(js)?;
+        for vertices in [None, Some(0), Some(3)] {
+            if let Some(value) = vertices {
+                context.set_compute_unordered_access_view_with_initial_count(0, Some(&counter), value).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.copy_structure_count(renderer, &packet, 0, &counter).map_err(js)?;
+            }
+            context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
+        }
+        context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != reads || map_count()? != before_maps {
             return Err(js("Predicated 8x raster replay mapped GPU control state"));
+        }
+        let result = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?
+            .ok_or_else(|| js("missing replay statistics"))?;
+        if result.ia_vertices != 6 || result.ia_primitives != 2 {
+            return Err(js(format!("unexpected predicated replay counts {result:?}")));
         }
         let staging = device.create_buffer(BufferDesc {
             byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
@@ -1985,7 +2005,7 @@ impl Probe {
             context.copy_buffer_with_renderer(renderer, &staging, buffer).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
             let mut expected = guard;
-            expected[5] += slot as u32 + 1;
+            expected[5] += 2 * (slot as u32 + 1);
             if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
                 return Err(js(format!("Predicated 8x replay wrote the wrong data in UAV {slot}: {:?}", map.bytes())));
             }

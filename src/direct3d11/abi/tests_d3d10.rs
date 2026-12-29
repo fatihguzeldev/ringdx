@@ -461,3 +461,114 @@ fn d3d10_clear_state_releases_private_com_references_on_retired_children() {
         );
     }
 }
+
+#[test]
+fn d3d10_initial_data_stops_at_last_texel_and_preserves_failed_outputs() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let device = device10(&mut process, &mut host, false);
+        let size = memory::pointer_bytes(&host);
+        let out = host.base + 64;
+        let initial = host.base + 256;
+        // Last subresource of two 1D layers (2 texels), then last 2x2x2
+        // volume mip with padded rows and slices. Final padding is not required.
+        for (method, desc, levels, bytes) in [
+            (72, vec![4, 2, 2, 45, 3, 0, 0x20000, 0], 4, 8),
+            (74, vec![4, 4, 4, 2, 28, 0, 0x20, 0, 0], 2, 96 + 20 + 8),
+        ] {
+            let desc = store_words(&mut host, 128, &desc);
+            let mut record = 256;
+            for _ in 0..levels {
+                let ptr = host.base + 384;
+                host.store(record, &ptr.to_le_bytes()[..size]);
+                store_words(&mut host, record + size, &[20, 96]);
+                record += size + 8;
+            }
+            let last = record - (size + 8);
+            let start = host.base + host.memory.len() as u64 - bytes;
+            host.store(last, &(start + 1).to_le_bytes()[..size]);
+            host.store(64, &[0xcd; 12]);
+            assert!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut Backend,
+                    device,
+                    method,
+                    &[desc, initial, out]
+                ))
+                .is_err()
+            );
+            assert_eq!(&host.memory[64..76], &[0xcd; 12]);
+            host.store(last, &start.to_le_bytes()[..size]);
+            ready(process.invoke(
+                &mut host,
+                &mut Backend,
+                device,
+                method,
+                &[desc, initial, out],
+            ))
+            .unwrap();
+            let texture = memory::pointer(&host, out).unwrap();
+            assert_ne!(texture, 0);
+            host.store(64, &[0xcd; 12]);
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut Backend, device, 75, &[texture, 0, out])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(&host.memory[64..76], &[0xcd; 12]);
+        }
+    }
+}
+
+#[test]
+fn d3d10_accepts_compiler_blobs_and_checks_lod_opcode_and_profile_independently() {
+    use crate::direct3d11::test_dxbc::lod_pixel_shader;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for revision in [false, true] {
+            let mut host = Guest::new(width);
+            host.memory.resize(4096, 0);
+            let mut process = Process::new(factory());
+            let device = device10(&mut process, &mut host, revision);
+            let out = host.base + 64;
+            for (method, blob, valid) in [
+                (
+                    79,
+                    include_bytes!("../../../tests/support/dxbc_level9/vertex_9_1.dxbc").as_slice(),
+                    true,
+                ),
+                (
+                    82,
+                    include_bytes!("../../../tests/support/dxbc_level9/color_9_1.dxbc").as_slice(),
+                    true,
+                ),
+                (82, &lod_pixel_shader(0x40, 3), false),
+                (82, &lod_pixel_shader(0x41, 3), revision),
+            ] {
+                let input = host.store(128, blob);
+                host.store(64, &[0xcd; 12]);
+                let result = ready(process.invoke(
+                    &mut host,
+                    &mut Backend,
+                    device,
+                    method,
+                    &[input, blob.len() as u64, out],
+                ));
+                if valid {
+                    result.unwrap();
+                    assert_ne!(memory::pointer(&host, out).unwrap(), 0);
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(if blob == lod_pixel_shader(0x40, 3) {
+                            Error::INVALID_ARGUMENT
+                        } else {
+                            Error::UNSUPPORTED
+                        })
+                    );
+                    assert_eq!(&host.memory[64..76], &[0xcd; 12]);
+                }
+            }
+        }
+    }
+}

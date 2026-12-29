@@ -1,3 +1,7 @@
+mod fullscreen_flip {
+    include!("../support/fullscreen_flip.rs");
+}
+
 #[wasm_bindgen]
 impl Probe {
     pub fn verify_dxgi_canvas_range(
@@ -67,6 +71,43 @@ impl Probe {
             }
         }
         Ok(())
+    }
+
+    pub async fn verify_dxgi_waitable_range(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<Vec<u8>, JsValue> {
+        use ringdx::webgpu::CanvasRange;
+        let window = 1755;
+        canvas.set_width(4);
+        canvas.set_height(1);
+        let r = &mut self.renderer;
+        r.register_present_window_with_range(window, canvas.clone(), CanvasRange::ExtendedSrgb)
+            .map_err(js)?;
+        let reads = r.statistics().readbacks;
+        let mut ranges = Vec::new();
+        let result = fullscreen_flip::run(
+            r,
+            window,
+            |height| canvas.set_height(height),
+            |r| {
+                ranges.push(match r.canvas_range(Some(window)) {
+                    Some(CanvasRange::ExtendedSrgb) => 1,
+                    Some(CanvasRange::Standard) => 0,
+                    None => 2,
+                })
+            },
+        )
+        .await
+        .map_err(js);
+        r.unregister_present_window(window).map_err(js)?;
+        result?;
+        if r.canvas_range(Some(window)).is_some() || r.statistics().readbacks != reads {
+            return Err(js(
+                "waitable flip retained a canvas or read back to the CPU",
+            ));
+        }
+        Ok(ranges)
     }
 
     pub async fn verify_dxgi_flip_present1(

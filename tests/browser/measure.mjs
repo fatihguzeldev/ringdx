@@ -149,24 +149,58 @@ async function verifyCanvasRange(probe) {
     if (canvas.height === 2) delete configured.toneMapping;
     return configure.call(this, configured);
   };
+  const submit = GPUQueue.prototype.submit;
+  const getTexture = context.getCurrentTexture;
+  const sample = (texture, levels) => {
+    const { device, format } = configured;
+    const buffer = device.createBuffer({
+      size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: 256 }, [4, 1, 1]);
+    submit.call(device.queue, [encoder.finish()]);
+    samples.push({ buffer, format, levels, extended: format === "rgba16float" });
+  };
   try {
     probe.verify_dxgi_canvas_range(canvas, (extended) => {
-      const { device, format } = configured;
-      if (extended !== (format === "rgba16float") || (canvas.height === 2 && extended))
+      if (extended !== (configured.format === "rgba16float") || (canvas.height === 2 && extended))
         throw Error("canvas range mismatch after negotiation");
-      const buffer = device.createBuffer({
-        size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer({ texture: context.getCurrentTexture() }, { buffer, bytesPerRow: 256 }, [4, 1, 1]);
-      device.queue.submit([encoder.finish()]);
-      samples.push({ buffer, format, extended });
+      sample(getTexture.call(context), [-0.5, 0.25, 1, 2]);
     });
     if (samples.length !== 4) throw Error("missing DXGI canvas sample");
-    for (const { buffer, format, extended } of samples) {
+
+    // A waitable flip retires after the compositor has borrowed the texture.
+    // Enqueue the test copy while the submitted texture is still current.
+    const flipLevels = [[2, 2, -0.5, 2], [2, 0.25, 0.25, -0.5], [2, 2, 2, 2], [-0.5, -0.5, -0.5, -0.5]];
+    let current;
+    context.getCurrentTexture = function () {
+      current = getTexture.call(this);
+      return current;
+    };
+    GPUQueue.prototype.submit = function (commands) {
+      const result = submit.call(this, commands);
+      if (current && this === configured.device.queue) {
+        sample(current, flipLevels[samples.length - 4]);
+        current = null;
+      }
+      return result;
+    };
+    let ranges;
+    try {
+      ranges = await probe.verify_dxgi_waitable_range(canvas);
+    } finally {
+      delete context.getCurrentTexture;
+      GPUQueue.prototype.submit = submit;
+    }
+    if (samples.length !== 8 || ranges.length !== 4 || ranges[2] !== 0 ||
+        ranges[0] !== ranges[1] || ranges[0] !== ranges[3] ||
+        ranges.some((range, i) => range !== Number(samples[i + 4].extended))) {
+      throw Error(`waitable DXGI canvas range mismatch: ${ranges}, ${samples.map(s => s.format)}`);
+    }
+    for (const { buffer, format, extended, levels } of samples) {
       await buffer.mapAsync(GPUMapMode.READ);
       const bytes = new DataView(buffer.getMappedRange());
-      for (const [i, linear] of [-0.5, 0.25, 1, 2].entries()) {
+      for (const [i, linear] of levels.entries()) {
         const encoded = Math.sign(linear) * (1.055 * Math.abs(linear) ** (1 / 2.4) - 0.055);
         const expected = extended ? encoded : Math.max(0, Math.min(1, encoded));
         const half = bytes.getUint16(8 * i, true);

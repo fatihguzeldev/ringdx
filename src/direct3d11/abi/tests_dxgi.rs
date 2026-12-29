@@ -1720,3 +1720,88 @@ fn guest_queue_chains_preserve_device_buffer_identity_and_present_affinity() {
         );
     }
 }
+
+mod fullscreen_flip {
+    use crate as ringdx;
+    include!("../../../tests/support/fullscreen_flip.rs");
+}
+
+#[test]
+fn waitable_fullscreen_preserves_scrgb_history_until_resize() {
+    use crate::graphics::{Image, PixelFormat, modern::TextureSupport};
+    type DrawResult = std::result::Result<(), RenderError>;
+    #[derive(Default)]
+    struct Capture {
+        rows: std::collections::HashMap<u64, [f32; 4]>,
+        frames: Vec<[f32; 4]>,
+    }
+    impl Renderer for Capture {
+        fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
+            TextureSupport {
+                render_target: true,
+                texture_2d: true,
+                display: true,
+                ..Default::default()
+            }
+        }
+        fn with_present_window<T>(
+            &mut self,
+            _: u64,
+            _: u64,
+            operation: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
+        ) -> std::result::Result<T, RenderError> {
+            operation(self)
+        }
+        fn preload(&mut self, _: &Image) -> DrawResult {
+            Ok(())
+        }
+        fn draw(&mut self, _: Draw<'_>) -> DrawResult {
+            unreachable!()
+        }
+        fn clear(&mut self, clear: Clear<'_>) -> DrawResult {
+            let row = self.rows.entry(clear.target.id()).or_default();
+            let red = clear.color.unwrap()[0];
+            if clear.rects.is_empty() {
+                row.fill(red);
+            }
+            for rect in clear.rects {
+                row[rect.left as usize..rect.right as usize].fill(red);
+            }
+            Ok(())
+        }
+        fn copy_rect(
+            &mut self,
+            source: &Image,
+            region: Rect,
+            dest: &Image,
+            x: u32,
+            _: u32,
+        ) -> DrawResult {
+            let row = self.rows[&source.id()];
+            let pixels = &row[region.left as usize..region.right as usize];
+            self.rows.entry(dest.id()).or_default()[x as usize..][..pixels.len()]
+                .copy_from_slice(pixels);
+            Ok(())
+        }
+        fn present_display_image(
+            &mut self,
+            image: &Image,
+            _: u32,
+            _: Option<&Rc<[[u16; 256]; 3]>>,
+        ) -> DrawResult {
+            self.frames.push(self.rows[&image.id()]);
+            Ok(())
+        }
+    }
+    let mut capture = Capture::default();
+    ready(fullscreen_flip::run(&mut capture, 1755, |_| {}, |_| {})).unwrap();
+    assert_eq!(
+        capture.frames,
+        [
+            [2., 2., -0.5, 2.],
+            [2., 0.25, 0.25, -0.5],
+            [2.; 4],
+            [-0.5; 4]
+        ]
+    );
+}

@@ -1760,24 +1760,31 @@ fn emit_shader_literals(result: &mut String, stage: Stage, bank: LiteralBank, va
         return;
     }
     let name = literal_buffer_name(stage, bank);
-    let count = values.len();
-    writeln!(result, "const {name} = array<{BITS}, {count}>(").unwrap();
-    for [x, y, z, w] in values {
+    // Tint limits a dynamically indexed value to 32 KiB. SM5 admits twice
+    // that much literal data, including a relative access to the last vector.
+    const PAGE: usize = 32768 / 16;
+    for (i, rows) in values.chunks(PAGE).enumerate() {
+        writeln!(result, "const {name}_{i} = array<{BITS}, {}>(", rows.len()).unwrap();
+        for [x, y, z, w] in rows {
+            writeln!(
+                result,
+                "{BITS}(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u),"
+            )
+            .unwrap();
+        }
+        result.push_str(");\n");
+    }
+    writeln!(result, "fn dx_read_{name}(index: u32) -> {BITS} {{").unwrap();
+    for (i, rows) in values.chunks(PAGE).enumerate() {
+        let base = i * PAGE;
+        let end = base + rows.len();
         writeln!(
             result,
-            "{BITS}(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u),"
+            "    if index < {end}u {{ return {name}_{i}[index - {base}u]; }}"
         )
         .unwrap();
     }
-    writeln!(
-        result,
-        ");
-fn dx_read_{name}(index: u32) -> {BITS} {{
-    if index >= {count}u {{ return {BITS}(0u); }}
-    return {name}[index];
-}}"
-    )
-    .unwrap();
+    writeln!(result, "    return {BITS}(0u);\n}}").unwrap();
 }
 
 fn emit_constants(result: &mut String, shader: &Shader) {

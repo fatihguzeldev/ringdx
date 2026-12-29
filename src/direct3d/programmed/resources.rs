@@ -230,6 +230,20 @@ impl Buffer {
     pub(super) fn replace_snapshot(&self, bytes: Rc<[u8]>) {
         self.data.bytes.replace(bytes);
     }
+    pub(super) fn geometry(&self) -> Result<crate::graphics::modern::BufferData> {
+        use crate::graphics::modern::BufferData as Data;
+        if self.is_locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.life().check_interop()?;
+        if let Some(memory) = self.life().interop_memory() {
+            return Ok(match memory.cpu_contents() {
+                Some(bytes) => Data::Host(bytes),
+                None => Data::Device(memory.clone()),
+            });
+        }
+        Ok(Data::Host(self.data.bytes.borrow().clone()))
+    }
     pub fn snapshot(&self) -> Result<Rc<[u8]>> {
         self.refresh_interop()?;
         if self.data.locked.get() {

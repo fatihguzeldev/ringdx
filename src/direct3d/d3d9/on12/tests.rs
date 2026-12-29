@@ -294,3 +294,122 @@ fn retained_explicit_views_have_access_only_during_a_live_checkout() {
         .return_underlying_resource(&mut Backend, resource, &[])
         .unwrap();
 }
+
+#[test]
+fn opaque_geometry_waits_for_return_and_rebinds_after_a_second_writer() {
+    use crate::graphics::programmable as gp;
+    #[derive(Default)]
+    struct Capture(Vec<(u64, u64, u64)>);
+    impl gp::Backend for Capture {
+        fn draw(&mut self, d: &gp::Draw) -> std::result::Result<(), RenderError> {
+            let stream = &d.streams[0];
+            let gp::BufferData::Device(vb) = &stream.data else {
+                panic!("stale vertex snapshot")
+            };
+            assert_eq!((stream.byte_offset, stream.stride), (4, 24));
+            let ib = d.indices.unwrap();
+            let gp::BufferData::Device(ib) = &ib.data else {
+                panic!("stale index snapshot")
+            };
+            assert_eq!((d.range.clone(), d.base_vertex), (0..6, 0));
+            self.0.push((vb.id(), vb.revision(), ib.id()));
+            Ok(())
+        }
+        fn gather(
+            &mut self,
+            source: &gp::BufferMemory,
+            op: gp::Gather,
+        ) -> std::result::Result<gp::BufferMemory, RenderError> {
+            assert!(source.cpu_contents().is_none());
+            let gp::Gather::Indices {
+                first,
+                count,
+                format,
+                valid,
+                base,
+                fan,
+            } = op
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (first, count, format, valid, base, fan),
+                (1, 4, gp::IndexWidth::U16, 1..5, -1, true)
+            );
+            Ok(gp::BufferMemory::zeroed(24))
+        }
+    }
+    let mut device = bridge();
+    let queue = device.on12_queue().unwrap().clone();
+    let gate = queue.device().create_fence(0, 0).unwrap();
+    let vb = device
+        .create_buffer(
+            nine::BufferKind::Vertex,
+            100,
+            nine::Usage(0),
+            nine::Pool::Default,
+        )
+        .unwrap();
+    let ib = device
+        .create_buffer(
+            nine::BufferKind::Index16,
+            10,
+            nine::Usage(0),
+            nine::Pool::Default,
+        )
+        .unwrap();
+    device.set_fvf(0x44).unwrap();
+    device.set_stream(0, Some(&vb), 4, 24).unwrap();
+    device.set_indices(Some(&ib), 0).unwrap();
+    device.begin_scene().unwrap();
+    let mut capture = Capture::default();
+    let draw = |d: &mut Device, c: &mut Capture| {
+        d.draw_indexed_primitive(
+            c,
+            nine::Primitive::TriangleFan,
+            nine::IndexedRange {
+                base_vertex: -1,
+                min_vertex: 1,
+                vertex_count: 4,
+                start_index: 1,
+            },
+            2,
+        )
+    };
+    for revision in [1, 2] {
+        for b in [&vb, &ib] {
+            let resource = nine::ResourceRef::Buffer(b);
+            device
+                .unwrap_underlying_resource(&mut Backend, resource, &queue)
+                .unwrap();
+            assert_eq!(draw(&mut device, &mut capture), Err(Error::INVALID_CALL));
+            b.life().interop_memory().unwrap().mark_gpu_write();
+            device
+                .return_underlying_resource(&mut Backend, resource, &[])
+                .unwrap();
+        }
+        let alias = vb.clone();
+        let resource = nine::ResourceRef::Buffer(&alias);
+        device
+            .unwrap_underlying_resource(&mut Backend, resource, &queue)
+            .unwrap();
+        device
+            .return_underlying_resource(&mut Backend, resource, &[(&gate, revision)])
+            .unwrap();
+        assert_eq!(
+            draw(&mut device, &mut capture),
+            Err(Error::WAS_STILL_DRAWING)
+        );
+        gate.signal(revision).unwrap();
+        device.prepare_9on12(&mut Backend).unwrap();
+        draw(&mut device, &mut capture).unwrap();
+        assert_eq!(
+            alias.lock(0, 4, nine::LockFlags(0)).err(),
+            Some(Error::WAS_STILL_DRAWING)
+        );
+    }
+    assert_eq!(capture.0.len(), 2);
+    assert_eq!(capture.0[0].0, capture.0[1].0);
+    assert_ne!(capture.0[0].1, capture.0[1].1);
+    assert_ne!(capture.0[0].2, capture.0[1].2);
+}

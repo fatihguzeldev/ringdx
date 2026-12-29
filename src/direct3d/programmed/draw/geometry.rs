@@ -57,6 +57,8 @@ pub(super) fn index_view(e: &gpu::Elements, start: u32, count: u32) -> Result<&[
         .checked_mul(width)
         .ok_or(Error::INVALID_CALL)?;
     e.data
+        .host()
+        .ok_or(Error::INVALID_CALL)?
         .get(first..first.checked_add(len).ok_or(Error::INVALID_CALL)?)
         .ok_or(Error::INVALID_CALL)
 }
@@ -85,7 +87,7 @@ fn fan_indices(first: u32, count: u32, src: Option<&gpu::Elements>) -> Result<gp
         }
     }
     Ok(gpu::Elements {
-        data: out.into(),
+        data: gpu::BufferData::Host(out.into()),
         byte_offset: 0,
         format: gpu::IndexWidth::U32,
     })
@@ -113,7 +115,7 @@ impl Fans {
             && match (&cached.source, source) {
                 (None, None) => true,
                 (Some((data, format)), Some(src)) => {
-                    *format == src.format && data.ptr_eq(&Rc::downgrade(&src.data))
+                    *format == src.format && data.ptr_eq(&Rc::downgrade(src.data.host().unwrap()))
                 }
                 _ => false,
             }
@@ -127,7 +129,7 @@ impl Fans {
         self.0 = Some(Fan {
             first,
             count,
-            source: source.map(|s| (Rc::downgrade(&s.data), s.format)),
+            source: source.map(|s| (Rc::downgrade(s.data.host().unwrap()), s.format)),
             result: result.clone(),
         });
         Ok(result)
@@ -136,6 +138,7 @@ impl Fans {
 impl Device {
     pub(super) fn resolve_streams(
         &self,
+        backend: &mut impl gpu::Backend,
         layout: &VertexLayout,
         vertices: Range<u32>,
         instances: u32,
@@ -164,7 +167,11 @@ impl Device {
                     0,
                 )?;
                 (
-                    bytes.retain(end, &self.up_vertices, self.factory.limits().buffer_bytes)?,
+                    gpu::BufferData::Host(bytes.retain(
+                        end,
+                        &self.up_vertices,
+                        self.factory.limits().buffer_bytes,
+                    )?),
                     0,
                     stride,
                 )
@@ -173,7 +180,7 @@ impl Device {
                     .as_ref()
                     .ok_or(Error::INVALID_CALL)?;
                 self.check_processing_buffer(&s.buffer)?;
-                (s.buffer.snapshot()?, s.offset, s.stride)
+                (s.buffer.geometry()?, s.offset, s.stride)
             };
             let f = self.state.frequency[slot];
             let divisor = f & 0x3fff_ffff;
@@ -191,7 +198,7 @@ impl Device {
             } else {
                 (vertices.start, vertices.end - vertices.start)
             };
-            if extent(first, n, stride, size, offset)? > data.len() {
+            if extent(first, n, stride, size, offset)? > data.size() as usize {
                 return Err(Error::INVALID_CALL);
             }
             let (data, offset, stride) = if divisor > 1 && (per_instance || f >> 30 == 0) {
@@ -207,15 +214,30 @@ impl Device {
                 if bytes as u64 > self.factory.limits().buffer_bytes {
                     return Err(Error::OUT_OF_VIDEO_MEMORY);
                 }
-                let mut packed = Vec::new();
-                packed
-                    .try_reserve_exact(bytes)
-                    .map_err(|_| Error::OUT_OF_MEMORY)?;
-                for i in 0..n {
-                    let start = offset as usize + (i / divisor) as usize * stride as usize;
-                    packed.extend_from_slice(&data[start..start + size as usize])
-                }
-                (Rc::from(packed), 0, size)
+                let packed = match data {
+                    gpu::BufferData::Device(memory) => gpu::BufferData::Device(backend.gather(
+                        &memory,
+                        gpu::Gather::Repeat {
+                            offset,
+                            stride,
+                            bytes: size,
+                            count: n,
+                            divisor,
+                        },
+                    )?),
+                    gpu::BufferData::Host(data) => {
+                        let mut packed = Vec::new();
+                        packed
+                            .try_reserve_exact(bytes)
+                            .map_err(|_| Error::OUT_OF_MEMORY)?;
+                        for i in 0..n {
+                            let start = offset as usize + (i / divisor) as usize * stride as usize;
+                            packed.extend_from_slice(&data[start..start + size as usize])
+                        }
+                        gpu::BufferData::Host(packed.into())
+                    }
+                };
+                (packed, 0, size)
             } else {
                 (data, offset, stride)
             };

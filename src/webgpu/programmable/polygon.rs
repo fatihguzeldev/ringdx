@@ -119,6 +119,8 @@ impl Faces {
                     + u64::from(attr.field.offset);
                 let bytes = stream
                     .data
+                    .host()
+                    .ok_or(RenderError::Unsupported)?
                     .get(usize::try_from(at).map_err(|_| RenderError::InvalidCall)?..)
                     .ok_or(RenderError::InvalidCall)?;
                 let element = bytes
@@ -166,6 +168,8 @@ fn indexed_vertex(elements: &Elements, ordinal: u32, base: i32) -> Result<u32, R
     let start = usize::try_from(offset).map_err(|_| RenderError::InvalidCall)?;
     let bytes = elements
         .data
+        .host()
+        .ok_or(RenderError::Unsupported)?
         .get(start..)
         .and_then(|s| s.get(..width as usize))
         .ok_or(RenderError::InvalidCall)?;
@@ -195,10 +199,12 @@ mod tests {
         let shader = Rc::new(PipelineShader::assemble(None, None, &layout).unwrap());
         let bank = Rc::new(ShaderUniforms::default());
         let bytes = |values: &[u32]| {
-            values
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect::<Rc<[u8]>>()
+            crate::graphics::modern::BufferData::Host(
+                values
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Rc<[u8]>>(),
+            )
         };
         let indices = Elements {
             data: bytes(&[0, 0, 13, 12, 16, 15]),

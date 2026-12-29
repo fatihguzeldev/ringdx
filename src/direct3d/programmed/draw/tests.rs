@@ -12,8 +12,8 @@ struct Recording {
 impl gpu::Backend for Recording {
     fn draw(&mut self, d: &gpu::Draw) -> std::result::Result<(), g::RenderError> {
         self.calls += 1;
-        self.bytes = Some(d.streams[0].data.clone());
-        self.index_data = d.indices.map(|e| e.data.clone());
+        self.bytes = Some(d.streams[0].data.host().unwrap().clone());
+        self.index_data = d.indices.map(|e| e.data.host().unwrap().clone());
         self.indices = d.indices.map_or_else(Vec::new, |e| {
             index_view(e, d.range.start, d.range.len() as u32)
                 .unwrap()

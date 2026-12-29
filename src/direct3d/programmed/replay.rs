@@ -198,7 +198,7 @@ impl Record {
                 .iter()
                 .map(|s| {
                     let extent = layout.stride(s.slot as u8);
-                    let available = (s.data.len() as u64).saturating_sub(u64::from(s.byte_offset));
+                    let available = (s.data.size() as u64).saturating_sub(u64::from(s.byte_offset));
                     if available < u64::from(extent) {
                         0
                     } else if s.stride == 0 {

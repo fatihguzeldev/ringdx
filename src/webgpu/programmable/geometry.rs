@@ -27,25 +27,28 @@ pub(super) fn layout(draw: &Draw, limits: &wgpu::Limits) -> Result<Inputs> {
         let start = u64::from(idx.byte_offset) + u64::from(draw.range.start) * width;
         let end = u64::from(idx.byte_offset) + u64::from(draw.range.end) * width;
         if !idx.byte_offset.is_multiple_of(width as u32)
-            || end > idx.data.len() as u64
-            || idx.data.len() as u64 > limits.max_buffer_size
+            || end > idx.data.size() as u64
+            || idx.data.size() as u64 > limits.max_buffer_size
         {
             return Err(RenderError::InvalidCall);
         }
         let mut largest = None;
-        for bytes in idx.data[start as usize..end as usize].chunks_exact(width as usize) {
-            let index = if width == 2 {
-                u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))
-            } else {
-                u32::from_le_bytes(bytes.try_into().unwrap())
-            };
-            let vertex = i64::from(index) + i64::from(draw.base_vertex);
-            // D3D9 caps never advertise vertex u32::MAX. Reject it before a
-            // WebGPU strip can silently treat it as a primitive restart.
-            if vertex < 0 || vertex >= i64::from(u32::MAX) {
-                return Err(RenderError::InvalidCall);
+        if let Some(data) = idx.data.host() {
+            for bytes in data[start as usize..end as usize].chunks_exact(width as usize) {
+                let index = if width == 2 {
+                    u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+                } else {
+                    u32::from_le_bytes(bytes.try_into().unwrap())
+                };
+                let vertex = i64::from(index) + i64::from(draw.base_vertex);
+                // D3D9 caps never advertise vertex u32::MAX. Reject it before a
+                // WebGPU strip can silently treat it as a primitive restart.
+                if vertex < 0 || vertex >= i64::from(u32::MAX) {
+                    return Err(RenderError::InvalidCall);
+                }
+                largest =
+                    Some(largest.map_or(vertex as u64, |prior: u64| prior.max(vertex as u64)));
             }
-            largest = Some(largest.map_or(vertex as u64, |prior: u64| prior.max(vertex as u64)));
         }
         largest
     } else {
@@ -71,7 +74,7 @@ pub(super) fn layout(draw: &Draw, limits: &wgpu::Limits) -> Result<Inputs> {
             || stream.stride > limits.max_vertex_buffer_array_stride
             || stream.stride != 0 && field_end > stream.stride
             || !u32::from(a.field.offset).is_multiple_of(4)
-            || stream.data.len() as u64 > limits.max_buffer_size
+            || stream.data.size() as u64 > limits.max_buffer_size
         {
             return Err(RenderError::InvalidCall);
         }
@@ -84,7 +87,7 @@ pub(super) fn layout(draw: &Draw, limits: &wgpu::Limits) -> Result<Inputs> {
             let end = u64::from(stream.byte_offset)
                 + last * u64::from(stream.stride)
                 + u64::from(field_end);
-            if end > stream.data.len() as u64 {
+            if end > stream.data.size() as u64 {
                 return Err(RenderError::InvalidCall);
             }
         }
@@ -130,7 +133,7 @@ pub(super) fn fetch_window(
     stream: &crate::graphics::programmable::Stream,
 ) -> std::ops::Range<usize> {
     if draw.indices.is_some() || draw.points.is_some() {
-        return 0..stream.data.len();
+        return 0..stream.data.size() as usize;
     }
     let end = draw
         .shader
@@ -287,7 +290,8 @@ pub(super) fn point_instances(
                             IndexWidth::U32 => 4,
                         };
                         let offset = i.byte_offset as usize + point as usize * width;
-                        let bytes = &i.data[offset..offset + width];
+                        let bytes =
+                            &i.data.host().ok_or(RenderError::Unsupported)?[offset..offset + width];
                         let index = if width == 2 {
                             u32::from(u16::from_le_bytes(bytes.try_into().unwrap()))
                         } else {
@@ -299,10 +303,13 @@ pub(super) fn point_instances(
                     };
                     let start =
                         (u64::from(source.byte_offset) + index * u64::from(source.stride)) as usize;
-                    records.extend_from_slice(&source.data[start..start + field_end as usize]);
+                    records.extend_from_slice(
+                        &source.data.host().ok_or(RenderError::Unsupported)?
+                            [start..start + field_end as usize],
+                    );
                 }
             }
-            stream.data = records.into();
+            stream.data = crate::graphics::modern::BufferData::Host(records.into());
             stream.byte_offset = 0;
             stream.stride = field_end;
         }

@@ -349,7 +349,7 @@ impl Device {
                     first,
                     Some(i),
                     Some(gpu::Elements {
-                        data: buffer.snapshot()?,
+                        data: buffer.geometry()?,
                         format,
                         byte_offset: 0,
                     }),
@@ -373,11 +373,11 @@ impl Device {
                         .checked_mul(index_width(format))
                         .ok_or(Error::INVALID_CALL)?;
                     el = Some(gpu::Elements {
-                        data: bytes.retain(
+                        data: gpu::BufferData::Host(bytes.retain(
                             size,
                             &self.up_indices,
                             self.factory.limits().buffer_bytes,
-                        )?,
+                        )?),
                         format,
                         byte_offset: 0,
                     });
@@ -387,7 +387,7 @@ impl Device {
             }
         };
         let mut range = first..first.checked_add(n).ok_or(Error::INVALID_CALL)?;
-        let (vertices, base) = if let (Some(i), Some(e)) = (info, elements.as_ref()) {
+        let (vertices, mut base) = if let (Some(i), Some(e)) = (info, elements.as_ref()) {
             if kind == Primitive::Points {
                 return Err(Error::INVALID_CALL);
             }
@@ -396,9 +396,12 @@ impl Device {
                 .checked_add(i.vertex_count)
                 .ok_or(Error::INVALID_CALL)?;
             let limits = i.min_vertex..end;
-            if index_view(e, first, n)?
-                .chunks_exact(index_width(e.format))
-                .any(|v| !limits.contains(&index_value(v)))
+            if u64::from(range.end) * index_width(e.format) as u64 > u64::from(e.data.size())
+                || n != 0 && limits.is_empty()
+                || e.data.host().is_some()
+                    && index_view(e, first, n)?
+                        .chunks_exact(index_width(e.format))
+                        .any(|v| !limits.contains(&index_value(v)))
             {
                 return Err(Error::INVALID_CALL);
             }
@@ -426,8 +429,36 @@ impl Device {
         } else {
             1
         };
-        let streams = self.resolve_streams(&decl.inner, vertices, instances, user)?;
-        if kind == Primitive::TriangleFan {
+        let streams = self.resolve_streams(b, &decl.inner, vertices, instances, user)?;
+        if let Some(e) = &elements
+            && let gpu::BufferData::Device(memory) = &e.data
+            && n != 0
+        {
+            let i = info.ok_or(Error::INVALID_CALL)?;
+            let fan = kind == Primitive::TriangleFan;
+            let output = b.gather(
+                memory,
+                gpu::Gather::Indices {
+                    first,
+                    count: n,
+                    format: e.format,
+                    valid: i.min_vertex..i.min_vertex + i.vertex_count,
+                    base,
+                    fan,
+                },
+            )?;
+            elements = Some(gpu::Elements {
+                data: gpu::BufferData::Device(output),
+                byte_offset: 0,
+                format: gpu::IndexWidth::U32,
+            });
+            range = 0..if fan {
+                count.checked_mul(3).ok_or(Error::INVALID_CALL)?
+            } else {
+                n
+            };
+            base = 0;
+        } else if kind == Primitive::TriangleFan && n != 0 {
             elements = Some(self.fans.expand(
                 first,
                 n,

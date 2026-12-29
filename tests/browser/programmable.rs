@@ -4,7 +4,9 @@ impl Probe {
         use ringdx::{
             graphics::{
                 AddressMode,
-                programmable::{Assembly, Backend, Draw, Elements, IndexWidth, Samples, Stream},
+                programmable::{
+                    Assembly, Backend, BufferData, Draw, Elements, IndexWidth, Samples, Stream,
+                },
             },
             shaders::{
                 PipelineShader, ShaderModule, ShaderUniforms, ShaderVersionPolicy::D3d9,
@@ -34,14 +36,14 @@ impl Probe {
                 .collect::<Vec<_>>();
             Stream {
                 slot: 0,
-                data: Rc::from(data),
+                data: BufferData::Host(Rc::from(data)),
                 byte_offset: 0,
                 stride: 28,
                 per_instance: false,
             }
         };
         let indices = Elements {
-            data: Rc::from([99, 0, 0, 0, 1, 0, 2, 0]),
+            data: BufferData::Host(Rc::from([99, 0, 0, 0, 1, 0, 2, 0])),
             byte_offset: 2,
             format: IndexWidth::U16,
         };
@@ -151,10 +153,16 @@ impl Probe {
                 .collect::<Result<Vec<_>, _>>()?;
             if gpu_write {
                 // Leave the second slice on the GPU while the first is still CPU-authored.
-                self.renderer.clear(Clear {
-                    target: &samples[1], depth: None, rects: &[],
-                    color: Some([0., 1., 0., 1.]), z: None, stencil: None,
-                }).map_err(js)?;
+                self.renderer
+                    .clear(Clear {
+                        target: &samples[1],
+                        depth: None,
+                        rects: &[],
+                        color: Some([0., 1., 0., 1.]),
+                        z: None,
+                        stencil: None,
+                    })
+                    .map_err(js)?;
             }
             let textures = [Samples {
                 images: samples,
@@ -211,7 +219,11 @@ impl Probe {
             let actual = target
                 .try_read(|b| <[u8; 4]>::try_from(&b[..4]).unwrap())
                 .map_err(js)?;
-            let expected = if gpu_write { [0, 255, 0, 255] } else { [10 + expected_layer, 20 + expected_layer, 31, 255] };
+            let expected = if gpu_write {
+                [0, 255, 0, 255]
+            } else {
+                [10 + expected_layer, 20 + expected_layer, 31, 255]
+            };
             if actual != expected {
                 return Err(js(("sampled slice", kind, gpu_write, actual)));
             }
@@ -277,7 +289,7 @@ impl Probe {
             .collect::<Vec<_>>();
         let stream = Stream {
             slot: 0,
-            data: data.into(),
+            data: BufferData::Host(data.into()),
             stride: 16,
             byte_offset: 0,
             per_instance: false,
@@ -292,7 +304,7 @@ impl Probe {
                 registers: [&vs, &red],
                 streams: &[stream],
                 indices: Some(&Elements {
-                    data: Rc::from([1, 0]),
+                    data: BufferData::Host(Rc::from([1, 0])),
                     byte_offset: 0,
                     format: IndexWidth::U16,
                 }),

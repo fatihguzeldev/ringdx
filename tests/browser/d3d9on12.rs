@@ -58,6 +58,7 @@ impl Probe {
                 }],
             )
             .map_err(js)?;
+        verify_returned_geometry(renderer, &factory).await?;
         let mut samples = Vec::new();
         for size in [64, 2048] {
             let mut device = factory
@@ -185,4 +186,136 @@ impl Probe {
         }
         Ok(samples)
     }
+}
+
+async fn verify_returned_geometry(
+    renderer: &mut Renderer,
+    factory: &d3d::programmed::Factory,
+) -> Result<(), JsValue> {
+    use d3d::{
+        d3d12::{HeapType, QueueType, ResourceState as S, Transition},
+        programmed::{
+            BufferKind, IndexedRange, LockFlags, Pool, PresentationParameters, Primitive,
+            ResourceRef, Usage, on12::Underlying,
+        },
+    };
+    let mut device = factory
+        .create_device(
+            1,
+            9,
+            PresentationParameters::windowed(8, 8, PixelFormat::Argb8888),
+        )
+        .map_err(js)?;
+    let queue = device.on12_queue().map_err(js)?.clone();
+    let gpu = queue.device();
+    let back = device.back_buffer(0).map_err(js)?;
+    device.set_fvf(0x44).map_err(js)?;
+    device.set_render_state(22, 1).map_err(js)?;
+    device.set_render_state(137, 0).map_err(js)?;
+    let vb = device
+        .create_buffer(BufferKind::Vertex, 76, Usage(0), Pool::Default)
+        .map_err(js)?;
+    device.set_stream(0, Some(&vb), 4, 24).map_err(js)?;
+    for (kind, color) in [
+        (BufferKind::Index16, 0xffff0000u32),
+        (BufferKind::Index32, 0xff00ff00),
+    ] {
+        let ib = device
+            .create_buffer(kind, 16, Usage(0), Pool::Default)
+            .map_err(js)?;
+        device.set_indices(Some(&ib), 0).map_err(js)?;
+        let mut vertices = vec![0u8; 4];
+        for xy in [[-2f32, -2.], [20., -2.], [-2., 20.]] {
+            vertices.extend_from_slice(bytemuck::cast_slice(&[xy[0], xy[1], 0.5, 1.]));
+            vertices.extend_from_slice(&color.to_le_bytes());
+            vertices.extend_from_slice(&[0; 4]);
+        }
+        let indices: &[u8] = if kind == BufferKind::Index16 {
+            &[99, 0, 1, 0, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        } else {
+            &[99, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]
+        };
+        let mut expected = Vec::new();
+        for producer in [false, true] {
+            let reads = renderer.statistics().readbacks;
+            for (buffer, data) in [(&vb, vertices.as_slice()), (&ib, indices)] {
+                if !producer {
+                    let mut lock = buffer.lock(0, 0, LockFlags(0)).map_err(js)?;
+                    lock.bytes_mut().map_err(js)?.copy_from_slice(data);
+                    lock.unlock().map_err(js)?;
+                    continue;
+                }
+                // Force stale CPU snapshots to differ from the result.
+                let mut lock = buffer.lock(0, 0, LockFlags(0)).map_err(js)?;
+                lock.bytes_mut().map_err(js)?.fill(0);
+                lock.unlock().map_err(js)?;
+                let resource = ResourceRef::Buffer(buffer);
+                let Underlying::Buffer(dest) = device
+                    .unwrap_underlying_resource(renderer, resource, &queue)
+                    .map_err(js)?
+                else {
+                    return Err(js("expected D3D12 buffer"));
+                };
+                let source = gpu
+                    .create_buffer(HeapType::Upload, data.len() as u32, S::GENERIC_READ)
+                    .map_err(js)?;
+                source.write(0, data).map_err(js)?;
+                let allocator = gpu
+                    .create_command_allocator(QueueType::Direct)
+                    .map_err(js)?;
+                let mut list = gpu.create_command_list(0, &allocator).map_err(js)?;
+                list.transition_buffer(&dest, S::COMMON, S::COPY_DEST, Transition::Full);
+                list.copy_buffer_region(&dest, 0, &source, 0, data.len() as u32);
+                list.transition_buffer(&dest, S::COPY_DEST, S::COMMON, Transition::Full);
+                list.close().map_err(js)?;
+                let done = gpu.create_fence(0, 0).map_err(js)?;
+                queue.execute_command_lists(&[&list]).map_err(js)?;
+                queue.signal(&done, 1).map_err(js)?;
+                gpu.submit(renderer).map_err(js)?;
+                device
+                    .return_underlying_resource(renderer, resource, &[(&done, 1)])
+                    .map_err(js)?;
+                done.wait(1).map_err(js)?.wait().await.map_err(js)?;
+                device.prepare_9on12(renderer).map_err(js)?;
+            }
+            device
+                .clear(renderer, &[], Some([0., 0., 1., 1.]), None, None)
+                .map_err(js)?;
+            device.begin_scene().map_err(js)?;
+            device
+                .draw_indexed_primitive(
+                    renderer,
+                    Primitive::TriangleFan,
+                    IndexedRange {
+                        min_vertex: 1,
+                        base_vertex: -1,
+                        vertex_count: 3,
+                        start_index: 1,
+                    },
+                    1,
+                )
+                .map_err(js)?;
+            device.end_scene().map_err(js)?;
+            renderer.submit_pending().map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("D3D9On12 geometry downloaded during draw"));
+            }
+            renderer.synchronize_image(back.image()).await.map_err(js)?;
+            let actual = back.image().try_read(|p| p.to_vec()).map_err(js)?;
+            if !actual.chunks_exact(4).all(|p| p == color.to_le_bytes())
+                || producer && actual != expected
+            {
+                return Err(js(format!(
+                    "D3D9On12 {kind:?} differed from expected pixels, GPU producer {producer}"
+                )));
+            }
+            expected = actual;
+        }
+        // Readback is permitted only now, on explicit application demand.
+        vb.synchronize_9on12(renderer).await.map_err(js)?;
+        if vb.snapshot().map_err(js)?.as_ref() != vertices {
+            return Err(js("D3D9On12 explicit geometry readback"));
+        }
+    }
+    Ok(())
 }

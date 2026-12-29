@@ -41,7 +41,7 @@ impl Reuse {
                 let first_end = u64::from(s.byte_offset)
                     + u64::from(a.field.offset)
                     + u64::from(a.field.format.bytes());
-                Some((s.data.len() as u64 - first_end) / u64::from(s.stride) + 1)
+                Some((s.data.size() as u64 - first_end) / u64::from(s.stride) + 1)
             })
             .min()
             .unwrap_or(u64::MAX);
@@ -99,7 +99,11 @@ impl Reuse {
             (Some(old), Some(new)) => {
                 old.format == new.format
                     && old.byte_offset == new.byte_offset
-                    && Rc::ptr_eq(&old.data, &new.data)
+                    && old
+                        .data
+                        .host()
+                        .zip(new.data.host())
+                        .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
             }
             _ => false,
         };
@@ -110,7 +114,10 @@ impl Reuse {
                     && a.stride == b.stride
                     && a.byte_offset == b.byte_offset
                     && a.per_instance == b.per_instance
-                    && Rc::ptr_eq(&a.data, &b.data)
+                    && a.data
+                        .host()
+                        .zip(b.data.host())
+                        .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
             })
             && self
                 .banks

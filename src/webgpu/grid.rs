@@ -46,6 +46,7 @@ fn counted_indirect_one_parent_windows_cross_the_portable_x_limit() {
 fn counted_indirect_kernel_validates_on_the_portable_profile() {
     for shader in [
         INDIRECT,
+        include_str!("programmable/gather.wgsl"),
         MESH_CHILDREN,
         include_str!("software/draw/expand_mesh.wgsl"),
         include_str!("software/draw/merge_mesh_statistics.wgsl"),

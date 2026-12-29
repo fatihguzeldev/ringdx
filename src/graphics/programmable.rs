@@ -29,20 +29,28 @@ pub enum IndexWidth {
     U32,
 }
 
-/// Bytes belong to one version of a vertex or index allocation. A discard supplies a new allocation.
-#[derive(Clone, Debug)]
-pub struct Stream {
-    pub slot: u32,
-    pub data: Rc<[u8]>,
-    pub byte_offset: u32,
-    pub stride: u32,
-    pub per_instance: bool,
-}
-#[derive(Clone, Debug)]
-pub struct Elements {
-    pub data: Rc<[u8]>,
-    pub byte_offset: u32,
-    pub format: IndexWidth,
+// Both rendering paths consume the same host snapshots and resident buffer ranges.
+pub use super::modern::{
+    BufferData, BufferMemory, IndexBuffer as Elements, VertexStream as Stream,
+};
+
+/// Geometry operations which require fetching records from a device-only allocation.
+pub enum Gather {
+    Indices {
+        first: u32,
+        count: u32,
+        format: IndexWidth,
+        valid: Range<u32>,
+        base: i32,
+        fan: bool,
+    },
+    Repeat {
+        offset: u32,
+        stride: u32,
+        bytes: u32,
+        count: u32,
+        divisor: u32,
+    },
 }
 
 /// Levels are consecutive, with each level's cube faces or volume slices contiguous.
@@ -246,6 +254,10 @@ mod prepared;
 pub use prepared::PreparedDraw;
 
 pub trait Backend {
+    fn gather(&mut self, _input: &BufferMemory, _op: Gather) -> Result<BufferMemory, RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     fn draw(&mut self, draw: &Draw<'_>) -> Result<(), RenderError>;
 
     fn draw_prepared(

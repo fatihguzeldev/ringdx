@@ -1,3 +1,4 @@
+mod gather;
 mod geometry;
 mod pipeline;
 mod polygon;
@@ -19,6 +20,7 @@ use wgpu::util::DeviceExt;
 #[derive(Default)]
 pub(super) struct State {
     geometry: geometry::Geometry,
+    gather: OnceCell<wgpu::ComputePipeline>,
     rebased_indices: rebase::IndexCache,
     transient: Option<upload::UploadPages>,
     pipelines: pipeline::Pipelines,
@@ -242,6 +244,13 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
     Ok((viewport, rect))
 }
 impl Backend for Renderer {
+    fn gather(
+        &mut self,
+        input: &crate::graphics::modern::BufferMemory,
+        op: crate::graphics::programmable::Gather,
+    ) -> Result<crate::graphics::modern::BufferMemory> {
+        self.gather_geometry(input, op)
+    }
     fn draw(&mut self, draw: &Draw) -> Result<()> {
         self.draw_program(draw, false, None)
     }
@@ -468,7 +477,13 @@ impl Renderer {
         )?;
         let mut gpu_streams = Vec::new();
         let mut all_resident = true;
-        let mut bind = |data: &std::rc::Rc<[u8]>, window, offset| -> Result<_> {
+        let mut bind = |data: &crate::graphics::modern::BufferData, window, offset| -> Result<_> {
+            let data = match data {
+                crate::graphics::modern::BufferData::Device(memory) => {
+                    return Ok((self.realize_buffer_memory(memory)?, u64::from(offset)));
+                }
+                crate::graphics::modern::BufferData::Host(data) => data,
+            };
             if transient {
                 let pages = self.program.transient.get_or_insert_with(|| {
                     upload::UploadPages::new(
@@ -507,7 +522,7 @@ impl Renderer {
             .indices
             .filter(|_| expanded.is_none() && faces.is_none())
             .map(|i| {
-                let (buffer, offset) = bind(&i.data, 0..i.data.len(), i.byte_offset)?;
+                let (buffer, offset) = bind(&i.data, 0..i.data.size() as usize, i.byte_offset)?;
                 Ok::<_, RenderError>((buffer, offset, pipeline::index(i.format)))
             })
             .transpose()?;

@@ -14,7 +14,8 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
     }
 
     fn supports_pipeline_statistics(&self) -> bool {
-        self.0.supports_pipeline_statistics()
+        // Isolated reduced-binding fixtures exercise counters below the public profile.
+        true
     }
 
     fn supports_modern_draw(&self) -> bool {

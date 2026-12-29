@@ -7240,17 +7240,30 @@ pub fn layered_fenced_pixel_uav_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn eight_pixel_raw_atomic_views(distinct_increments: bool) -> Vec<u8> {
+pub fn eight_pixel_raw_atomic_views(distinct_increments: bool, paged: bool) -> Vec<u8> {
     let mut instructions = Vec::new();
     for slot in 0..8 {
         instructions.extend([0x0300_009d, 0x0011_e000, slot]); // dcl_uav_raw u[slot]
     }
-    instructions.extend([0x0200_0068, 1]);
+    if paged {
+        for slot in [0, 127] {
+            instructions.extend([0x0300_00a1, 0x0010_7000, slot]); // ByteAddressBuffer
+        }
+        instructions.extend([0x0200_0068, 2]);
+        // Both pages must supply real data. Add their words before all eight atomics.
+        for (mask, slot) in [(0x0010_0012, 0), (0x0010_0022, 127)] {
+            instructions.extend([0x0700_00a5, mask, 1, 0x4001, 0, 0x0010_7006, slot]);
+        }
+        instructions.extend([0x0700_001e, 0x0010_0012, 1, 0x0010_000a, 1, 0x0010_001a, 1]);
+    } else {
+        instructions.extend([0x0200_0068, 1]);
+    }
     for slot in 0..8 {
         #[rustfmt::skip]
         instructions.extend([
             0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, slot, 0x0000_4002, 4, 0, 0, 0,
-            0x0000_4001, if distinct_increments { slot + 1 } else { 7 }, // imm_atomic_iadd
+            if paged { 0x0010_000a } else { 0x4001 },
+            if paged { 1 } else if distinct_increments { slot + 1 } else { 7 }, // imm_atomic_iadd
         ]);
     }
     instructions.push(0x0100_003e);

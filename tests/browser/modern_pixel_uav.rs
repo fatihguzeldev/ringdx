@@ -1208,7 +1208,7 @@ impl Probe {
             }))
             .map_err(js)?;
         let ps = device
-            .create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(false))
+            .create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(false, false))
             .map_err(js)?;
         context.set_pixel_shader(Some(&ps)).map_err(js)?;
         let packet = device
@@ -1903,6 +1903,7 @@ impl Probe {
 
     pub async fn verify_opaque_eight_uav_depth(
         &mut self,
+        paged: bool,
         maps: &js_sys::Function,
     ) -> Result<(), JsValue> {
         use ringdx::{
@@ -1924,19 +1925,20 @@ impl Probe {
         };
         let context = device.immediate_context();
         let depth = device.create_multisampled_texture_2d(Texture2DDesc {
-            width: 1, height: 1, mip_levels: 1, format: PixelFormat::Z32Float,
+            width: 1, height: 1, mip_levels: 1, format: if paged { PixelFormat::Z24S8 } else { PixelFormat::Z32Float },
             bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
         }, 8).map_err(js)?;
         let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
         let bytecode = modern_shader_bytes::terminal_vertex_id_patch_input(0);
         let vs = device.create_vertex_shader(&bytecode).map_err(js)?;
-        let capture = device.create_geometry_shader_with_stream_output(&bytecode, &[
+        let make_capture = |raster| device.create_geometry_shader_with_stream_output(&bytecode, &[
             StreamOutputElement {
                 semantic: Some("SV_Position"), semantic_index: 0, first_component: 0,
                 components: 4, output_slot: 0,
             },
-        ], &[16], false).map_err(js)?;
-        let ps = device.create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(true)).map_err(js)?;
+        ], &[16], raster).map_err(js);
+        let capture = make_capture(false)?;
+        let ps = device.create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(true, paged)).map_err(js)?;
         let mut outputs = Vec::new();
         let mut storage = Vec::new();
         let guard = [77u32; 16];
@@ -1983,15 +1985,48 @@ impl Probe {
         deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
         deferred.end_occlusion_predicate(&overflow).map_err(js)?;
         deferred.set_stream_output_targets(&[]).map_err(js)?;
-        deferred.set_geometry_shader(None).map_err(js)?;
+        if paged {
+            use ringdx::{
+                direct3d11::DepthStencilDesc,
+                graphics::{Compare, StencilOp, StencilState},
+                shaders::dxbc::ResourceStage,
+            };
+            let state = device.create_depth_stencil_state(DepthStencilDesc {
+                stencil: Some([StencilState {
+                    test: Compare::Equal, fail: StencilOp::Keep, depth_fail: StencilOp::Keep,
+                    pass: StencilOp::Replace, read_mask: 255, write_mask: 255,
+                }; 2]),
+                ..Default::default()
+            }).map_err(js)?;
+            deferred.set_depth_stencil_state(Some(&state), 13).map_err(js)?;
+            deferred.set_geometry_shader(Some(&make_capture(true)?)).map_err(js)?;
+            deferred.set_stream_output_targets(&[Some(StreamOutputTarget {
+                buffer: &feedback, offset: 32,
+            })]).map_err(js)?;
+            // The two views cannot share a single 128 MiB binding.
+            for (slot, value) in [(0, 5u32), (127, 9u32)] {
+                let byte_width = 65 << 20;
+                let buffer = device.create_storage_buffer(BufferDesc {
+                    byte_width, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+                }, BufferLayout::Raw, None).map_err(js)?;
+                let source = device.create_buffer(BufferDesc {
+                    byte_width: 4, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+                }, Some(bytemuck::bytes_of(&value))).map_err(js)?;
+                context.copy_buffer_region_with_renderer(renderer, &buffer, 0, &source, 0..4).map_err(js)?;
+                let view = device.create_buffer_shader_resource_view(&buffer, 0..byte_width / 4).map_err(js)?;
+                deferred.set_stage_buffer_resource(ResourceStage::Pixel, slot, Some(&view)).map_err(js)?;
+            }
+        } else {
+            deferred.set_geometry_shader(None).map_err(js)?;
+        }
         deferred.set_pixel_shader(Some(&ps)).map_err(js)?;
         deferred.set_cull_mode(Cull::None).map_err(js)?;
         deferred.set_viewport(Some(Viewport { x: -2., y: -2., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
         deferred.set_output_merger(Some((&[], Some(&depth))), Some((0, &outputs))).map_err(js)?;
-        deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
+        deferred.clear_depth_stencil_view(&depth, Some(1.), paged.then_some(13)).map_err(js)?;
         deferred.set_predication(Some(&overflow), true).map_err(js)?;
         deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
-        deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
+        deferred.clear_depth_stencil_view(&depth, Some(1.), paged.then_some(13)).map_err(js)?;
         deferred.set_predication(Some(&never_visible), true).map_err(js)?;
         deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
         let commands = deferred.finish_command_list().map_err(js)?;
@@ -2024,7 +2059,7 @@ impl Probe {
             .ok_or_else(|| js("missing replay statistics"))?;
         let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&so)).await?
             .ok_or_else(|| js("missing stream output statistics"))?;
-        if measured.primitives_written != 0 || measured.primitives_storage_needed != 2 {
+        if measured.primitives_written != 0 || measured.primitives_storage_needed != if paged { 4 } else { 2 } {
             return Err(js(format!("unexpected overflow counts {measured:?}")));
         }
         if result.ia_vertices != 12 || result.ia_primitives != 4 {
@@ -2043,7 +2078,7 @@ impl Probe {
             context.copy_buffer_with_renderer(renderer, &staging, buffer).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
             let mut expected = guard;
-            expected[5] += 2 * (slot as u32 + 1);
+            expected[5] += if paged { 28 } else { 2 * (slot as u32 + 1) };
             if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
                 return Err(js(format!("Predicated 8x replay wrote the wrong data in UAV {slot}: {:?}", map.bytes())));
             }

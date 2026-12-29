@@ -719,7 +719,7 @@ async function verifyWideRawPixelUavs(setup, adapter) {
     return mapAsync.apply(this, args);
   };
   try {
-    await verify(limited, "verify_opaque_eight_uav_depth", () => maps);
+    await verify(limited, "verify_opaque_eight_uav_depth", false, () => maps);
     if (pixelArenas !== 0) throw Error("10-slot depth draw staged its raw UAVs");
     await verify(limited, "verify_opaque_color_depth_and_uavs", true, 64 << 10,
       () => maps, () => sharedAttachments);
@@ -780,6 +780,9 @@ async function verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter) {
   try {
     await verify(limited, "verify_opaque_shared_attachments_with_paged_pixel_srvs",
       true, () => maps, () => [paged, shared, atomics]);
+    const previous = paged;
+    await verify(limited, "verify_opaque_eight_uav_depth", true, () => maps);
+    if (paged <= previous) throw Error("replay failed to page the two pixel SRVs");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createBuffer = createBuffer;

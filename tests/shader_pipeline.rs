@@ -49,6 +49,20 @@ fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     assert_eq!(shader.textures()[0].register, 4);
 }
 #[test]
+fn implicit_cube_read_only_emits_the_native_bias_operation() {
+    let layout = VertexLayout::from_fvf(D3d9, 0x10104).unwrap();
+    // ps_2_0: dcl t0; dcl_cube s0; texld r0,t0,s0; mov oC0,r0
+    let ps = module(&[
+        0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x0200001f, 0x98000000, 0xa00f0800,
+        0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, 0x02000001, 0x800f0800, 0x80e40000, 0xffff,
+    ]);
+    let shader = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
+    validate(&shader);
+    assert!(shader.source().contains("textureSampleBias("));
+    assert!(!shader.source().contains("textureSampleGrad("));
+}
+
+#[test]
 fn mixed_shader_models_link_and_validate_vertex_register_remapping() {
     let layout = VertexLayout::from_fvf(D3d9, 0x42).unwrap();
     let vs = module(&[

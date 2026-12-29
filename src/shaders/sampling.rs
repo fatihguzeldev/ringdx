@@ -20,6 +20,22 @@ pub(super) fn read(slot: &TextureSlot, uv: &str, lod: Lod<'_>) -> String {
     let prefix = stage_id(slot.stage);
     let index = slot.binding / 2;
     let reg = slot.register;
+    let tex = format!("{prefix}t{reg}");
+    let smp = format!("{prefix}s{reg}");
+    if slot.dimension == SamplerDimension::Cube {
+        // Keep implicit cube derivatives native. Some Metal backends lower a
+        // cube gradient to gradient2d even in an unused arm of a shared helper.
+        let bias = format!("bitcast<f32>(sampling[{index}].args.x)");
+        return match lod {
+            Lod::Implicit => format!("textureSampleBias({tex},{smp},{uv},{bias})"),
+            Lod::Bias(b) => format!("textureSampleBias({tex},{smp},{uv},({b})+{bias})"),
+            Lod::Level(l) => format!("textureSampleLevel({tex},{smp},{uv},({l})+{bias})"),
+            Lod::Grad(dx, dy, b) => {
+                let scale = format!("exp2(clamp(({b})+{bias},-32.,32.))");
+                format!("textureSampleGrad({tex},{smp},{uv},({dx})*{scale},({dy})*{scale})")
+            }
+        };
+    }
     let dim = dimension(slot.dimension);
     let vector = if slot.dimension == SamplerDimension::D2 {
         "vec2f"
@@ -36,8 +52,6 @@ pub(super) fn read(slot: &TextureSlot, uv: &str, lod: Lod<'_>) -> String {
             "false",
         ),
     };
-    let tex = format!("{prefix}t{reg}");
-    let smp = format!("{prefix}s{reg}");
     let result = format!("read_{dim}({tex},{smp},{uv},{dx},{dy},{bias},{level},sampling[{index}])");
     if slot.stage == ShaderStage::Pixel && slot.dimension == SamplerDimension::D2 {
         format!("filter_mono({result},{tex},{uv},{reg}u)")
@@ -68,8 +82,5 @@ pub(super) fn declare(out: &mut String, slots: &[TextureSlot]) {
             .replace("ADDRESS", if volume {"vec3i(address_texel(p.x,n.x,a.x),address_texel(p.y,n.y,a.y),address_texel(p.z,n.z,a.z))"} else {"vec2i(address_texel(p.x,n.x,a.x),address_texel(p.y,n.y,a.y))"})
             .replace("WEIGHT", if volume {"w.x*w.y*w.z"} else {"w.x*w.y"});
         out.push_str(&body);
-    }
-    if slots.iter().any(|s| s.dimension == SamplerDimension::Cube) {
-        out.push_str("fn read_cube(t:texture_cube<f32>,s:sampler,dir:vec3f,dx:vec3f,dy:vec3f,bias:f32,has_level:bool,c:SamplingParams)->vec4f {let b=bias+bitcast<f32>(c.args.x);if has_level{return textureSampleLevel(t,s,dir,b);} let scale=exp2(clamp(b,-32.,32.));return textureSampleGrad(t,s,dir,dx*scale,dy*scale);}\n");
     }
 }

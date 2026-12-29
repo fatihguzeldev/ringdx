@@ -813,3 +813,80 @@ fn on12_creation_refuses_to_skip_requested_12_1_when_wrapper_only_supports_11() 
         }
     }
 }
+
+#[test]
+fn d3d10_1_export_limits_shaders_and_samples_to_each_selected_level() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut renderer = ExplicitProfile {
+            width: 16384,
+            logic: true,
+            folded: true,
+            waves: Some([32, 64]),
+            ordered: true,
+        };
+        let out = h.base + 64;
+        let lod = crate::direct3d11::test_dxbc::lod_pixel_shader(0x41, 3);
+        let shader = h.store(200, &lod);
+        for level in [0x9100, 0x9200, 0x9300, 0xa000, 0xa100] {
+            h.store(64, &[0; 8]);
+            let f = frame(&mut h, 800, &[0, 0, 0, 0, level, 32, out], None);
+            let result =
+                ready(p.invoke_export(&mut h, &mut renderer, Export::D3D10CreateDevice1, f))
+                    .unwrap();
+            if level < 0xa000 {
+                assert_eq!(result.value, ReturnValue::HResult(Error::UNSUPPORTED.0));
+                assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+                // Exercise the profile projection in isolation. An injected
+                // test device does not qualify any 9.x level for publication.
+                use crate::direct3d11::{
+                    FeatureLevel,
+                    creation::{D3d10Profile, Profile},
+                    queries::FormatSupport,
+                };
+                let mut profile = Profile::for_renderer(
+                    &renderer,
+                    FormatSupport::for_renderer(&renderer),
+                    Some(FeatureLevel::try_from(level as u32).unwrap()),
+                );
+                profile.d3d10 = Some(D3d10Profile {
+                    revision1: true,
+                    stream_output_offsets: Default::default(),
+                });
+                let device =
+                    Device::with_profile(factory().enum_adapter(0).unwrap(), &renderer, profile);
+                p.output(&mut h, out, Object::Device(device), Interface::Unknown)
+                    .unwrap();
+            } else {
+                assert_eq!(result.value, ReturnValue::HResult(0), "level {level:#x}");
+            }
+            let device = memory::pointer(&h, out).unwrap();
+            assert_eq!(
+                ready(p.invoke(&mut h, &mut renderer, device, 100, &[])),
+                Ok(level)
+            );
+            let status = ready(p.invoke(
+                &mut h,
+                &mut renderer,
+                device,
+                82,
+                &[shader, lod.len() as u64, out],
+            ));
+            if level == 0xa100 {
+                assert_eq!(status, Ok(0));
+            } else {
+                assert_eq!(status, Err(Error::UNSUPPORTED));
+                assert_eq!(memory::pointer(&h, out).unwrap(), device);
+            }
+            for (count, expected) in [(1, 1), (8, u32::from(level >= 0xa000)), (32, 0)] {
+                ready(p.invoke(&mut h, &mut renderer, device, 91, &[28, count, out])).unwrap();
+                assert_eq!(
+                    memory::at_u32(&h.memory, 64),
+                    expected,
+                    "level {level:#x}, {count} samples"
+                );
+            }
+        }
+    }
+}

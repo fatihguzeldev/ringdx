@@ -1,3 +1,14 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
+#[derive(Default)]
+struct WakeCount(AtomicU32);
+impl std::task::Wake for WakeCount {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
 use super::*;
 
 #[test]
@@ -489,17 +500,6 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
                 .value,
             ReturnValue::Void
         );
-        use std::sync::{
-            Arc,
-            atomic::{AtomicU32, Ordering},
-        };
-        #[derive(Default)]
-        struct WakeCount(AtomicU32);
-        impl std::task::Wake for WakeCount {
-            fn wake(self: Arc<Self>) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let wakes = Arc::new(WakeCount::default());
         let wake = Waker::from(wakes.clone());
         let mut canceled = pin!(process.prepare_fence_wait(&host, event).unwrap().wait());
@@ -518,5 +518,179 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
             ReturnValue::HResult(Error::DEVICE_REMOVED.0)
         );
         assert_eq!(signal.completed_value(), 0);
+    }
+}
+
+#[test]
+fn guest_fences_share_both_directions_across_11_and_12_and_outlive_closed_tokens() {
+    use crate::graphics::fence::GENERIC_ALL;
+    struct SharedBackend(crate::graphics::DeviceLoss);
+    impl Renderer for SharedBackend {
+        fn device_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+            Some(self.0.clone())
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    let mut gpu = SharedBackend(Default::default());
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for from11 in [true, false] {
+            let mut host = Guest::new(width);
+            let mut process = Process::new(factory());
+            let out = host.base + 64;
+            let sentinel = host.store(88, &[0xaa; 8]);
+            let iid11 = host.store(112, &Interface::Fence.iid());
+            let iid12 = host.store(128, &Interface::Fence12.iid());
+            let queue_iid = host.store(144, &Interface::CommandQueue12.iid());
+            let desc = host.store(160, &[0; 16]);
+            process.bind_d3d12_device(&mut host, &gpu, 0, out).unwrap();
+            let native = memory::pointer(&host, out).unwrap();
+            macro_rules! call {
+                ($receiver:expr,$slot:expr,$args:expr) => {
+                    ready(process.invoke(&mut host, &mut gpu, $receiver, $slot, $args))
+                };
+            }
+            call!(native, 8, &[desc, queue_iid, out]).unwrap();
+            let queue = memory::pointer(&host, out).unwrap();
+            process
+                .bind_d3d11_on12_device(&mut host, &gpu, native, &[queue], 1, out)
+                .unwrap();
+            let wrapper = memory::pointer(&host, out).unwrap();
+            let iid5 = host.store(192, &Interface::Device5.iid());
+            call!(wrapper, 0, &[iid5, out]).unwrap();
+            let device = memory::pointer(&host, out).unwrap();
+            let (creator, create, source_iid, opener, open, dest_iid) = if from11 {
+                (device, 68, iid11, native, 32, iid12)
+            } else {
+                (native, 36, iid12, device, 67, iid11)
+            };
+            call!(creator, create, &[7, 1, source_iid, out]).unwrap();
+            let source = memory::pointer(&host, out).unwrap();
+            for access in [0, GENERIC_ALL] {
+                let target = if access == 0 { sentinel } else { out };
+                let result = if from11 {
+                    call!(source, 7, &[0, access.into(), 0, target])
+                } else {
+                    call!(native, 31, &[source, 0, access.into(), 0, target])
+                };
+                assert_eq!(
+                    result,
+                    if access == 0 {
+                        Err(Error::INVALID_ARGUMENT)
+                    } else {
+                        Ok(0)
+                    }
+                );
+            }
+            let token = memory::pointer(&host, out).unwrap();
+            call!(opener, open, &[token, dest_iid, out]).unwrap();
+            let dest = memory::pointer(&host, out).unwrap();
+            let (fence11, fence12) = if from11 {
+                (source, dest)
+            } else {
+                (dest, source)
+            };
+            assert_eq!(call!(dest, 8, &[]), Ok(7));
+            process.close_shared_fence_handle(token).unwrap();
+            assert_eq!(
+                call!(opener, open, &[token, dest_iid, sentinel]),
+                Err(Error(0x80070006))
+            );
+            assert_eq!(&host.memory[88..96], &[0xaa; 8]);
+            call!(queue, 14, &[fence12, 17]).unwrap();
+            assert_eq!(call!(fence11, 8, &[]), Ok(17));
+            call!(fence11, 2, &[]).unwrap();
+            call!(queue, 14, &[fence12, 19]).unwrap();
+            assert_eq!(call!(fence12, 8, &[]), Ok(19));
+            call!(fence12, 2, &[]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn guest_map_waiting_for_last_writer_cancels_on_loss_without_publishing_or_late_unmap() {
+    use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess};
+    use crate::graphics::{DeviceLoss, modern::BufferMemory};
+    struct Pending(DeviceLoss);
+    impl Renderer for Pending {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            Some(self.0.clone())
+        }
+        async fn synchronize_modern_buffer(
+            &mut self,
+            memory: &BufferMemory,
+        ) -> std::result::Result<(), RenderError> {
+            assert!(memory.cpu_contents().is_none());
+            self.0.while_live(std::future::pending()).await
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let loss = DeviceLoss::default();
+        let mut gpu = Pending(loss.clone());
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &gpu);
+        let source = device
+            .create_buffer(
+                BufferDesc {
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                    byte_width: 16,
+                },
+                Some(&[0x45; 16]),
+            )
+            .unwrap();
+        source.1.memory.mark_gpu_write();
+        let out = h.base + 64;
+        p.output(
+            &mut h,
+            out,
+            Object::Immediate(device.immediate_context()),
+            Interface::DeviceContext,
+        )
+        .unwrap();
+        let context = memory::pointer(&h, out).unwrap();
+        p.output(&mut h, out, Object::Buffer(source), Interface::Buffer)
+            .unwrap();
+        let buffer = memory::pointer(&h, out).unwrap();
+        h.store(64, &[0xcd; 16]);
+        let args = [buffer, 0, 1, 0, out];
+        {
+            let mut map =
+                pin!(p.invoke(&mut h, &mut gpu, context, ContextMethod::Map as u32, &args));
+            let wakes = Arc::new(WakeCount::default());
+            let wake = Waker::from(wakes.clone());
+            let mut cx = Context::from_waker(&wake);
+            assert!(map.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+            loss.report();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                map.as_mut().poll(&mut cx),
+                Poll::Ready(Err(Error::DEVICE_REMOVED))
+            );
+        }
+        assert_eq!(
+            ready(p.invoke(
+                &mut h,
+                &mut gpu,
+                context,
+                ContextMethod::Unmap as u32,
+                &[buffer, 0]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        assert!(!h.mapped);
+        assert_eq!(&h.memory[64..80], &[0xcd; 16]);
     }
 }

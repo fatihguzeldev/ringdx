@@ -14,12 +14,107 @@ async function negotiate(config) {
     VideoEncoder.isConfigSupported({ ...config, latencyMode: "realtime" }),
     VideoDecoder.isConfigSupported({ codec, codedWidth: width, codedHeight: height }),
   ]);
-  if (!encoder.supported || !decoder.supported || encoder.config.bitrateMode !== bitrateMode ||
-      encoder.config.bitrate !== bitrate || encoder.config.latencyMode !== "realtime") return null;
+  if (!encoder.supported || !decoder.supported || encoder.config.latencyMode !== "realtime" ||
+      Object.keys(config).some(k => encoder.config[k] !== config[k]) ||
+      decoder.config.codec !== codec || decoder.config.codedWidth !== width || decoder.config.codedHeight !== height)
+    return null;
   return { encoder: encoder.config, decoder: decoder.config };
 }
 
 function invalid(message) { throw new DOMException(message, "DataError"); }
+
+// VP8's first partition uses the boolean range decoder even for the
+// equiprobable literals preceding the coefficient probability tables.
+// Read only the reference updates (RFC 6386 sections 7 and 9). The
+// decoder owns the actual reference pictures throughout this batch.
+function referenceFrames(units, { width, height }) {
+  let pool;
+  return units.map(unit => {
+    if (Object.keys(unit).some(k => !["type", "timestamp", "duration", "data"].includes(k)))
+      throw new DOMException("Explicit picture controls unavailable", "NotSupportedError");
+    if (unit.duration !== undefined && (!Number.isSafeInteger(unit.duration) || unit.duration < 0))
+      invalid("Invalid video duration");
+    const { data, type, timestamp } = unit;
+    if (!(data instanceof Uint8Array) || data.length < 3) invalid("Missing VP8 frame tag");
+    const tag = data[0] | data[1] << 8 | data[2] << 16;
+    const key = !(tag & 1);
+    if (type !== (key ? "key" : "delta") || (tag & 8) || !(tag & 16))
+      invalid("Expected a supported, visible VP8 frame");
+    const index = key ? 10 : 3;
+    const length = tag >>> 5;
+    const end = index + length;
+    if (length < 2 || end > data.length) invalid("Truncated VP8 first partition");
+    if (key) {
+      if (data[3] !== 0x9d || data[4] !== 1 || data[5] !== 0x2a ||
+          (data[6] | data[7] << 8) !== width || (data[8] | data[9] << 8) !== height)
+        invalid("Invalid VP8 key frame");
+      pool = [timestamp, timestamp, timestamp];
+      return [];
+    }
+    if (!pool) invalid("Seek requires a key frame");
+    const before = pool;
+    pool = updateReferences(data, index, end, pool, timestamp);
+    return before;
+  });
+}
+
+function updateReferences(data, index, end, pool, timestamp) {
+  let range = 255, value = data[index++] << 8 | data[index++], bits = 0;
+  function read(n) {
+    let result = 0;
+    for (let i = 0; i < n; i++) {
+      const split = (range + 1) >> 1;
+      const bit = value >= (split << 8);
+      if (bit) {
+        value -= split << 8;
+        range -= split;
+      } else {
+        range = split;
+      }
+      result = result * 2 + Number(bit);
+      while (range < 128) {
+        range *= 2;
+        value *= 2;
+        if (++bits === 8) {
+          if (index === end) invalid("Truncated VP8 reference update");
+          value += data[index++];
+          bits = 0;
+        }
+      }
+    }
+    return result;
+  }
+  const updates = (count, width) => {
+    for (let i = 0; i < count; i++) if (read(1)) read(width);
+  };
+  if (read(1)) { // segmentation
+    const map = read(1);
+    if (read(1)) {
+      read(1);
+      updates(4, 8);
+      updates(4, 7);
+    }
+    if (map) updates(3, 8);
+  }
+  read(10); // filter type, level, sharpness
+  if (read(1) && read(1)) updates(8, 7);
+  read(9); // partition count and base quantizer
+  updates(5, 5);
+  const golden = read(1), alternate = read(1);
+  const toGolden = golden ? 0 : read(2);
+  const toAlternate = alternate ? 0 : read(2);
+  if (toGolden === 3 || toAlternate === 3) invalid("Reserved VP8 reference selector");
+  read(3); // sign bias and entropy refresh
+  // Copy ALTREF first, then GOLDEN from the updated pool. Both
+  // copies precede refreshes with the current picture (RFC 6386, section 20.4).
+  const [last, gold, alt] = pool;
+  const copied = [alt, last, gold][toAlternate];
+  return [
+    read(1) ? timestamp : last,
+    golden ? timestamp : [gold, last, copied][toGolden],
+    alternate ? timestamp : copied,
+  ];
+}
 
 function packet(chunk) {
   const data = new Uint8Array(chunk.byteLength);
@@ -70,9 +165,14 @@ async function run({ method, config, input }) {
   try {
     const support = await negotiate(config);
     if (method === "probe") return !!support;
-    if (!support) throw new DOMException("Unsupported video configuration", "NotSupportedError");
-    if (!input.length || input.some((v, i) => !Number.isSafeInteger(v.timestamp) ||
-        (i && v.timestamp <= input[i - 1].timestamp))) invalid("Expected ordered unique timestamps");
+    if (!support)
+      throw new DOMException("Unsupported video configuration", "NotSupportedError");
+    if (!Array.isArray(input) || !input.length) invalid("Empty video batch");
+    for (const [i, frame] of input.entries()) {
+      if (!Number.isSafeInteger(frame?.timestamp) || (i && frame.timestamp <= input[i - 1].timestamp))
+        invalid("Expected ordered unique timestamps");
+    }
+    const references = encoding ? null : referenceFrames(input, config);
     const callbacks = {
       output: value => outputs.push(value),
       error: error => { failure ??= error; },
@@ -86,30 +186,26 @@ async function run({ method, config, input }) {
         codec.encode(frame, { keyFrame: i === 0 });
       }
     } else {
-      if (input[0].type !== "key") invalid("Seek requires a key frame");
       codec = new VideoDecoder(callbacks);
       codec.configure(support.decoder);
-      for (const unit of input) {
-        const data = unit.data;
-        if (!(data instanceof Uint8Array) || data.length < 3 ||
-            (unit.type === "key") !== ((data[0] & 1) === 0)) invalid("Invalid VP8 frame tag");
-        if (unit.type === "key" && (data.length < 10 || data[3] !== 0x9d || data[4] !== 1 ||
-            data[5] !== 0x2a || (data[6] | data[7] << 8) !== config.width ||
-            (data[8] | data[9] << 8) !== config.height)) invalid("Invalid VP8 key frame");
-        codec.decode(new EncodedVideoChunk(unit));
-      }
+      for (const unit of input) codec.decode(new EncodedVideoChunk(unit));
     }
     await codec.flush();
     if (failure) throw failure;
     if (outputs.length !== input.length || outputs.some((v, i) => v.timestamp !== input[i].timestamp))
       invalid("Video output count or timestamp mismatch");
-    if (encoding) return outputs.map(packet);
+    if (encoding) {
+      const encoded = outputs.map(packet);
+      referenceFrames(encoded, config);
+      return encoded;
+    }
     const frames = [];
-    for (const frame of outputs) frames.push(await planes(frame, config));
+    for (const [i, frame] of outputs.entries())
+      frames.push({ ...await planes(frame, config), references: references[i] });
     return frames;
   } finally {
     if (codec && codec.state !== "closed") codec.close();
-    for (const frame of encoding ? input : outputs) frame.close();
+    for (const frame of encoding && Array.isArray(input) ? input : outputs) frame?.close?.();
   }
 }
 

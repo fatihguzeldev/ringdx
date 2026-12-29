@@ -146,6 +146,58 @@ async function presentBatch(probe, canvas, decoded, frames, fallback) {
   }
 }
 
+// Fixed VP8 units encoded from 32x32 neutral I420 levels 32, 128 and 224.
+// The first delta refreshes LAST only. Seek by repeating the key frame
+// inside the batch, independently of the current host encoder's decisions.
+async function verifyReferences(host, config) {
+  const key = [80,2,0,157,1,42,32,0,32,0,0,7,8,133,133,136,153,132,136,1,36,16,0,60,135,158,78,0,254,255,128,200,0];
+  const delta = [209,1,0,0,16,9,32,0,192,0,195,127,160,96,0,42,128,0];
+  const next = [209,1,0,0,16,9,32,0,192,0,242,191,160,96,0,124,192,254,255,128,84,0];
+  // This delta starts with a zero segmentation flag, so each subsequent
+  // equiprobable literal consumes one raw bit. Set copy_gf=2, copy_arf=1
+  // in bits 34..37 of partition zero. ALTREF is copied before GOLDEN.
+  const copy = next.slice();
+  copy[7] = 0x24;
+  const units = [key, delta, copy, delta, key, delta].map((data, i) => ({
+    data: Uint8Array.from(data), timestamp: 20 * i, type: data === key ? "key" : "delta",
+  }));
+  const decoded = await host.decode(config, units);
+  const slots = [[], [0, 0, 0], [20, 0, 0], [40, 20, 20], [], [80, 80, 80]];
+  const levels = [32, 128, 224, 128, 32, 128];
+  for (const [i, frame] of decoded.entries()) {
+    if (frame.references.join() !== slots[i].join() || Math.abs(gray(frame) - (levels[i] - 16) * 255 / 219) > 6)
+      throw Error("VP8 last, golden or alternate reference changed at " + i);
+  }
+  await rejected(host.decode(config, units.slice(1)), "DataError");
+  const truncated = Uint8Array.from(delta);
+  truncated[0] = (2 << 5) | 17;
+  truncated[1] = 0;
+  await rejected(host.decode(config, [units[0], { ...units[1], data: truncated }]), "DataError");
+  return decoded.map(frame => frame.references);
+}
+
+async function verifyUnsupported(host, config, packet) {
+  const rejectedControls = [];
+  for (const field of ["protected", "references", "dpb", "slices", "motion", "headers", "metadata", "reorder", "bitDepth"]) {
+    if (await host.probe({ ...config, [field]: true })) throw Error("Unsupported codec control admitted: " + field);
+    await rejected(host.decode(config, [{ ...packet, [field]: true }]), "NotSupportedError");
+    rejectedControls.push(field);
+  }
+  const corrupt = mutator => {
+    const data = packet.data.slice();
+    mutator(data);
+    return rejected(host.decode(config, [{ ...packet, data }]), "DataError");
+  };
+  await corrupt(data => data[3] ^= 1); // key-frame sync
+  await corrupt(data => data[0] &= ~16); // hidden frame
+  await corrupt(data => data[2] = 255); // truncated first partition
+  await rejected(host.decode(config, [{ ...packet, type: "delta" }]), "DataError");
+  await rejected(host.decode(config, [packet, packet]), "DataError");
+  await rejected(host.decode(config, [packet, { ...packet, timestamp: 0 }]), "DataError");
+  await rejected(host.encode(config, [source({ ...config, width: 48 }, 128, 0)]), "DataError");
+  return rejectedControls;
+}
+
 export async function verifyWebCodecs(probe) {
   const loss = new AbortController();
   const host = new CodecBridge(loss.signal);
@@ -156,9 +208,6 @@ export async function verifyWebCodecs(probe) {
   const originalMap = GPUBuffer.prototype.mapAsync;
   try {
     if (!await host.probe(config)) return { codec: "vp8", status: "unavailable" };
-    for (const field of ["protected", "references", "slices", "motion", "headers", "reorder"]) {
-      if (await host.probe({ ...config, [field]: true })) throw Error("Unsupported codec control admitted: " + field);
-    }
     const timestamps = [1000, 34333, 67666];
     const codes = [32, 128, 224];
     const packets = await host.encode(config, codes.map((v, i) => source(config, v, timestamps[i])));
@@ -195,10 +244,8 @@ export async function verifyWebCodecs(probe) {
     const stale = host.decode(config, packets);
     host.reset();
     await rejected(stale, "AbortError");
-    await rejected(host.decode(config, [{ ...packets[0], type: "delta" }]), "DataError");
-    const damaged = packets[0].data.slice();
-    damaged[3] ^= 1;
-    await rejected(host.decode(config, [{ ...packets[0], data: damaged }]), "DataError");
+    const referenceSlots = await verifyReferences(host, config);
+    const rejectedControls = await verifyUnsupported(host, config, packets[0]);
     const seek = await host.decode(config, [packets[0]]);
     if (seek.length !== 1 || seek[0].timestamp !== timestamps[0]) throw Error("Lost key frame after reset");
     const resized = { ...config, width: 48 };
@@ -217,6 +264,7 @@ export async function verifyWebCodecs(probe) {
     return {
       status: "passed", codec: config.codec, width: config.width, height: config.height,
       timestamps, format: decoded[0].format, pitch: decoded[0].layout[0].stride,
+      referenceSlots, references: decoded.map(frame => frame.references), rejectedControls,
       payloadBytes: packets.map(p => p.data.byteLength), outputBytes: encoded.map(p => p.data.byteLength),
       bitrate: [config.bitrate, second.bitrate], bitrateMode: [config.bitrateMode, second.bitrateMode],
       timeline, waitableRanges, reset, outputError, encodedError, resetError, decodedMs, processMs, encodeMs, maps,

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url)),
   root = resolve(here, "../..");
+const example = process.env.WORKLOADS === "canvas" ? "canvas_fixture" : "browser_fixture";
 const target = JSON.parse(
   execFileSync("cargo", ["metadata", "--format-version=1", "--no-deps"], {
     cwd: root,
@@ -22,20 +23,22 @@ execFileSync(
     "--target",
     "wasm32-unknown-unknown",
     "--example",
-    "browser_fixture",
+    example,
   ],
   { cwd: root, stdio: "inherit" },
 );
-const output = join(target, "browser-fixture");
+const output = join(target, example === "canvas_fixture" ? "canvas-fixture" : "browser-fixture");
 execFileSync(
   process.env.WASM_BINDGEN || "wasm-bindgen",
   [
     join(
       target,
-      "wasm32-unknown-unknown/release/examples/browser_fixture.wasm",
+      `wasm32-unknown-unknown/release/examples/${example}.wasm`,
     ),
     "--target",
     "web",
+    "--out-name",
+    "browser_fixture",
     "--out-dir",
     output,
     "--no-typescript",
@@ -48,6 +51,7 @@ const chrome =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "google-chrome");
 const profiles = {
+  canvas: ["canvas.mjs", "canvas-samples.json", 3, 30],
   "browser-profiles": ["browser_profiles.mjs", "browser-profiles.json", 0, 1],
   dense: ["dense-resident.mjs", "dense-samples.json", 0, 8],
   lifecycle: ["lifecycle.mjs", "lifecycle.json", 0, 1],

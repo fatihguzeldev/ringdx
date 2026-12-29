@@ -55,3 +55,8 @@ harness = false
 [[bench]]
 name = "shader_corpus"
 harness = false
+
+[[example]]
+name = "canvas_fixture"
+path = "tests/browser/canvas.rs"
+crate-type = ["cdylib"]
